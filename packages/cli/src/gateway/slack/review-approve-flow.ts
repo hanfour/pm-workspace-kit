@@ -19,6 +19,7 @@ import {
   consumeApprovalReservation,
   listPendingApprovalReconciliations,
   markApprovalPendingReconcile,
+  markApprovalPosting,
   releaseApprovalReservation,
   reserveApprovalOffer,
   resolveApprovalReconciliation,
@@ -55,6 +56,8 @@ export class ApproveFlow {
   async publishReservation(reservation: ApprovalReservation, actorUserId: string): Promise<void> {
     const { gateway } = this.deps;
     let mutationStarted = false;
+    // The reservation as it is on disk right now; its path changes at each stage.
+    let held = reservation;
     try {
       if (reservation.refs.length !== 1)
         throw new Error("multi-PR approval must be confirmed in separate review threads");
@@ -135,6 +138,9 @@ export class ApproveFlow {
         });
         if (postFenceRevision !== policyRevision || postFenceToken !== token)
           throw new Error("approval policy changed immediately before publication");
+        // Durable before the POST: if the process dies from here on, the file
+        // name tells startup recovery that GitHub may already hold the approval.
+        held = markApprovalPosting(held);
         mutationStarted = true;
         const posted = await gateway.createPullRequestApproval({
           slug,
@@ -169,14 +175,14 @@ export class ApproveFlow {
         await this.deps.reply(reservation.channelId, reservation.threadTs, `${approvedLine}${riskLine}${ungatedLine}${obsoleteLine}`);
       }
       });
-      consumeApprovalReservation(reservation);
+      consumeApprovalReservation(held);
     } catch (err) {
       if (mutationStarted) {
-        markApprovalPendingReconcile(reservation);
+        markApprovalPendingReconcile(held);
         await this.deps.reply(reservation.channelId, reservation.threadTs,
           `:warning: approve 結果無法確定，已進入 pending reconcile，不會自動重送：${(err as Error).message}`);
       } else {
-        releaseApprovalReservation(reservation);
+        releaseApprovalReservation(held);
         await this.deps.reply(reservation.channelId, reservation.threadTs,
           `:no_entry: approve preflight 未通過，授權尚未消耗：${(err as Error).message}`);
       }

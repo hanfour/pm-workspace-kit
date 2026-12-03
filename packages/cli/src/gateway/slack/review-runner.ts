@@ -15,7 +15,7 @@ import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent } from "../events";
 import type { PrRef } from "../pr-ref";
 import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
-import { peekApprovalOffer, saveApprovalOffer } from "../review-approval";
+import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review-approval";
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
 import type { ReviewGateway } from "./review";
@@ -23,6 +23,7 @@ import { admissionRefusal, admissionRefusalMessage } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
+  approveOfferNote,
   reviewInProgressMessage,
   canConfirmApproveFromReview,
   reviewResultText,
@@ -435,8 +436,11 @@ export class ReviewRunner {
         blockerCount: res.blockerCount,
         commentCount: res.commentCount,
       });
+      // What the thread can actually accept, so the result line below never
+      // invites an `approve` reply that would be refused.
+      let offer: SaveOfferResult | undefined;
       if (!isApprove && ctx.review.approval.enabled && canConfirmApproveFromReview(res)) {
-        saveApprovalOffer(ctx.channelId, ctx.threadTs, {
+        offer = saveApprovalOffer(ctx.channelId, ctx.threadTs, {
           owner: slugOwner,
           repo: slugRepo,
           number: ref.number,
@@ -462,10 +466,12 @@ export class ReviewRunner {
         forced: ctx.forceRerun,
         durationMs: Date.now() - t0,
       });
+      const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
       const resultText = isApprove
         ? approveResultText(slug, ref, res)
-        : reviewResultText(slug, ref, res, ctx.review.approval.enabled,
-            !!findProtectionExemption(ctx.review.approval, slug), ctx.origin);
+        : reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
+            !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
+          (offer ? approveOfferNote(offer) : "");
       if (progress) await progress.finish(resultText);
       else await this.deps.reply(ctx.channelId, ctx.threadTs, resultText);
     } catch (err) {

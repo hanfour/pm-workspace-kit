@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { consumeApprovalOffer, consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review-approval";
+import { consumeApprovalOffer, consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, markApprovalPosting, recoverApprovalReservations, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review-approval";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -103,5 +103,70 @@ describe("review approval offers", () => {
     assert.ok(pending);
     resolveApprovalReconciliation(pending, "absent");
     assert.deepEqual(consumeApprovalOffer("C1", "1.1"), [ref]);
+  });
+});
+
+describe("approval offer lifecycle across approves, PRs and crashes", () => {
+  const ref = (number: number, headSha: string) =>
+    ({ owner: "o", repo: "r", number, url: `u/${number}`, headSha, baseRef: "main", artifactSha256: "digest" });
+  const offerFiles = () => fs.readdirSync(path.join(tmp, ".pmk", "gateway", "review-approval-offers"));
+
+  it("a finished approve does not block the offer for the next commit in the same thread", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    consumeApprovalReservation(markApprovalPosting(reserveApprovalOffer("C1", "1.1")!));
+    assert.deepEqual(saveApprovalOffer("C1", "1.1", ref(3, "sha2")), { saved: true, refCount: 1 });
+    assert.equal(peekApprovalOffer("C1", "1.1")?.[0]?.headSha, "sha2");
+  });
+
+  it("an approve in flight still blocks a new offer, and says why", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    reserveApprovalOffer("C1", "1.1");
+    assert.deepEqual(saveApprovalOffer("C1", "1.1", ref(3, "sha2")), { saved: false, reason: "approve-in-flight" });
+  });
+
+  it("an approve awaiting reconciliation still blocks a new offer", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    markApprovalPendingReconcile(markApprovalPosting(reserveApprovalOffer("C1", "1.1")!));
+    assert.deepEqual(saveApprovalOffer("C1", "1.1", ref(3, "sha2")), { saved: false, reason: "approve-in-flight" });
+  });
+
+  it("reports how many PRs the thread's offer now covers", () => {
+    assert.deepEqual(saveApprovalOffer("C1", "1.1", ref(3, "a")), { saved: true, refCount: 1 });
+    assert.deepEqual(saveApprovalOffer("C1", "1.1", ref(4, "b")), { saved: true, refCount: 2 });
+  });
+
+  it("recovery returns a reservation that never reached the POST to the available offer", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    reserveApprovalOffer("C1", "1.1"); // process dies here, before posting
+    assert.equal(recoverApprovalReservations(), 1);
+    assert.equal(peekApprovalOffer("C1", "1.1")?.[0]?.headSha, "sha1");
+    assert.equal(listPendingApprovalReconciliations("C1", "1.1").length, 0);
+  });
+
+  it("recovery sends a reservation that had started posting to reconciliation", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    markApprovalPosting(reserveApprovalOffer("C1", "1.1")!); // process dies mid-POST
+    assert.equal(recoverApprovalReservations(), 1);
+    assert.equal(peekApprovalOffer("C1", "1.1"), undefined);
+    assert.equal(listPendingApprovalReconciliations("C1", "1.1").length, 1);
+  });
+
+  it("recovery treats a pre-upgrade bare reservation as possibly posted", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    const res = reserveApprovalOffer("C1", "1.1")!;
+    const legacy = res.reservedPath.replace(/\.reserved\.v2\./, ".reserved.");
+    fs.renameSync(res.reservedPath, legacy);
+    assert.equal(recoverApprovalReservations(), 1);
+    assert.equal(peekApprovalOffer("C1", "1.1"), undefined);
+    assert.equal(listPendingApprovalReconciliations("C1", "1.1").length, 1);
+  });
+
+  it("recovery leaves finished and available offers alone", () => {
+    saveApprovalOffer("C1", "1.1", ref(3, "sha1"));
+    consumeApprovalReservation(markApprovalPosting(reserveApprovalOffer("C1", "1.1")!));
+    saveApprovalOffer("C2", "2.2", ref(4, "sha2"));
+    const before = offerFiles().sort();
+    assert.equal(recoverApprovalReservations(), 0);
+    assert.deepEqual(offerFiles().sort(), before);
   });
 });
