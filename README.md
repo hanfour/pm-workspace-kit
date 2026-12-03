@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Docs](https://img.shields.io/badge/docs-live-blue)](https://hanfour.github.io/pm-workspace-kit/) [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](#prerequisites)
 
-## Current capabilities (v0.46.2)
+## Current capabilities (v0.46.3)
 
 - **Slack conversation continuity:** each free-chat thread has a persistent journal and a bounded task card for its original goal, corrections, constraints and unknowns. Replies and code investigations share that context.
 - **Answer verification:** generated answers are checked against available evidence. Missing or failed required code acquisition produces an unavailable response; earlier summaries do not establish a new verified conclusion.
@@ -12,7 +12,7 @@
 - **PRD saving:** the CLI uses the shared PRD save service, stamps document IDs, and preserves earlier documents when titles collide.
 - **Offline verification:** archived continuity responses can be replayed against an explicitly selected compiled runtime, with strict comparison and no live-model fallback.
 
-See the dated [review fixes](./docs/reviews/2026-11-03-pmk-review-fixes.md) and [gateway deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) for scope and validation. Host deployment records identify the installed Git SHA; the package version alone does not identify a running build.
+Host deployment records identify the installed Git SHA; the package version alone does not identify a running build.
 
 ## Why this exists
 
@@ -151,7 +151,7 @@ Create or edit a Bot by choosing its name, OneAD character and instructions. Fac
 
 Conversations and preferences stay in this desktop's local storage. Settings provides conversation backup export/import; model credentials and workspace files are not included. The document workspace can open and save local files, including a Save shortcut; failed writes preserve the edited content and show an error. This desktop does not provide a LAN/VPN web service or synchronize data between devices.
 
-Desktop chat and document editing remain separate from automatic CLI workflow execution. The CLI PRD save service and bridge contract are described in the [GSP PRD integration guide](./docs/integrations/gsp-prd.md); GSP Bot UI wiring is a separate integration. See the [desktop closeout record](./docs/reviews/2026-10-22-pmk-closeout.md) for its capability boundaries.
+Desktop chat and document editing remain separate from automatic CLI workflow execution. The CLI PRD save service and bridge contract are described in the [GSP PRD integration guide](./docs/integrations/gsp-prd.md); GSP Bot UI wiring is a separate integration.
 
 ## Adopting the kit for your project
 
@@ -210,11 +210,11 @@ npx pmk gateway rollback
 
 Deployment exports the selected Git commit, not uncommitted working-tree changes. Build and inspect the candidate before activation. On a managed macOS host, the LaunchAgent must point to `releases/current` for activation to restart the service; otherwise activation only updates links. The activator checks for a different ready PID and attempts to restore the prior code release if startup fails.
 
-Restart behavior and conversation-data recovery need separate attention. Review in-flight work and back up the host data before activation. The November deployment used a reviewed SIGTERM-and-wait wrapper; that host procedure is not a promise that the default `gateway activate` command drains every pending turn. Keep private operator backups outside the repository and release tree. The [deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) documents that rollout and its rollback boundaries.
+Restart behavior and conversation-data recovery need separate attention. Review in-flight work and back up the host data before activation. The November deployment used a reviewed SIGTERM-and-wait wrapper; that host procedure is not a promise that the default `gateway activate` command drains every pending turn. Keep private operator backups outside the repository and release tree.
 
 ## Release history
 
-The current workspace package version is **v0.46.2**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Recent continuity and evidence-policy changes are detailed in the [review-fix record](./docs/reviews/2026-11-03-pmk-review-fixes.md). Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
+The current workspace package version is **v0.46.3**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
 
 ## Design principles
 

@@ -1,8 +1,8 @@
 {
   "name": "@pmk/desktop",
-  "version": "0.46.2",
+  "version": "0.46.3",
   "private": true,
-  "description": "Desktop app for pm-workspace-kit \u2014 Electron + Vite + React",
+  "description": "Desktop app for pm-workspace-kit — Electron + Vite + React",
   "license": "MIT",
   "author": "pm-workspace-kit contributors",
   "main": "out/main/index.js",

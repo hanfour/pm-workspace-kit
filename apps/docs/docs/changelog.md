@@ -8,6 +8,25 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
+## [v0.46.3] — 2026-12-03 — Honest states for cases, escalations and reviews
+
+### Fixed
+
+- **`/pmk close` leaves case mode.** Closing a channel's active case returns the channel to free chat. Before, the channel stayed in case mode, which accepts neither attachments nor audio, with no command to leave it. The close also waits for an in-flight case turn, so that turn cannot save the case back as open.
+- **Escalation replies stay retryable.** When turning a tagged contributor's reply into a knowledge atom fails, the escalation stays pending and the thread is asked to reply again. Before, the reply got no answer and could not be retried.
+- **Unfinished reviews are reported as unfinished.** A review that ran but produced no verdict is reported as incomplete with a retry hint, and logged as `review-incomplete`. Before, it was reported as a failure and logged as `mra-failed`.
+- **A running or interrupted review is no longer called "already reviewed".** A second trigger on a commit still under review says it is in progress. A review cut off by a gateway crash is reported as interrupted; an admin `rerun` can restart it 20 minutes after it began, once the orphaned review process can no longer post.
+- **Failed issue creation no longer advises a retry.** The 🎫 reaction is locked on purpose after a failed `gh issue create`; the notice now says so and points the host at `pmk gateway doctor`.
+- **`pkb-refresh.sh` on Linux** reads the PKB timestamp correctly, so the local-commit staleness fallback rebuilds a stale PKB there as it does on macOS.
+
+### Tests
+
+cli 1424 → 1441 (+17).
+
+### Operator note
+
+No configuration or data migration. Review claim files keep their format; a claim written by an older build without an owner pid is never taken over.
+
 ## [v0.46.2] — 2026-10-22 — Review clarity, knowledge isolation and desktop closeout
 
 ### Fixed

@@ -1,7 +1,7 @@
 {
   "name": "@pmk/cli",
-  "version": "0.46.2",
-  "description": "pmk \u2014 command-line interface for pm-workspace-kit",
+  "version": "0.46.3",
+  "description": "pmk — command-line interface for pm-workspace-kit",
   "license": "MIT",
   "bin": {
     "pmk": "dist/index.js"
