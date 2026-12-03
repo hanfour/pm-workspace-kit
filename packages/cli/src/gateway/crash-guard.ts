@@ -58,7 +58,7 @@ const MAX_STACK_CHARS = 2000;
  * Redaction is applied to the RECORDED copy only. The operator log keeps the
  * raw text: it is transient, local, and where debugging actually happens.
  */
-function scrubForAudit(text: string): string {
+export function scrubForAudit(text: string): string {
   return redactSecrets(text);
 }
 

@@ -815,6 +815,17 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     );
 
     await p; // the aborted review settles + its finally runs
+    const { readGatewayEvents } = await import("../src/gateway/events");
+    const skipped = readGatewayEvents().filter((e) => e.type === "review.skipped");
+    assert.deepEqual(
+      skipped.map((e) => e.type === "review.skipped" && e.reason),
+      ["shutdown"],
+      "the interruption is recorded once, and not again as an mra failure",
+    );
+    assert.ok(
+      ![...web.posted, ...web.updated].some((m) => /失敗/.test(m.text ?? "")),
+      "no failure line under the interruption notice",
+    );
     // claim was released → the same commit can be claimed (re-reviewed) again
     const { claimReview } = await import("../src/gateway/review-claim");
     assert.equal(
@@ -1985,6 +1996,56 @@ describe("ReviewCoordinator re-trigger while the same commit is still being revi
     assert.equal(ran, 0, "the running review is not duplicated");
     assert.ok(texts.some((t) => /正在 review/.test(t)), texts.join("\n"));
     assert.ok(!texts.some((t) => /已經 review 過/.test(t)));
+  });
+});
+
+describe("ReviewCoordinator records why a trigger produced no review", () => {
+  const events = async () => (await import("../src/gateway/events")).readGatewayEvents();
+  const cr = (c: ReturnType<typeof coord>) => c.fromMessage({
+    channelId: "C1", threadTs: "1.1", userId: "U1",
+    text: ":cr: https://github.com/onead/OnePixel/pull/12",
+  });
+
+  it("a failed mra run records its reason and the last stderr line", async () => {
+    const gateway = gw({ runMraReview: async () => ({
+      ok: false, incomplete: false, stdout: "", stderr: "first\nprovider overloaded: 529\n", reason: "mra exited with code=1",
+    }) } as unknown as Partial<ReviewGateway>);
+    await cr(coord(new FakeWebClient(), gateway));
+    const skipped = (await events()).find((e) => e.type === "review.skipped");
+    assert.equal(skipped?.type === "review.skipped" && skipped.reason, "mra-failed");
+    assert.match(String(skipped?.type === "review.skipped" && skipped.detail), /code=1.*provider overloaded: 529/);
+  });
+
+  it("an unexpected error records its message, with secrets scrubbed", async () => {
+    const gateway = gw({ runMraReview: async () => { throw new Error("boom token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"); } } as unknown as Partial<ReviewGateway>);
+    await cr(coord(new FakeWebClient(), gateway));
+    const skipped = (await events()).find((e) => e.type === "review.skipped");
+    const detail = String(skipped?.type === "review.skipped" && skipped.detail);
+    assert.match(detail, /boom/);
+    assert.doesNotMatch(detail, /ghp_abcdefghijklmnopqrstuvwxyz0123456789/);
+  });
+
+  it("a trigger on an already reviewed commit is recorded as deduped, not skipped", async () => {
+    const gateway = gw({ runMraReview: async () => eligibleReviewResult() } as unknown as Partial<ReviewGateway>);
+    const c = coord(new FakeWebClient(), gateway);
+    await cr(c);
+    await cr(c);
+    const all = await events();
+    const deduped = all.filter((e) => e.type === "review.deduped");
+    assert.equal(deduped.length, 1);
+    assert.deepEqual(
+      deduped[0]?.type === "review.deduped" && { repo: deduped[0].repo, pr: deduped[0].pr, state: deduped[0].state, headSha: deduped[0].headSha },
+      { repo: "onead/OnePixel", pr: 12, state: "already-reviewed", headSha: "headsha" },
+    );
+    assert.equal(all.filter((e) => e.type === "review.skipped").length, 0);
+  });
+
+  it("a trigger on a commit still under review is recorded as deduped: running", async () => {
+    const { claimReview } = await import("../src/gateway/review-claim");
+    claimReview({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" });
+    await cr(coord(new FakeWebClient(), gw()));
+    const deduped = (await events()).find((e) => e.type === "review.deduped");
+    assert.equal(deduped?.type === "review.deduped" && deduped.state, "running");
   });
 });
 
