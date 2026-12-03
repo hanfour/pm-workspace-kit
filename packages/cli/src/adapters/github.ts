@@ -363,6 +363,39 @@ export async function hasPullRequestApproval(
   }
 }
 
+export function buildGhArgs_findPostedReview(args: { slug: string; pr: number; commitId: string; artifactSha256: string; actor: string }): string[] {
+  // COMMENTED / CHANGES_REQUESTED only: the approval for the same artifact
+  // carries the same digest in its body and must never be mistaken for the review.
+  return ["api", "--paginate", `repos/${args.slug}/pulls/${args.pr}/reviews`, "--jq",
+    `.[] | select((.state == \"COMMENTED\" or .state == \"CHANGES_REQUESTED\") and .commit_id == \"${args.commitId}\" and .user.login == \"${args.actor}\" and (.body // \"\" | contains(\"${args.artifactSha256}\"))) | \"\\(.id) \\(.state)\"`];
+}
+
+/**
+ * Look for a review this identity already posted for this commit and artifact.
+ * Used after a review POST failed on our side, when GitHub may have accepted it
+ * anyway. `null` means GitHub answered and has none; `undefined` means the
+ * question could not be answered, which callers must not read as "none".
+ */
+export async function findPostedReview(
+  args: { slug: string; pr: number; commitId: string; artifactSha256: string; actor: string; token?: string },
+  deps: GithubDeps = {},
+): Promise<{ reviewId: number; state: string } | null | undefined> {
+  const exec = deps.exec ?? defaultExec;
+  const gh = (deps.findBinary ?? findGhBinary)();
+  if (!gh || !/^[0-9a-f]{40}$/i.test(args.commitId) || !/^[0-9a-f]{64}$/i.test(args.artifactSha256) || !/^[A-Za-z0-9-]+$/.test(args.actor)) return undefined;
+  try {
+    const env = args.token ? { ...process.env, GH_TOKEN: args.token } : process.env;
+    const { stdout } = await exec(gh, buildGhArgs_findPostedReview(args), { env, timeoutMs: 15_000 });
+    const last = stdout.trim().split("\n").filter(Boolean).at(-1);
+    if (!last) return null;
+    const [id, state] = last.trim().split(/\s+/);
+    const reviewId = Number(id);
+    return Number.isInteger(reviewId) && state ? { reviewId, state } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function approvalProtectionReady(
   args: { slug: string; branch: string; token?: string },
   deps: GithubDeps = {},

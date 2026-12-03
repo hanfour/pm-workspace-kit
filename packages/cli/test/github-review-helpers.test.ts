@@ -213,3 +213,34 @@ describe("describeGhFailure", () => {
     assert.equal(describeGhFailure(new Error("spawn ENOENT")), "exit ?");
   });
 });
+
+describe("findPostedReview", () => {
+  const args = { slug: "o/r", pr: 12, commitId: "a".repeat(40), artifactSha256: "b".repeat(64), actor: "pmk-bot" };
+  const deps = (stdout: string | Error) => ({
+    findBinary: () => "/usr/bin/gh",
+    exec: async () => { if (stdout instanceof Error) throw stdout; return { stdout }; },
+  });
+
+  it("returns the newest matching non-approval review", async () => {
+    const { findPostedReview } = await import("../src/adapters/github");
+    assert.deepEqual(await findPostedReview(args, deps("5 COMMENTED\n9 CHANGES_REQUESTED\n")), { reviewId: 9, state: "CHANGES_REQUESTED" });
+  });
+
+  it("returns null when GitHub has none, undefined when it cannot tell", async () => {
+    const { findPostedReview } = await import("../src/adapters/github");
+    assert.equal(await findPostedReview(args, deps("")), null);
+    assert.equal(await findPostedReview(args, deps(new Error("gh down"))), undefined);
+    assert.equal(await findPostedReview({ ...args, commitId: "not-a-sha" }, deps("5 COMMENTED\n")), undefined);
+  });
+
+  it("matches on commit, author and artifact, and never counts an approval", async () => {
+    const { buildGhArgs_findPostedReview } = await import("../src/adapters/github");
+    const jq = buildGhArgs_findPostedReview(args).at(-1) ?? "";
+    assert.ok(jq.includes(`.commit_id == "${"a".repeat(40)}"`));
+    assert.ok(jq.includes(`.user.login == "pmk-bot"`));
+    assert.match(jq, new RegExp("b".repeat(64)));
+    assert.match(jq, /COMMENTED/);
+    assert.match(jq, /CHANGES_REQUESTED/);
+    assert.doesNotMatch(jq, /APPROVED/);
+  });
+});

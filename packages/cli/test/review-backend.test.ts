@@ -205,4 +205,43 @@ describe("postProtocolV1Review", () => {
     assert.equal(r.ok, true);
     assert.equal(posted?.event, "REQUEST_CHANGES");
   });
+
+  describe("a POST that failed on our side", () => {
+    const failingPost = { createPullRequestReview: async () => { throw new Error("GitHub review post failed (exit ?, timed out)"); } };
+    const params = () => ({
+      config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1",
+      res: okRes({ status: "CHANGES_REQUESTED", artifactSha256: "b".repeat(64) }),
+    });
+
+    it("counts as posted when GitHub already holds this exact review", async () => {
+      let asked: Record<string, unknown> | undefined;
+      const r = await postProtocolV1Review(gw({
+        ...failingPost,
+        findPostedReview: async (a: Record<string, unknown>) => { asked = a; return { reviewId: 7, state: "CHANGES_REQUESTED" }; },
+      }), params());
+      assert.deepEqual(r, { ok: true, status: "CHANGES_REQUESTED", recovered: true });
+      assert.deepEqual(
+        { commitId: asked?.commitId, artifactSha256: asked?.artifactSha256, actor: asked?.actor },
+        { commitId: "HEAD", artifactSha256: "b".repeat(64), actor: "bot" },
+      );
+    });
+
+    it("still fails when GitHub does not have it", async () => {
+      await assert.rejects(
+        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => null }), params()),
+        /timed out/,
+      );
+    });
+
+    it("still fails with the original error when the lookup itself cannot answer", async () => {
+      await assert.rejects(
+        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => undefined }), params()),
+        /timed out/,
+      );
+      await assert.rejects(
+        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => { throw new Error("lookup down"); } }), params()),
+        /timed out/,
+      );
+    });
+  });
 });
