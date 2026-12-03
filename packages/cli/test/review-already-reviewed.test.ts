@@ -7,7 +7,7 @@
 // one sentence they got sent them off to push a commit that did not exist.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { alreadyReviewedMessage } from "../src/gateway/slack/review-messages";
+import { alreadyReviewedMessage, reviewInProgressMessage } from "../src/gateway/slack/review-messages";
 
 const base = {
   slug: "onead/finance-system",
@@ -85,5 +85,33 @@ describe("alreadyReviewedMessage", () => {
     });
     assert.match(text, /approve/, "names the operation that was skipped");
     assert.doesNotMatch(text, /已經 review 過了/, "an approve skip must not be described as a review skip");
+  });
+});
+
+describe("reviewInProgressMessage", () => {
+  const input = { slug: base.slug, pr: base.pr, headSha: base.headSha };
+
+  it("a running review says so and does not claim it was already reviewed", () => {
+    const text = reviewInProgressMessage({ ...input, phase: "running" });
+    assert.match(text, /正在 review/);
+    assert.doesNotMatch(text, /已經 review 過|不重複審/);
+  });
+
+  it("an interrupted review tells an admin how to force it again", () => {
+    const text = reviewInProgressMessage({ ...input, phase: "interrupted", isAdmin: true });
+    assert.match(text, /中斷/);
+    assert.match(text, /rerun https:\/\/github\.com\/onead\/finance-system\/pull\/363/);
+  });
+
+  it("an interrupted review tells a non-admin who can", () => {
+    const text = reviewInProgressMessage({ ...input, phase: "interrupted", isAdmin: false });
+    assert.match(text, /admin/);
+    assert.doesNotMatch(text, /`rerun/);
+  });
+
+  it("an interruption too recent to rerun safely asks to wait and offers no rerun", () => {
+    const text = reviewInProgressMessage({ ...input, phase: "settling", isAdmin: true });
+    assert.match(text, /20 分鐘/);
+    assert.doesNotMatch(text, /`rerun/);
   });
 });

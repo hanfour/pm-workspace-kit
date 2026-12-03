@@ -14,7 +14,7 @@ import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent } from "../events";
 import type { PrRef } from "../pr-ref";
-import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, releaseReview, type ReviewRef } from "../review-claim";
+import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
 import { peekApprovalOffer, saveApprovalOffer } from "../review-approval";
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
@@ -23,6 +23,7 @@ import { admissionRefusal, admissionRefusalMessage } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
+  reviewInProgressMessage,
   canConfirmApproveFromReview,
   reviewResultText,
   approveResultText,
@@ -213,6 +214,24 @@ export class ReviewRunner {
     }
     const claimed = ctx.forceRerun ? forceClaimReview(claimRef) : claimReview(claimRef);
     if (!claimed) {
+      const claimState = readReviewClaimState(claimRef);
+      if (claimState.kind === "running" || claimState.kind === "interrupted") {
+        const phase =
+          claimState.kind === "running" ? "running" : claimState.forceable ? "interrupted" : "settling";
+        onLog(`review: ${phase} ${slug}#${ref.number}@${head.sha.slice(0, 8)}`);
+        await this.deps.reply(
+          ctx.channelId,
+          ctx.threadTs,
+          reviewInProgressMessage({
+            slug,
+            pr: ref.number,
+            headSha: head.sha,
+            phase,
+            isAdmin: isAdmin(this.deps.currentConfig(), ctx.reactorUserId),
+          }),
+        );
+        return;
+      }
       // Idempotency: this exact commit was already reviewed. Don't re-review
       // (avoids duplicate posts) — but DON'T be silent: the user got the "收到"
       // ack, so tell them why no result follows. (Benign; no review.skipped
@@ -362,15 +381,9 @@ export class ReviewRunner {
         signal: controller.signal,
         label: `${verb} ${slug}#${ref.number}`,
       });
-      if (!res.ok) {
-        const { detail, logDump } = describeMraFailure(res);
-        onLog(`mra ${verb} ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
-        await skip(
-          "mra-failed",
-          `:warning: PR #${ref.number} ${verb} 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
-        );
-        return;
-      }
+      // Incomplete is checked first: the adapter reports it with ok=false, so the
+      // failure branch below would otherwise swallow it and tell the user the run
+      // crashed when it only needs a retry.
       if (res.incomplete) {
         // Still REVIEW_INCOMPLETE after the retry: mra only posted a neutral
         // placeholder, so the PR was never actually evaluated. Do NOT finalize the
@@ -382,6 +395,15 @@ export class ReviewRunner {
         await skip(
           "review-incomplete",
           isApprove ? approveResultText(slug, ref, res) : reviewResultText(slug, ref, res),
+        );
+        return;
+      }
+      if (!res.ok) {
+        const { detail, logDump } = describeMraFailure(res);
+        onLog(`mra ${verb} ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
+        await skip(
+          "mra-failed",
+          `:warning: PR #${ref.number} ${verb} 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
         );
         return;
       }
