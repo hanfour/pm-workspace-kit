@@ -18,14 +18,24 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 - **A running or interrupted review is no longer called "already reviewed".** A second trigger on a commit still under review says it is in progress. A review cut off by a gateway crash is reported as interrupted; an admin `rerun` can restart it 20 minutes after it began, once the orphaned review process can no longer post.
 - **Failed issue creation no longer advises a retry.** The 🎫 reaction is locked on purpose after a failed `gh issue create`; the notice now says so and points the host at `pmk gateway doctor`.
 - **`pkb-refresh.sh` on Linux** reads the PKB timestamp correctly, so the local-commit staleness fallback rebuilds a stale PKB there as it does on macOS.
+- **A thread can be approved more than once.** A finished approve no longer blocks the approve offer for the next commit reviewed in the same thread. A review result stops inviting an `approve` the thread cannot honour: a thread that reviewed several PRs, or one with an approve in flight, says so.
+- **A crash during an approve no longer locks the thread.** At startup, an approve that never reached GitHub returns to being available; one that may have reached it waits for the review ledger check instead of being sent twice.
+- **A posted approval is always audited.** A push landing right after the approve no longer turns it into an "unknown outcome" without a `review.approved` event; it is recorded and the reply warns that the approval covers the earlier commit only.
+- **No second review after a POST that landed.** When the review POST fails on the gateway's side, GitHub is asked whether it already holds that exact review before the run is reported as failed.
+- **One message when a restart interrupts a review**, instead of an interruption notice followed by a failure line.
+
+### Added
+
+- **`review.skipped` carries a `detail`** (scrubbed, at most 300 characters), and a failed GitHub review post names the exit code, a timeout and the HTTP status.
+- **`review.deduped` event** for a trigger answered with "already reviewed", "in progress" or "interrupted", and a `review.skipped` with reason `shutdown` for a review cut off by a restart. Before, a fifth of all triggers left no outcome in the event log.
 
 ### Tests
 
-cli 1424 → 1441 (+17).
+cli 1424 → 1463 (+39).
 
 ### Operator note
 
-No configuration or data migration. Review claim files keep their format; a claim written by an older build without an owner pid is never taken over.
+No configuration or data migration. Review claim files keep their format; a claim written by an older build without an owner pid is never taken over. Approve reservations written by an older build and left behind by a crash are sent to reconciliation at the first start, never released.
 
 ## [v0.46.2] — 2026-10-22 — Review clarity, knowledge isolation and desktop closeout
 
