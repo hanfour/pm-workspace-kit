@@ -112,7 +112,10 @@ build_reason() {
     fi
   fi
   local pkb_mtime src_mtime
-  pkb_mtime=$(stat -f %m "$pkb/meta.json" 2>/dev/null || stat -c %Y "$pkb/meta.json" 2>/dev/null || echo 0)
+  # GNU form first: GNU `stat -f` means "filesystem status", prints that to
+  # stdout and only then fails, which would corrupt the value. BSD `stat -c`
+  # fails cleanly with nothing on stdout.
+  pkb_mtime=$(stat -c %Y "$pkb/meta.json" 2>/dev/null || stat -f %m "$pkb/meta.json" 2>/dev/null || echo 0)
   src_mtime=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
   if [[ "$src_mtime" -gt "$pkb_mtime" ]]; then
     if [[ -n "$local_note" ]]; then echo "stale ($local_note; local commit newer)"; else echo "stale"; fi
