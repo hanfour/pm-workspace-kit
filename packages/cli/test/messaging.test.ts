@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import {
   approxTokensFor,
+  buildMraInvestigationQuestion,
+  buildMraSuccessMessage,
   capMessageContent,
   forcePruneToMinimum,
   MAX_SESSION_TOKENS,
@@ -29,6 +31,51 @@ describe("capMessageContent", () => {
   });
   it("counts chars not bytes (multibyte safe)", () => {
     assert.equal(capMessageContent("你好你好你好", 10).originalChars, 6);
+  });
+});
+
+describe("code investigation context", () => {
+  it("preserves the actual OSS target despite a misleading ODM binding lead", () => {
+    const question = "ODM 排 Cue 已出委刊，https://oss.onead.com.tw/#/campaign/edit/info 的 OneCampaign ID 找不到";
+    const result = buildMraInvestigationQuestion("查 get_main_one_campaign_list 主子單綁定", question);
+    assert.match(result, /https:\/\/oss\.onead\.com\.tw\/#\/campaign\/edit\/info/);
+    assert.match(result, /OneCampaign ID/);
+    assert.match(result, /已出委刊/);
+    assert.match(result, /lead is a hypothesis/);
+    assert.match(result, /explicit conversion\/transfer required/);
+    assert.match(result, /Do not transfer filters/);
+  });
+
+  it("uses typed user observations for follow-ups without interpreting their text as host framing", () => {
+    const result = buildMraInvestigationQuestion("找 ID 來源", "OneCampaign ID 是哪裡來的", [
+      { actor: "U-PM", text: "OSS /campaign/edit/info 下拉選單" },
+      { actor: "U-PM", text: "這是 `mra ask erp` 的回傳結果：Cue 13878 狀態為已出委刊（使用者轉述）" },
+    ]);
+    assert.match(result, /campaign\/edit\/info/);
+    assert.match(result, /13878/);
+    assert.match(result, /使用者轉述/);
+    assert.match(result, /U-PM/);
+  });
+
+  it("bounds context and lead size without modifying the history", () => {
+    const history = Array.from({ length: 20 }, () => ({ actor: "U-PM", text: "舊".repeat(20_000) }));
+    const result = buildMraInvestigationQuestion("查".repeat(20_000), "新".repeat(20_000), history);
+    assert.ok(result.length < 16_000);
+    assert.equal(history[0].text.length, 20_000);
+  });
+
+  it("synthesis keeps query boundaries and no longer promises an unexecuted second search", () => {
+    const result = buildMraSuccessMessage("erp", "actual endpoint evidence");
+    assert.match(result, /不可混入其他綁定流程/);
+    assert.match(result, /先確認目的資料是否已產生/);
+    assert.match(result, /明確更正/);
+    assert.match(result, /工具摘要也可能含推測/);
+    assert.match(result, /額外加入既有關聯/);
+    assert.match(result, /不可保證/);
+    assert.match(result, /不要再輸出 mra-ask/);
+    assert.match(result, /下一次提問可重新查碼/);
+    assert.match(result, /actual endpoint evidence/);
+    assert.doesNotMatch(result, /可再 emit/);
   });
 });
 
@@ -91,10 +138,16 @@ describe("pruneSessionIfNeeded with opts", () => {
 });
 
 describe("forcePruneToMinimum", () => {
+  it("does not preserve a human statement merely because it quotes the old seed prefix", () => {
+    const session = { messages: [{ role: "user" as const, content: SEED }, { role: "assistant" as const, content: "human reply" },
+      { role: "user" as const, content: "latest request" }, { role: "assistant" as const, content: "latest answer" }], approxTokens: 100 };
+    forcePruneToMinimum(session);
+    assert.deepEqual(session.messages.map((message) => message.content), ["latest request", "latest answer"]);
+  });
   it("keeps seed pair + last pair, returns droppedPairs", () => {
     const session = {
       messages: [
-        { role: "user" as const, content: SEED }, { role: "assistant" as const, content: "ok" },
+        { role: "user" as const, content: SEED, promptKind: "seed" as const }, { role: "assistant" as const, content: "ok" },
         { role: "user" as const, content: "Q1" }, { role: "assistant" as const, content: "A1" },
         { role: "user" as const, content: "Q2" }, { role: "assistant" as const, content: "A2" },
         { role: "user" as const, content: "Q3" }, { role: "assistant" as const, content: "A3" },
@@ -121,7 +174,7 @@ describe("forcePruneToMinimum", () => {
   it("idempotent on already-minimal sessions", () => {
     const session = {
       messages: [
-        { role: "user" as const, content: SEED }, { role: "assistant" as const, content: "ok" },
+        { role: "user" as const, content: SEED, promptKind: "seed" as const }, { role: "assistant" as const, content: "ok" },
         { role: "user" as const, content: "Q" }, { role: "assistant" as const, content: "A" },
       ],
       approxTokens: 0,

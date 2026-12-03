@@ -50,6 +50,7 @@ import {
   truncate,
 } from "../src/gateway/messaging";
 import type { ChatMessage } from "@pmk/shared";
+import { sourceMessage, collectGroundingSources, needsWorkspaceEvidence } from "../src/gateway/answer-grounding";
 import {
   isAdmin,
   pickAudience,
@@ -604,6 +605,17 @@ describe("session-store", () => {
     assert.ok(loaded.lastActiveAt > 0);
   });
 
+  it("retains bound evidence and the required-check marker through DM reload", () => {
+    const session = loadUserSession("U-evidence");
+    const source = sourceMessage(buildMraSuccessMessage("example", "const ownerId = record.ownerId;"), "mra-report", true);
+    session.messages.push(source, { role: "assistant", content: "checked", requiresWorkspaceEvidence: true });
+    saveUserSession(session);
+    const reloaded = loadUserSession("U-evidence");
+    assert.deepEqual(reloaded.messages[0].evidence, source.evidence);
+    assert.equal(collectGroundingSources(reloaded.messages).sources[0].id, source.evidence!.sourceId);
+    assert.equal(needsWorkspaceEvidence(reloaded.messages), true);
+  });
+
   it("saveUserSession does not mutate the caller's object (immutability)", () => {
     const s = loadUserSession("U-immut");
     s.lastActiveAt = 0;
@@ -969,6 +981,7 @@ describe("pruneSessionIfNeeded (#18)", () => {
     if (opts.withSeed) {
       messages.push({
         role: "user",
+        promptKind: "seed",
         content: `我先把 workspace 的 PKB context 給你（後續對話請用這些事實作答；缺的就老實說沒有，不要編造）：\n${"#".repeat(2_000)}`,
       });
       messages.push({

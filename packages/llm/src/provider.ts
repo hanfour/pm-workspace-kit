@@ -4,6 +4,10 @@ export interface ChatOptions {
   onToken?: (chunk: string) => void;
   /** Identifies a caller for an optional host-provided usage reporter. */
   actor?: string;
+  /** Cancels the underlying chat request, including bounded answer verification. */
+  signal?: AbortSignal;
+  /** Chat-only program-owned schema for native output; never a prose parser hint. */
+  jsonSchema?: Record<string, unknown>;
 }
 
 export interface TokenUsageEvent {

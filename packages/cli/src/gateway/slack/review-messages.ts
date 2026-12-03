@@ -53,9 +53,9 @@ export function reviewResultText(
   const count = res.commentCount ?? 0;
   if (approvalEnabled && canConfirmApproveFromReview(res)) {
     const exemptNote = protectionExempted
-      ? "（此 repo 已列入 protection 豁免清單，approve 時會略過 branch-protection 檢查）"
+      ? "（此 repo 已列入 protection 豁免清單，approve 時依豁免政策處理）"
       : "";
-    return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則）。這個結果沒有 HIGH/CRITICAL blocker，可進一步 approve，但 \`:${origin}:\` 不會主動 approve；請由 PMK admin 在此 channel thread @PMK 回覆 \`approve\` 授權（DM 可直接回覆）${exemptNote}：${ref.url}`;
+    return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則）。這個結果沒有 HIGH/CRITICAL blocker，可進一步 approve（仍須通過核准前檢查），但 \`:${origin}:\` 不會主動 approve；請由 PMK admin 在此 channel thread @PMK 回覆 \`approve\` 授權（DM 可直接回覆）${exemptNote}：${ref.url}`;
   }
   return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則；未執行 GitHub approve）：${ref.url}`;
 }

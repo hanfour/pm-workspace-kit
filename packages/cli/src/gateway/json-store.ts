@@ -1,5 +1,40 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+
+export interface JsonReadDiagnostic {
+  file: string;
+  reason: "read" | "parse" | "schema";
+  code?: string;
+  backup?: string;
+}
+
+const diagnosed = new Map<string, { signature: string; at: number }>();
+
+function diagnose(file: string, reason: JsonReadDiagnostic["reason"], error: unknown,
+  report: (diagnostic: JsonReadDiagnostic) => void): void {
+  const diagnostic: JsonReadDiagnostic = { file, reason };
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code) diagnostic.code = code;
+  let signature = `${reason}:${code}`;
+  try {
+    const stat = fs.statSync(file);
+    signature += `:${stat.mtimeMs}:${stat.size}`;
+  } catch { /* unreadable metadata is itself covered by the diagnostic */ }
+  const previous = diagnosed.get(file);
+  if (previous?.signature === signature && Date.now() - previous.at < 60_000) return;
+  if (reason !== "read" && previous?.signature !== signature) {
+    try {
+      const backup = `${file}.corrupt-${randomUUID()}`;
+      fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(backup, 0o600);
+      diagnostic.backup = backup;
+    } catch { /* report the failure even when a backup cannot be written */ }
+  }
+  if (diagnosed.size >= 512) diagnosed.delete(diagnosed.keys().next().value!);
+  diagnosed.set(file, { signature, at: Date.now() });
+  try { report(diagnostic); } catch { /* diagnostics must not crash the daemon */ }
+}
 
 /**
  * Single-document JSON persistence helpers shared by the gateway's
@@ -11,9 +46,9 @@ import * as path from "node:path";
  * corrupt-tolerance (some threw, some returned undefined) and zero
  * shape validation — directly the "never trust file content" gap the
  * review flagged. `readJsonFile` centralises both: a missing,
- * unreadable, unparseable, or shape-invalid file all collapse to
- * `undefined`, so one bad file on disk can never crash the daemon, and
- * every caller validates the parsed value at the boundary.
+ * unreadable, unparseable, or shape-invalid file returns `undefined`, so
+ * one bad file cannot crash the daemon. Missing files are quiet; other
+ * failures are diagnosed and corrupt documents are preserved before reuse.
  *
  * This module is deliberately storage-only: it takes absolute paths and
  * knows nothing about gateway layout, so it stays trivially testable and
@@ -29,22 +64,26 @@ import * as path from "node:path";
 export function readJsonFile<T>(
   file: string,
   validate: (value: unknown) => value is T,
+  onDiagnostic: (diagnostic: JsonReadDiagnostic) => void = (d) =>
+    console.warn(`[pmk] JSON state ${d.reason} failed: ${d.file}${d.code ? ` (${d.code})` : ""}${d.backup ? `; preserved ${d.backup}` : ""}`),
 ): T | undefined {
   let raw: string;
   try {
     raw = fs.readFileSync(file, "utf8");
-  } catch {
-    // ENOENT or otherwise unreadable — indistinguishable from "absent"
-    // to every caller, so collapse to undefined.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") diagnose(file, "read", error, onDiagnostic);
     return undefined;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+  } catch (error) {
+    diagnose(file, "parse", error, onDiagnostic);
     return undefined;
   }
-  return validate(parsed) ? parsed : undefined;
+  try { if (validate(parsed)) return parsed; } catch { /* invalid shape */ }
+  diagnose(file, "schema", undefined, onDiagnostic);
+  return undefined;
 }
 
 /**

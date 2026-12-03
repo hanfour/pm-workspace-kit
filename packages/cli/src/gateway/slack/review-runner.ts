@@ -55,6 +55,7 @@ interface InFlightReview {
   claimRef: ReviewRef;
   controller: AbortController;
   label: string;
+  url: string;
   /** Where to post the "interrupted by restart" notice on shutdown (B). */
   channelId: string;
   threadTs: string;
@@ -204,6 +205,7 @@ export class ReviewRunner {
       projectKey,
       maxConcurrent: ctx.review.maxConcurrent,
       maxConcurrentPerUser: ctx.review.maxConcurrentPerUser,
+      channelId: ctx.channelId,
     });
     if (refusal) {
       await skip("busy", admissionRefusalMessage(refusal));
@@ -249,6 +251,7 @@ export class ReviewRunner {
       claimRef,
       controller,
       label: `${slug}#${ref.number}`,
+      url: ref.url,
       channelId: ctx.channelId,
       threadTs: ctx.threadTs,
       actorUserId: ctx.reactorUserId,

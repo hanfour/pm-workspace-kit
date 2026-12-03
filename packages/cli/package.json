@@ -1,7 +1,7 @@
 {
   "name": "@pmk/cli",
-  "version": "0.46.1",
-  "description": "pmk — command-line interface for pm-workspace-kit",
+  "version": "0.46.2",
+  "description": "pmk \u2014 command-line interface for pm-workspace-kit",
   "license": "MIT",
   "bin": {
     "pmk": "dist/index.js"
@@ -16,6 +16,10 @@
     "./config": {
       "types": "./dist/config.d.ts",
       "default": "./dist/config.js"
+    },
+    "./prd": {
+      "types": "./dist/prd/index.d.ts",
+      "default": "./dist/prd/index.js"
     }
   },
   "scripts": {

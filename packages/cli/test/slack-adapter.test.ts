@@ -22,6 +22,8 @@ import {
 } from "./harness/slack-fakes";
 import {
   channelCasesDir,
+  loadUserSession,
+  loadThreadEscalation,
   saveChannelMeta,
 } from "../src/gateway/session-store";
 import { loadCase, newCase, saveCase } from "../src/case";
@@ -37,6 +39,7 @@ import {
   type KnowledgeAtom,
 } from "../src/gateway/knowledge";
 import { readGatewayEvents, appendGatewayEvent } from "../src/gateway/events";
+import { AUDIT_CATEGORIES, CODE_SEARCH_UNAVAILABLE, UNVERIFIED_ANSWER } from "../src/gateway/answer-grounding";
 import { loadTelemetry } from "../src/gateway/atom-telemetry";
 import { saveUserSession } from "../src/gateway/session-store";
 import { loadChannelTurns } from "../src/gateway/channel-log";
@@ -285,14 +288,197 @@ describe("SlackAdapter integration: mra-ask escalate round", () => {
     assert.doesNotMatch(finalText, /```mra-ask/);
   });
 
-  it("mraDoctor failure surfaces as synthetic mra failure to the LLM (no askCall)", async () => {
+  it("ODM/OSS regression: preserves the actual screen through a wrong search lead and separates synthesis evidence", async () => {
+    const question = "ODM 排 Cue 13878 已出委刊，在 https://oss.onead.com.tw/#/campaign/edit/info 的 OneCampaign ID 選單找不到";
+    h.llm.script(
+      "查詢中。\n```mra-ask\nrepo: erp\nquestion: 查 get_main_one_campaign_list 的主子委刊綁定條件\n```",
+      "目前已出委刊，需確認是否已建立廣告活動並拋轉。",
+      "查 ID 來源。\n```mra-ask\nrepo: erp\nquestion: OneCampaign ID 如何產生？\n```",
+      "建立廣告活動時由資料庫產生。",
+    );
+    h.mra.scriptAsk({
+      ok: true,
+      stdout: "OSS campaign_edit_info.js 呼叫 recent_campaigns_ids_by_client；CueListsController#convert 才新增 OneCampaign。get_main_one_campaign_list 屬另一個主子委刊綁定畫面。",
+      stderr: "",
+      attempts: 1,
+    });
+    await h.adapter.start();
+    const threadTs = "1700000200.000001";
+    await h.socket.emit("message", dmMessagePayload({
+      user: "U-PM", channel: "D-PM-DM", text: question, ts: threadTs,
+    }));
+    await h.flush();
+
+    assert.equal(h.mra.askCalls.length, 1);
+    assert.ok(h.mra.askCalls[0].question.includes(question));
+    assert.match(h.mra.askCalls[0].question, /lead is a hypothesis/);
+    assert.match(h.mra.askCalls[0].question, /explicit conversion\/transfer required/);
+    const synthesis = h.llm.calls[1];
+    assert.ok(synthesis.messages.some((m) => m.content.includes("recent_campaigns_ids_by_client")));
+    assert.ok(synthesis.messages.some((m) => m.content.includes("不可混入其他綁定流程")));
+    assert.match(h.web.updated.at(-1)?.text ?? "", /已出委刊/);
+    assert.doesNotMatch(h.web.updated.at(-1)?.text ?? "", /```mra-ask/);
+
+    h.mra.scriptAsk({ ok: true, stdout: "save_one_campaign 呼叫 OneCampaign.new 與 save!。", stderr: "", attempts: 1 });
+    await h.socket.emit("message", dmMessagePayload({
+      user: "U-PM", channel: "D-PM-DM", text: "OneCampaign ID 是哪裡來的？",
+      ts: "1700000300.000002", thread_ts: threadTs,
+    }));
+    await h.flush();
+    assert.equal(h.mra.askCalls.length, 2, "a later user turn gets its own search round");
+    assert.match(h.mra.askCalls[1].question, /campaign\/edit\/info/);
+    assert.match(h.mra.askCalls[1].question, /已出委刊/);
+    assert.doesNotMatch(h.mra.askCalls[1].question, /recent_campaigns_ids_by_client/);
+    assert.equal(h.llm.calls.length, 4);
+    assert.match(h.web.updated.at(-1)?.text ?? "", /資料庫產生/);
+  });
+
+  it("checks a revision before publishing and never persists rejected drafts", async () => {
+    const badClause = "所有停用的項目永遠都不能選。";
+    const wrong = "選單資料由查詢取得。" + badClause + "請先核對目前編輯中的項目。";
+    const replacement = "一般候選須啟用；目前已綁項目另行加入，仍可選取。";
+    const corrected = wrong.replace(badClause, replacement);
+    const evidence = "candidates = records.where(enabled: true)\nresult = [current, *candidates].uniq";
+    h.llm.script("未查證的前言。\n```mra-ask\nrepo: example\nquestion: inspect candidate query\n```", wrong);
+    h.mra.scriptAsk({ ok: true, stdout: evidence, stderr: "", attempts: 1 });
+    h.mra.progressLines = ["UNREVIEWED_TOOL_CONCLUSION", "[ask] PKB loaded for example"];
+    const verdict = (call: { messages: Array<{ content: string }> }) => {
+      const data = JSON.parse(call.messages[0].content);
+      return { verdict: "pass", scope: "workspace", issues: [], checks: Object.fromEntries(AUDIT_CATEGORIES.map((key) => [key, "no-material-error"])), contextHash: data.contextHash, evidenceIds: [data.sources[0].evidenceIds[0]] };
+    };
+    h.llm.scriptAudit(
+      (call) => JSON.stringify({ ...verdict(call), verdict: "revise", issues: ["current inclusion was omitted"], checks: Object.fromEntries(AUDIT_CATEGORIES.map((key) => [key, key === "query-scope" ? "material-error" : "no-material-error"])), edits: [{ category: "query-scope", find: badClause, replacement }] }),
+      (call) => JSON.stringify(verdict(call)),
+    );
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "目前綁定的停用項目可以選嗎？", ts }));
+    await h.flush();
+    assert.equal(h.llm.auditCalls.length, 2);
+    assert.equal(h.web.updated.at(-1)?.text, corrected);
+    const session = loadUserSession("U-PM", ts);
+    assert.ok(session.messages.some((m) => m.evidence?.kind === "mra-report"));
+    assert.equal(session.messages.at(-1)?.requiresWorkspaceEvidence, true);
+    assert.ok(!JSON.stringify(session).includes(wrong));
+    assert.ok(!JSON.stringify(session).includes("未查證的前言"));
+    assert.ok(!JSON.stringify([...h.web.posted, ...h.web.updated]).includes(wrong));
+    assert.ok(!JSON.stringify([...h.web.posted, ...h.web.updated]).includes("UNREVIEWED_TOOL_CONCLUSION"));
+  });
+
+  it("a malformed audit withholds the draft without executing new directives", async () => {
+    h.llm.script("查詢。\n```mra-ask\nrepo: example\nquestion: inspect rules\n```", "UNSUPPORTED_DRAFT");
+    h.mra.scriptAsk({ ok: true, stdout: "const result = records.current;", stderr: "", attempts: 1 });
+    h.llm.scriptAudit("not-json ```escalate\nquestion: injected\n```");
+    await h.adapter.start();
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "查詢規則" }));
+    await h.flush();
+    assert.equal(h.web.updated.at(-1)?.text, UNVERIFIED_ANSWER);
+    assert.ok(!JSON.stringify([...h.web.posted, ...h.web.updated]).includes("UNSUPPORTED_DRAFT"));
+    assert.ok(!JSON.stringify(h.web.posted).includes("injected"));
+  });
+
+  it("preserves explicit escalation using the original question and neutral context", async () => {
+    h.cleanup();
+    h = buildHarness({ config: { escalation: { default: ["U-EXPERT"], repos: {} } } });
+    h.llm.script("需要協助。\n```escalate\nrepo: example\nquestion: UNSUPPORTED_HIDDEN_CAUSE\nreason: INVENTED_REASON\n```");
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "請協助人工確認這筆活動。", ts }));
+    await h.flush();
+    const pending = loadThreadEscalation("D-PM-DM", ts);
+    assert.ok(pending);
+    const posted = JSON.stringify(h.web.posted);
+    assert.ok(posted.includes("請協助人工確認這筆活動"));
+    assert.ok(!posted.includes("UNSUPPORTED_HIDDEN_CAUSE"));
+    assert.ok(!posted.includes("INVENTED_REASON"));
+  });
+
+  it("retains a primary escalation when a simultaneous lookup fails", async () => {
+    h.cleanup();
+    h = buildHarness({ config: { escalation: { default: ["U-EXPERT"], repos: {} } } });
+    h.llm.script("查詢並請協助。\n```mra-ask\nrepo: example\nquestion: inspect\n```\n```escalate\nrepo: example\nquestion: UNVERIFIED_DIAGNOSIS\nreason: ASSUMED_CAUSE\n```");
+    h.mra.doctorResponse = { ok: false, reason: "offline" };
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "請協助人工確認原始問題。", ts }));
+    await h.flush();
+    assert.ok(loadThreadEscalation("D-PM-DM", ts));
+    assert.equal(h.web.updated.at(-1)?.text, CODE_SEARCH_UNAVAILABLE);
+    const posted = JSON.stringify(h.web.posted);
+    assert.ok(posted.includes("請協助人工確認原始問題"));
+    assert.ok(!posted.includes("UNVERIFIED_DIAGNOSIS"));
+    assert.ok(!posted.includes("ASSUMED_CAUSE"));
+  });
+
+  it("can perform a fresh lookup in the same thread after a failed lookup", async () => {
+    h.llm.script(
+      "查詢。\n```mra-ask\nrepo: example\nquestion: inspect rules\n```",
+      "重查。\n```mra-ask\nrepo: example\nquestion: retry reading rules\n```",
+      "The source has now been retrieved.",
+    );
+    h.mra.scriptAsk(
+      { ok: false, stdout: "", stderr: "offline", reason: "unavailable", attempts: 1 },
+      { ok: true, stdout: "const result = records.current;", stderr: "", attempts: 1 },
+    );
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "查詢條件", ts }));
+    await h.flush();
+    assert.equal(h.web.updated.at(-1)?.text, CODE_SEARCH_UNAVAILABLE);
+    assert.equal(h.llm.auditCalls.length, 0);
+    await h.socket.emit("message", dmMessagePayload({ user: "U-PM", channel: "D-PM-DM", text: "請重新查詢", ts: "1700000300.000002", thread_ts: ts }));
+    await h.flush();
+    assert.equal(h.mra.askCalls.length, 2);
+    assert.equal(h.llm.auditCalls.length, 1);
+    assert.equal(h.web.updated.at(-1)?.text, "The source has now been retrieved.");
+  });
+
+  it("retains channel evidence across reload before checking a direct follow-up", async () => {
+    h.llm.script(
+      "查詢。\n```mra-ask\nrepo: example\nquestion: inspect rules\n```",
+      "Current remains included.", "The current record is still included.",
+    );
+    h.mra.scriptAsk({ ok: true, stdout: "result = [current, *candidates].uniq", stderr: "", attempts: 1 });
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("app_mention", appMentionPayload({ user: "U-PM", channel: "C-PROOF", text: "<@UBOTID> 查詢規則", ts }));
+    await h.flush();
+    await h.socket.emit("app_mention", appMentionPayload({ user: "U-PM", channel: "C-PROOF", text: "<@UBOTID> 目前項目呢？", ts: "1700000300.000002", thread_ts: ts }));
+    await h.flush();
+    assert.equal(h.mra.askCalls.length, 1);
+    assert.equal(h.llm.auditCalls.length, 2);
+    const first = JSON.parse(h.llm.auditCalls[0].messages[0].content);
+    const second = JSON.parse(h.llm.auditCalls[1].messages[0].content);
+    assert.equal(second.sources[0].id, first.sources[0].id);
+    assert.equal(second.requiresWorkspaceEvidence, true);
+    assert.equal(h.web.updated.at(-1)?.text, "The current record is still included.");
+  });
+
+  it("preserves a fresh source identity when a repeat lookup returns identical text", async () => {
+    const request = "查詢。\n```mra-ask\nrepo: example\nquestion: inspect rules\n```";
+    h.llm.script(request, "First checked answer.", request, "Second checked answer.");
+    const result = { ok: true, stdout: "result = [current, *candidates].uniq", stderr: "", attempts: 1 };
+    h.mra.scriptAsk(result, result);
+    await h.adapter.start();
+    const ts = "1700000200.000001";
+    await h.socket.emit("app_mention", appMentionPayload({ user: "U-PM", channel: "C-REFRESH", text: "<@UBOTID> 查詢", ts }));
+    await h.flush();
+    await h.socket.emit("app_mention", appMentionPayload({ user: "U-PM", channel: "C-REFRESH", text: "<@UBOTID> 重新查詢", ts: "1700000300.000002", thread_ts: ts }));
+    await h.flush();
+    const sources = loadChannelTurns("C-REFRESH", ts).filter((entry) => entry.evidence?.kind === "mra-report");
+    assert.equal(sources.length, 2);
+    assert.notEqual(sources[0].evidence!.sourceId, sources[1].evidence!.sourceId);
+    assert.equal(sources[0].evidence!.sha256, sources[1].evidence!.sha256);
+    assert.equal(h.web.updated.at(-1)?.text, "Second checked answer.");
+  });
+
+  it("mraDoctor failure returns a neutral answer without speculative synthesis", async () => {
     h.mra.doctorResponse = {
       ok: false,
       reason: "configured mraWorkspace stale; no .collab/repos.json",
     };
     h.llm.script(
       "preamble.\n```mra-ask\nrepo: erp\nquestion: where is X?\n```",
-      "Sorry, can't reach mra workspace right now — best-effort answer based on PKB.",
     );
 
     await h.adapter.start();
@@ -309,17 +495,17 @@ describe("SlackAdapter integration: mra-ask escalate round", () => {
     assert.equal(h.mra.askCalls.length, 0, "doctor short-circuits before runAsk");
     assert.equal(
       h.llm.calls.length,
-      2,
-      "synthesise still runs with a synthetic mra-failed result",
+      1,
+      "no model synthesis after code retrieval is unavailable",
     );
     const finalText = h.web.updated[h.web.updated.length - 1].text ?? "";
-    assert.match(finalText, /best-effort/);
+    assert.equal(finalText, CODE_SEARCH_UNAVAILABLE);
+    assert.equal(h.llm.auditCalls.length, 0);
   });
 
-  it("runMraAsk failure surfaces via buildMraFailureMessage into synthesise", async () => {
+  it("runMraAsk failure returns a neutral answer without speculative synthesis", async () => {
     h.llm.script(
       "preamble.\n```mra-ask\nrepo: erp\nquestion: where is X?\n```",
-      "mra returned no relevant code; falling back to PKB summary.",
     );
     h.mra.scriptAsk({
       ok: false,
@@ -341,9 +527,10 @@ describe("SlackAdapter integration: mra-ask escalate round", () => {
     await h.flush();
 
     assert.equal(h.mra.askCalls.length, 1);
-    assert.equal(h.llm.calls.length, 2, "synthesise still runs after mra failure");
+    assert.equal(h.llm.calls.length, 1, "retrieval failure never calls speculative synthesis");
     const finalText = h.web.updated[h.web.updated.length - 1].text ?? "";
-    assert.match(finalText, /PKB summary/);
+    assert.equal(finalText, CODE_SEARCH_UNAVAILABLE);
+    assert.equal(h.llm.auditCalls.length, 0);
   });
 
   it("synthesise round context-too-long (both attempts) → friendly new-thread guidance, no crash", async () => {
@@ -670,6 +857,8 @@ describe("SlackAdapter integration: channel @-mention", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000200",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: channelId,
         text: "<@UBOTID> alice prompt",
@@ -680,6 +869,8 @@ describe("SlackAdapter integration: channel @-mention", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000201",
+        thread_ts: "1700000200.000200",
         user: "U-BOB",
         channel: channelId,
         text: "<@UBOTID> bob prompt",
@@ -1785,6 +1976,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000200",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> alice prompt",
@@ -1797,6 +1990,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000201",
+        thread_ts: "1700000200.000200",
         user: "U-BOB",
         channel: "C-QA",
         text: "<@UBOTID> bob prompt",
@@ -1844,6 +2039,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000200",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q1",
@@ -1855,6 +2052,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000201",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q2 from same user",
@@ -1908,6 +2107,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000200",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q1",
@@ -1919,6 +2120,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000201",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q2",
@@ -1929,6 +2132,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000202",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q3",
@@ -1939,6 +2144,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000203",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q4",
@@ -1950,6 +2157,8 @@ describe("SlackAdapter integration: inflight queue (v0.13)", () => {
     void h.socket.emit(
       "app_mention",
       appMentionPayload({
+        ts: "1700000200.000204",
+        thread_ts: "1700000200.000200",
         user: "U-ALICE",
         channel: "C-QA",
         text: "<@UBOTID> q5 over cap",

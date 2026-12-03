@@ -46,7 +46,6 @@ function resolveRoot(argv) {
 }
 
 const ROOT = resolveRoot(process.argv.slice(2));
-const STATE_FILE = path.join(ROOT, ".confluence-sync-state.json");
 
 const SCAN_DIRS = [
   "docs/prds",
@@ -81,22 +80,22 @@ function walk(dir) {
   return out;
 }
 
-function loadState() {
+function loadState(root = ROOT) {
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    return JSON.parse(fs.readFileSync(path.join(root, ".confluence-sync-state.json"), "utf8"));
   } catch {
     return { pages: {} };
   }
 }
 
-function saveState(state) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + "\n");
+function saveState(state, root = ROOT) {
+  fs.writeFileSync(path.join(root, ".confluence-sync-state.json"), JSON.stringify(state, null, 2) + "\n");
 }
 
-function collectTrackedFiles() {
+function collectTrackedFiles(root = ROOT) {
   const files = [];
   for (const dir of SCAN_DIRS) {
-    for (const abs of walk(path.join(ROOT, dir))) {
+    for (const abs of walk(path.join(root, dir))) {
       const raw = fs.readFileSync(abs, "utf8");
       let parsed;
       try {
@@ -108,7 +107,7 @@ function collectTrackedFiles() {
       const pageId = data.related && data.related.confluence_page_id;
       if (!pageId) continue;
       files.push({
-        path: path.relative(ROOT, abs),
+        path: path.relative(root, abs),
         absPath: abs,
         raw,
         data,
@@ -136,8 +135,11 @@ function authHeader() {
 async function apiGet(pathname) {
   const base = process.env.CONFLUENCE_BASE_URL;
   if (!base) throw new Error("Missing CONFLUENCE_BASE_URL env var");
-  const url = `${base.replace(/\/$/, "")}${pathname}`;
+  const root = base.replace(/\/$/, "");
+  const url = /^https?:\/\//.test(pathname) ? pathname : `${root}${pathname}`;
+  if (new URL(url).origin !== new URL(root).origin) throw new Error("Confluence pagination left the configured origin");
   const res = await fetch(url, {
+    redirect: "error",
     headers: { Authorization: authHeader(), Accept: "application/json" },
   });
   if (!res.ok)
@@ -147,19 +149,33 @@ async function apiGet(pathname) {
   return res.json();
 }
 
+/** Follow complete list responses, rejecting cycles and foreign-origin next links. */
+async function fetchAll(pathname) {
+  const results = [];
+  const seen = new Set();
+  let current = `${process.env.CONFLUENCE_BASE_URL?.replace(/\/$/, "")}${pathname}`;
+  while (current) {
+    if (seen.has(current)) throw new Error("Confluence pagination cycle");
+    seen.add(current);
+    const data = await apiGet(current);
+    if (!Array.isArray(data.results)) throw new Error("Invalid Confluence list response");
+    results.push(...data.results);
+    const next = data._links?.next ?? data.links?.next;
+    current = next ? new URL(next, current).href : undefined;
+  }
+  return results;
+}
+
 async function fetchLabels(pageId) {
-  const data = await apiGet(`/api/v2/pages/${pageId}/labels`);
-  return (data.results || []).map((l) => l.name);
+  return (await fetchAll(`/api/v2/pages/${pageId}/labels`)).map((l) => l.name);
 }
 
 async function fetchComments(pageId) {
+  // A failed endpoint must not look like an empty list: leave this page's
+  // content and deduplication state untouched until all sources succeed.
   const [inline, footer] = await Promise.all([
-    apiGet(
-      `/api/v2/pages/${pageId}/inline-comments?limit=100&body-format=atlas_doc_format`,
-    ).catch(() => ({ results: [] })),
-    apiGet(
-      `/api/v2/pages/${pageId}/footer-comments?limit=100&body-format=atlas_doc_format`,
-    ).catch(() => ({ results: [] })),
+    fetchAll(`/api/v2/pages/${pageId}/inline-comments?limit=100&body-format=atlas_doc_format`),
+    fetchAll(`/api/v2/pages/${pageId}/footer-comments?limit=100&body-format=atlas_doc_format`),
   ]);
   const normalize = (c, kind) => ({
     id: String(c.id),
@@ -170,8 +186,8 @@ async function fetchComments(pageId) {
     resolved: !!(c.resolutionStatus && c.resolutionStatus === "resolved"),
   });
   return [
-    ...(inline.results || []).map((c) => normalize(c, "inline")),
-    ...(footer.results || []).map((c) => normalize(c, "footer")),
+    ...inline.map((c) => normalize(c, "inline")),
+    ...footer.map((c) => normalize(c, "footer")),
   ];
 }
 
@@ -215,12 +231,23 @@ function applyStatusChange(file, nextStatus) {
   return { changed: true, previous, next: nextStatus, content: rebuilt };
 }
 
+// Entities stay plain text in MDX; Markdown quotes alone do not stop JSX or
+// JavaScript expressions. Escape metadata as well as comment bodies.
+function escapeMdxText(value) {
+  return String(value ?? "").replace(/\r\n?/g, "\n")
+    .replace(/[&<>\{\}\[\]()`*_~|!\\]/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function escapeMdxInline(value) {
+  return escapeMdxText(value).replace(/\s+/g, " ");
+}
+
 function appendComments(fileContent, newComments) {
   if (!newComments.length) return { changed: false, content: fileContent };
   const lines = newComments
     .map((c) => {
-      const header = `- **[${c.kind}]** _${c.createdAt || "unknown time"}_ — author \`${c.author}\`${c.resolved ? " *(resolved)*" : ""}`;
-      const body = c.text ? `  \n  > ${c.text.replace(/\n/g, "\n  > ")}` : "";
+      const header = `- **[${escapeMdxInline(c.kind)}]** _${escapeMdxInline(c.createdAt || "unknown time")}_ — author ${escapeMdxInline(c.author)}${c.resolved ? " *(resolved)*" : ""}`;
+      const body = c.text ? `  \n  > ${escapeMdxText(c.text).replace(/\r?\n/g, "\n  > ")}` : "";
       return header + body;
     })
     .join("\n\n");
@@ -240,13 +267,13 @@ function appendComments(fileContent, newComments) {
 
 // ─── main ─────────────────────────────────────────────────────
 
-async function cmdSync({ dryRun }) {
-  const files = collectTrackedFiles();
+async function cmdSync({ dryRun, root = ROOT }) {
+  const files = collectTrackedFiles(root);
   if (files.length === 0) {
     console.log("No tracked files with confluence_page_id found.");
     return;
   }
-  const state = loadState();
+  const state = loadState(root);
   const summary = { files: 0, statusUpdates: 0, newComments: 0, pages: [] };
 
   for (const file of files) {
@@ -306,7 +333,7 @@ async function cmdSync({ dryRun }) {
     // Update state regardless (so re-runs skip known comments next time).
     if (!dryRun) {
       state.pages[file.pageId] = {
-        seenCommentIds: comments.map((c) => c.id),
+        seenCommentIds: [...new Set([...pageState.seenCommentIds, ...comments.map((c) => c.id)])],
         lastSyncedAt: new Date().toISOString(),
       };
     }
@@ -317,10 +344,11 @@ async function cmdSync({ dryRun }) {
     summary.pages.push(pageReport);
   }
 
-  if (!dryRun) saveState(state);
+  if (!dryRun) saveState(state, root);
 
   // Report
-  console.log(`Confluence sync ${dryRun ? "(dry-run) " : ""}complete.`);
+  const failures = summary.pages.filter((p) => p.error).length;
+  console.log(`Confluence sync ${dryRun ? "(dry-run) " : ""}${failures ? "incomplete" : "complete"}.`);
   console.log(`  Files scanned:  ${summary.files}`);
   console.log(`  Status updates: ${summary.statusUpdates}`);
   console.log(`  New comments:   ${summary.newComments}`);
@@ -332,6 +360,7 @@ async function cmdSync({ dryRun }) {
     if (p.newCommentCount > 0) bits.push(`+${p.newCommentCount} comments`);
     if (bits.length) console.log(`  - ${p.path}: ${bits.join("; ")}`);
   }
+  if (failures) throw new Error(`Confluence sync incomplete: ${failures} page(s) failed`);
 }
 
 function cmdList() {
@@ -370,6 +399,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  cmdSync,
   resolveRoot,
   authHeader,
   apiGet,

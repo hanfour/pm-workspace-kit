@@ -21,3 +21,11 @@ const MRKDWN_META = /[`*_<>]/g;
 export function sanitizeProgressLine(line: string, maxLen = 200): string {
   return line.replace(ANSI_SGR, "").replace(MRKDWN_META, "").slice(0, maxLen);
 }
+
+/** Only translate protocol breadcrumbs; arbitrary stdout is unreviewed evidence. */
+export function codeSearchProgress(line: string): string | undefined {
+  const plain = line.replace(ANSI_SGR, "").trim();
+  if (/^\[ask\]\s+PKB loaded for [\w./-]+$/.test(plain)) return "已載入索引，正在核對相關來源。";
+  if (/^\[ask\]\s+querying:\s*[\w, ./-]+$/.test(plain)) return "正在查找相關程式依據。";
+  return undefined;
+}

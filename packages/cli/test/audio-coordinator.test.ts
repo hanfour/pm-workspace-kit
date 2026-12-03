@@ -8,7 +8,8 @@ import { loadAttachments } from "../src/gateway/attachments/store";
 import { claimAudio } from "../src/gateway/audio/claim";
 import type { ThreadKey, SlackFile } from "../src/gateway/attachments/types";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-audio-safe-home-"));
+process.env.HOME = ORIG;
 const KEY: ThreadKey = { kind: "dm", userId: "U1", threadTs: "1.2" };
 const af = (over: Partial<SlackFile> = {}): SlackFile => ({
   id: "AF1",
@@ -104,6 +105,32 @@ describe("AudioCoordinator", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
     if (ORIG) process.env.HOME = ORIG;
     delete process.env.OPENAI_API_KEY;
+  });
+
+  it("retry while the acknowledgement is pending cannot release the active claim", async () => {
+    let ackStarted!: () => void;
+    const started = new Promise<void>((resolve) => { ackStarted = resolve; });
+    let finishAck!: () => void;
+    const pending = new Promise<void>((resolve) => { finishAck = resolve; });
+    let calls = 0;
+    let first = true;
+    const posted: string[] = [], updated: string[] = [];
+    const web = makeRetryWeb(posted, updated, [af()]) as unknown as { chat: { postMessage: (args: { text?: string }) => Promise<{ ts: string }> } };
+    const originalPost = web.chat.postMessage;
+    web.chat.postMessage = async (args) => {
+      if (first) { first = false; ackStarted(); await pending; }
+      return originalPost(args);
+    };
+    const co = new AudioCoordinator({ web: web as never, config: cfg, onLog: () => {}, llm: llmStub,
+      deps: deps({ transcribe: async () => { calls++; return { ok: true, transcript: "complete", durationSec: 600, chunks: 1 }; } }) as never });
+    const work = co.run({ threadKey: KEY, channelId: "D1", threadTs: "1.2", userId: "U1", botToken: "t", files: [af()], tier: "pm", scope: "general" });
+    await started;
+    try {
+      assert.equal(await co.retryInThread({ channelId: "D1", threadTs: "1.2", userId: "U1", botToken: "t", tier: "pm" }), true);
+      assert.ok(posted.some((text) => text.includes("仍在處理")));
+      assert.equal(claimAudio("AF1"), false, "retry must leave the running claim intact");
+    } finally { finishAck(); await work; }
+    assert.equal(calls, 1);
   });
 
   it("isAudioMessage detects audio files", () => {

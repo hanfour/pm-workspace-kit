@@ -55,7 +55,7 @@ export function makeAtomAccessChecker(
   }
 
   return {
-    async canUserAccessAtom(userId: string, atom: KnowledgeAtom): Promise<boolean> {
+    async canUserAccessAtom(userId: string, atom: KnowledgeAtom, destinationChannel?: string): Promise<boolean> {
       const channel = parseAtomChannel(atom.source?.threadKey ?? "");
       // No resolvable channel → we cannot prove the asker may see this atom, so
       // we do not inject it. Logged (never silently), because the only way this
@@ -71,6 +71,9 @@ export function makeAtomAccessChecker(
       }
       try {
         if (await isPublicChannel(channel)) return true; // open public channel
+        // A private answer may only reach its original channel or the asker's
+        // one-to-one DM. Membership of the asker says nothing about other readers.
+        if (destinationChannel && destinationChannel !== channel && !destinationChannel.startsWith("D")) return false;
         return (await members(channel)).has(userId);
       } catch {
         return false; // present-but-unresolvable channel → fail closed

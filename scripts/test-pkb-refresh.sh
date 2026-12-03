@@ -19,6 +19,7 @@ RUN_STDERR=""
 
 cleanup() {
   rm -f "/tmp/pkb-refresh-$PROJECT.log"
+  rm -f "/tmp/pkb-refresh-$PROJECT-second.log"
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -76,6 +77,7 @@ export MRA_CALLS="$TMP/mra-calls"
 export MRA_TOKEN_CAPTURE="$TMP/mra-token-capture"
 export GH_CALLS="$TMP/gh-calls"
 export GH_FAIL=0
+export MRA_FAIL=0
 export GH_FAKE_TOKEN="$FAKE_TOKEN"
 export PKB_REFRESH_GH_USER="example-user"
 export PKB_REFRESH_CONCURRENCY=1
@@ -106,6 +108,8 @@ cat > "$BIN/mra" <<'MRA_STUB'
 set -euo pipefail
 printf '%s\n' "$*" >> "$MRA_CALLS"
 printf '%s\n' "${MRA_GIT_FETCH_TOKEN-<unset>}" > "$MRA_TOKEN_CAPTURE"
+[[ "${MRA_FAIL_PROJECT:-}" != "$2" ]] || exit 1
+exit "${MRA_FAIL:-0}"
 MRA_STUB
 chmod +x "$BIN/mra"
 
@@ -222,5 +226,25 @@ after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
 [[ "$before_mra" == "$after_mra" ]] || fail "dry-run invoked mra"
 assert_contains "$RUN_STDOUT" "stale (origin/main moved)"
 assert_contains "$RUN_STDOUT" "[dry-run] not building"
+
+# A failure does not stop later repositories, but still makes the batch fail.
+"$REAL_GIT" clone -q "$ORIGIN" "$WORKSPACE/$PROJECT-second"
+export MRA_FAIL_PROJECT="$PROJECT"
+rc=0
+bash "$PKB_REFRESH" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
+[[ "$rc" -ne 0 ]] || fail "partially failed analyze incorrectly returned success"
+assert_contains "$(<"$TMP/stdout")" "1 succeeded, 1 failed"
+assert_contains "$(<"$TMP/stdout")" "[done] $PROJECT-second"
+unset MRA_FAIL_PROJECT
+
+# Failed analysis is visible in both the final summary and process status.
+export MRA_FAIL=1
+rc=0
+bash "$PKB_REFRESH" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
+[[ "$rc" -ne 0 ]] || fail "failed analyze incorrectly returned success"
+assert_contains "$(<"$TMP/stdout")" "0 succeeded, 2 failed"
+assert_contains "$(<"$TMP/stderr")" "[FAIL] $PROJECT"
+assert_not_contains "$(<"$TMP/stdout")$(<"$TMP/stderr")" "$FAKE_TOKEN"
+export MRA_FAIL=0
 
 printf 'PASS: pkb-refresh token, source-ref staleness, fallback, legacy, and dry-run\n'

@@ -1,12 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import chalk from "chalk";
 import { loadConfig } from "../config";
 import { resolveProviderOrExit } from "../llm";
 import { Session } from "../session";
 import { PROMPT_DRAFT_PRD, PROMPT_PROPOSE } from "../prompts";
 import { println, repl, writeToken } from "../io";
-import { extractPrdBody, nextPrdId, writePrd } from "../frontmatter";
+import { savePrd, PrdError } from "../prd";
 import { recordFirstPrd } from "../run-markers";
 
 export interface ProposeOptions {
@@ -165,22 +166,18 @@ async function runInterview(
 
   await repl(
     async (line) => {
-      if (line === "/save") {
-        println(
-          chalk.yellow(
-            "/save not wired yet — ask the model to draft now, e.g. 'ok, draft the PRD'.",
-          ),
-        );
-        return;
-      }
-      session.addUser(line);
+      const draftNow = line === "/save";
+      session.addUser(draftNow
+        ? "Draft the PRD now from our discussion. Clearly mark assumptions and unresolved details for review."
+        : line);
       process.stdout.write(chalk.gray("\nassistant> "));
-      const response = await client.chat(PROMPT_PROPOSE, session.history(), {
+      const response = await client.chat(draftNow ? PROMPT_DRAFT_PRD : PROMPT_PROPOSE, session.history(), {
         onToken: writeToken,
       });
       println("");
       session.addAssistant(response);
       if (await maybeSavePrd(response, docsDir)) return "stop";
+      if (draftNow) println(chalk.yellow("[pmk] model did not emit PRD markers — nothing saved. Continue the discussion or retry /save."));
     },
     { prompt: "you>", greeting: "" },
   );
@@ -190,18 +187,15 @@ async function maybeSavePrd(
   response: string,
   docsDir: string,
 ): Promise<boolean> {
-  if (!response.includes("=== PRD ===") || !response.includes("=== END ===")) {
-    return false;
+  let saved;
+  try {
+    saved = savePrd({ workspace: process.cwd(), directory: path.relative(process.cwd(), docsDir).split(path.sep).join("/") }, { operationId: randomUUID(), response });
+  } catch (error) {
+    if (error instanceof PrdError && error.code === "INCOMPLETE_DRAFT") return false;
+    throw error;
   }
-  const body = extractPrdBody(response);
-  const id = nextPrdId(docsDir);
-  // Replace whatever doc_id the model emitted (placeholder or hallucinated) with the authoritative id.
-  const stamped = body.replace(/^doc_id:.*$/m, `doc_id: ${id}`);
-  const titleMatch = stamped.match(/^title:\s*(.*)$/m);
-  const title = titleMatch ? titleMatch[1].trim() : id;
-  const saved = writePrd(stamped, title, docsDir);
-  println(chalk.green(`\nPRD saved → ${path.relative(process.cwd(), saved)}`));
-  println(chalk.dim(`  doc_id: ${id}`));
+  println(chalk.green(`\nPRD saved → ${path.relative(process.cwd(), saved.path)}`));
+  println(chalk.dim(`  doc_id: ${saved.docId}`));
   // P4: stamp the first PRD ever written (write-if-absent, failure-isolated).
   recordFirstPrd();
   return true;

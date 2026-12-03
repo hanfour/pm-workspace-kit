@@ -1051,12 +1051,19 @@ describe("ReviewCoordinator.retryInThread", () => {
 // the same unactionable "repository protection is not approval-ready" each
 // time. The message must name what is missing and who can change it.
 describe("protectionNotReadyMessage", () => {
-  it("names the two missing ruleset controls when the repo IS gated", () => {
+  it("does not turn an unconfirmed protection check into two observed false settings", () => {
+    const text = protectionNotReadyMessage("onead/erp", "development", undefined, false);
+    assert.doesNotMatch(text, /皆為 false|缺少兩項必要保護|需要 review 核准/);
+    assert.match(text, /PMK/);
+    assert.match(text, /無法確認|未能確認/);
+  });
+  it("names PMK's required controls when the repo IS gated without inventing their values", () => {
     const m = protectionNotReadyMessage("onead/superdsp-ui", "main", true);
     assert.ok(m.includes("onead/superdsp-ui"), "names the repo");
     assert.ok(/dismiss_stale_reviews_on_push/.test(m), "names the first control");
     assert.ok(/require_last_push_approval/.test(m), "names the second control");
     assert.ok(/admin/i.test(m), "says who can fix it");
+    assert.doesNotMatch(m, /皆為 false|缺少兩項/);
   });
 
   it("says the protection could not be READ when the probe ran and came back unknown", () => {
@@ -1065,12 +1072,12 @@ describe("protectionNotReadyMessage", () => {
     assert.ok(!/dismiss_stale_reviews_on_push/.test(m), "must not claim a specific missing control it never observed");
   });
 
-  // Flag off → the probe never runs, but approvalProtectionReady already told
-  // us the two controls are not both on. Explain that rather than guessing.
-  it("names the missing controls when the probe was never consulted", () => {
+  // Flag off means the gate was not observed. The protection boolean also
+  // collapses unreadable and underprotected, so neither fact may be invented.
+  it("names the unconfirmed PMK policy when the gate probe was never consulted", () => {
     const m = protectionNotReadyMessage("onead/x", "main", undefined, false);
-    assert.ok(/缺少兩項必要保護/.test(m));
-    assert.ok(!/無法確認/.test(m), "an unprobed refusal must not claim the API was unreadable");
+    assert.match(m, /未能確認同時符合 PMK/);
+    assert.doesNotMatch(m, /需要 review 核准|皆為 false/);
   });
 
   it("never tells the reader to edit host-side settings", () => {
@@ -1345,7 +1352,7 @@ describe("ReviewCoordinator.confirmApproveInThread", () => {
 
     assert.equal(approved, 0, "an exemption for another repo must never leak across repos");
     const allTexts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
-    assert.ok(allTexts.some((t) => /缺少兩項必要保護/.test(t)), "underprotected repo must name the two missing controls");
+    assert.ok(allTexts.some((t) => /未能確認同時符合 PMK/.test(t)), "the refusal must state the unconfirmed PMK policy");
   });
 
   it("reports an exempt repo's waiver as obsolete once its branch is genuinely protected", async () => {
@@ -1824,6 +1831,39 @@ describe("ReviewCoordinator thread-root read failure", () => {
 });
 
 describe("ReviewCoordinator project concurrency", () => {
+  it("identifies the other active PR for the same user and admits the retry after it finishes", async () => {
+    const web = new FakeWebClient();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const c = coord(web, gw({
+      resolveProjectByRemote: (_workspace: string, slug: string) => slug.split("/")[1],
+      resolveRepoSlug: async (_workspace: string, project: string) => `onead/${project}`,
+      getPrHead: async ({ pr }: { pr: number }) => ({ sha: `head-${pr}`, baseRef: "main" }),
+      runMraReview: async () => {
+        calls++;
+        if (calls === 1) await gate;
+        return { ok: true, status: "COMMENT", commentCount: 0, stdout: "", stderr: "" };
+      },
+    } as unknown as Partial<ReviewGateway>), () => {}, { maxConcurrent: 3, maxConcurrentPerUser: 1 });
+    const first = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/onead/superdsp-ui/pull/553" });
+    const second = { channelId: "C1", threadTs: "1.2", userId: "U1", text: ":cr: https://github.com/onead/erp/pull/5001" };
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      await c.fromMessage(second);
+      assert.equal(calls, 1);
+      const busy = web.posted.find((message) => message.thread_ts === "1.2" && message.text?.includes("每人上限"))?.text;
+      assert.match(busy ?? "", /onead\/superdsp-ui#553/);
+      assert.match(busy ?? "", /https:\/\/github.com\/onead\/superdsp-ui\/pull\/553/);
+      assert.doesNotMatch(busy ?? "", /erp#5001/);
+    } finally {
+      release();
+      await first;
+    }
+    await c.fromMessage(second);
+    assert.equal(calls, 2, "the first review releases its slot; the blocked request can retry");
+  });
+
   it("does not run two reviews against the same shared project checkout", async () => {
     const web = new FakeWebClient();
     let release!: () => void;
@@ -1910,6 +1950,7 @@ describe("review/approve result text (pure)", () => {
     assert.match(t, /GitHub action: COMMENT/);
     assert.match(t, /回覆 `approve`|授權 GitHub approve/);
     assert.doesNotMatch(t, /已 approve/);
+    assert.match(t, /仍須通過核准前檢查/);
   });
   it("canConfirmApproveFromReview only offers confirmation for complete COMMENT review results", () => {
     assert.equal(canConfirmApproveFromReview(eligibleReviewResult()), true);

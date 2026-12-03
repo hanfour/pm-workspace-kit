@@ -15,11 +15,12 @@ export interface IngestArgs {
   files: SlackFile[];
   threadKey: ThreadKey;
   botToken: string;
+  actor?: string;
   llm: LlmProvider;
   download?: (file: SlackFile, token: string) => Promise<Buffer>;
   extractText?: (buf: Buffer) => Promise<ExtractResult>;
   extractPdf?: (buf: Buffer) => Promise<ExtractResult>;
-  extractImage?: (buf: Buffer, mimetype: string, ctx: { llm: LlmProvider }) => Promise<ExtractResult>;
+  extractImage?: (buf: Buffer, mimetype: string, ctx: { llm: LlmProvider; actor?: string }) => Promise<ExtractResult>;
   now?: () => number;    // timestamp for the stored `at`
   clock?: () => number;  // wall-clock for the phase deadline (default Date.now)
 }
@@ -124,7 +125,7 @@ export async function ingestAttachments(args: IngestArgs): Promise<FileStatus[]>
     if (cat === "pdf") {
       res = await exPdf(buf);
     } else if (cat === "image") {
-      res = await exImg(buf, file.mimetype ?? "", { llm: args.llm });
+      res = await exImg(buf, file.mimetype ?? "", { llm: args.llm, actor: args.actor });
     } else {
       res = await exText(buf);
     }

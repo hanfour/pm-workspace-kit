@@ -6,6 +6,22 @@ import * as path from "node:path";
 import { indexDocs, query, saveIndex, loadIndex } from "../src/index";
 
 describe("indexDocs + query", () => {
+  it("handles prototype names in source text and queries, including persisted indexes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-rag-prototype-"));
+    try {
+      fs.writeFileSync(path.join(dir, "widget.md"), "widget constructor prototype");
+      fs.writeFileSync(path.join(dir, "other.md"), "unrelated content");
+      const index = await indexDocs(dir);
+      const file = path.join(dir, "index.json");
+      saveIndex(index, file);
+      const persisted = loadIndex(file)!;
+      assert.equal(query(persisted, "widget constructor")[0].chunk.path, "widget.md");
+      assert.equal(query(persisted, "widget toString")[0].chunk.path, "widget.md");
+      persisted.chunks[0].tf.constructor = "corrupted" as never;
+      saveIndex(persisted, file);
+      assert.equal(loadIndex(file), null, "old malformed term counts must be rebuilt");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   let root: string;
 
   before(async () => {

@@ -19,11 +19,12 @@ import type { WebClient } from "@slack/web-api";
 import type { SocketModeClient } from "@slack/socket-mode";
 import type { ChatMessage } from "@pmk/shared";
 import type { LlmProvider } from "../../src/llm/provider";
+import { ANSWER_AUDIT_PROMPT, AUDIT_CATEGORIES } from "../../src/gateway/answer-grounding";
 import type {
   MraAskResult,
   MraDoctorReport,
 } from "../../src/adapters/mra";
-import { SlackAdapter, type AttachmentIngestFn } from "../../src/gateway/slack";
+import { SlackAdapter, type SlackAdapterOptions, type AttachmentIngestFn } from "../../src/gateway/slack";
 import {
   GATEWAY_CONFIG_VERSION,
   type GatewayConfig,
@@ -179,6 +180,14 @@ export class FakeLlmProvider implements LlmProvider {
   readonly displayName = "fake-llm";
 
   calls: ChatCall[] = [];
+  /** Auxiliary audits are separate from legacy primary conversation calls. */
+  auditCalls: ChatCall[] = [];
+  private auditScript: Array<string | ((call: ChatCall) => string | Promise<string>)> = [];
+
+  scriptAudit(...replies: Array<string | ((call: ChatCall) => string | Promise<string>)>): this {
+    this.auditScript.push(...replies);
+    return this;
+  }
   private scripted: Array<
     string | ((call: ChatCall) => string | Promise<string>)
   > = [];
@@ -196,6 +205,17 @@ export class FakeLlmProvider implements LlmProvider {
     opts?: { actor?: string },
   ): Promise<string> {
     const call: ChatCall = { systemPrompt, messages, actor: opts?.actor };
+    if (systemPrompt === ANSWER_AUDIT_PROMPT) {
+      this.auditCalls.push(call);
+      const next = this.auditScript.shift();
+      if (next !== undefined) return typeof next === "function" ? await next(call) : next;
+      // Existing workflow tests mock the audit; only dedicated tests or live
+      // model runs assess it. This does not classify real answers as supported.
+      const payload = JSON.parse(messages[0].content);
+      const source = payload.sources[0];
+      return JSON.stringify({ verdict: "pass", scope: source ? "workspace" : "general", issues: [], checks: Object.fromEntries(AUDIT_CATEGORIES.map((key) => [key, "no-material-error"])),
+        contextHash: payload.contextHash, evidenceIds: source?.evidenceIds.slice(0, 1) ?? [] });
+    }
     this.calls.push(call);
     if (this.scripted.length === 0) {
       throw new Error(
@@ -221,6 +241,7 @@ export interface FakeMraAskCall {
 }
 
 export class FakeMra {
+  progressLines: string[] = [];
   doctorResponse: MraDoctorReport = {
     ok: true,
     binaryPath: "/fake/bin/mra",
@@ -240,7 +261,9 @@ export class FakeMra {
 
   runAsk = async (
     args: { repo: string; question: string; cwd: string },
+    opts?: { onProgress?: (line: string) => void },
   ): Promise<MraAskResult> => {
+    for (const line of this.progressLines) opts?.onProgress?.(line);
     this.askCalls.push({
       repo: args.repo,
       question: args.question,
@@ -292,9 +315,13 @@ export interface Harness {
    * effects like `web.posted` or LLM call counts.
    */
   flush: () => Promise<void>;
+  /** Recreate the adapter/socket against the same persisted test home. */
+  restart: () => Promise<void>;
 }
 
 export interface BuildHarnessOptions {
+  groundingLlm?: LlmProvider;
+  codeSourceProvider?: SlackAdapterOptions["codeSourceProvider"];
   config?: Partial<GatewayConfig>;
   wasOffline?: boolean;
   lastSeenAt?: number;
@@ -321,7 +348,7 @@ export function buildHarness(opts: BuildHarnessOptions = {}): Harness {
   let restored = false;
 
   const web = new FakeWebClient();
-  const socket = new FakeSocketModeClient();
+  let socket = new FakeSocketModeClient();
   const llm = new FakeLlmProvider();
   const mra = new FakeMra();
 
@@ -330,7 +357,7 @@ export function buildHarness(opts: BuildHarnessOptions = {}): Harness {
     ...opts.config,
   };
 
-  const adapter = new SlackAdapter({
+  const makeAdapter = () => new SlackAdapter({
     config,
     wasOffline: opts.wasOffline ?? false,
     lastSeenAt: opts.lastSeenAt,
@@ -340,20 +367,30 @@ export function buildHarness(opts: BuildHarnessOptions = {}): Harness {
     web: web as unknown as WebClient,
     socket: socket as unknown as SocketModeClient,
     llm,
+    groundingLlm: opts.groundingLlm,
+    codeSourceProvider: opts.codeSourceProvider,
     mraDoctor: mra.doctor,
     runMraAsk: mra.runAsk,
     attachmentIngest: opts.attachmentIngest,
     github: opts.github as never,
   });
 
+  let adapter = makeAdapter();
   return {
-    adapter,
+    get adapter() { return adapter; },
     web,
-    socket,
+    get socket() { return socket; },
     llm,
     mra,
     home,
     flush: () => adapter.waitForPending(),
+    restart: async () => {
+      await adapter.waitForPending();
+      await adapter.stop();
+      socket = new FakeSocketModeClient();
+      adapter = makeAdapter();
+      await adapter.start();
+    },
     cleanup: () => {
       if (restored) return;
       restored = true;

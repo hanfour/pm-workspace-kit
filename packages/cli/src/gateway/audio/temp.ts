@@ -9,8 +9,8 @@ function baseDir(): string {
 
 export function makeJobTempDir(jobId: string): string {
   assertSafeSegment(jobId, "audioJobId");
-  const dir = path.join(baseDir(), jobId);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(baseDir(), { recursive: true, mode: 0o700 });
+  const dir = fs.mkdtempSync(path.join(baseDir(), `${jobId}-`));
   fs.chmodSync(dir, 0o700);
   return dir;
 }

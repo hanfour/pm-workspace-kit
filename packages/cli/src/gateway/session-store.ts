@@ -3,6 +3,9 @@ import * as path from "node:path";
 import type { ChatMessage } from "@pmk/shared";
 import { gatewayDir } from "./config";
 import { isRecord, readJsonFile, writeJsonFile } from "./json-store";
+import { assertSafeSegment } from "./conversation-scope";
+export { assertSafeSegment } from "./conversation-scope";
+import { ConversationHistoryError, recoverConversation } from "./conversation-history";
 
 /**
  * Where Slack-user-scoped state lives.
@@ -13,7 +16,7 @@ import { isRecord, readJsonFile, writeJsonFile } from "./json-store";
  *
  * Channel-scoped state mirrors that under .../channels/<channelId>/.
  *
- * Each session.json holds the full ChatMessage history for that
+ * Each session.json is a bounded ChatMessage prompt cache for that
  * conversation. "main" = top-level DM / channel chat (no Slack thread).
  * `threads/<ts>/` = a specific Slack thread; sessions are isolated per
  * thread so context from thread A doesn't leak into thread B.
@@ -31,18 +34,6 @@ const PLATFORM_SLACK = "slack";
  * a `/`, `\`, `..`, or control char would let a crafted/forged event
  * escape `~/.pmk/gateway/`. Reject anything that isn't a flat segment.
  */
-export function assertSafeSegment(value: string, kind: string): string {
-  if (
-    !value ||
-    value === "." ||
-    value === ".." ||
-    /[/\\\0]/.test(value) ||
-    value.includes("..")
-  ) {
-    throw new Error(`gateway: unsafe ${kind} segment: ${JSON.stringify(value)}`);
-  }
-  return value;
-}
 
 function userDir(slackUserId: string, threadTs?: string): string {
   const base = path.join(
@@ -92,6 +83,8 @@ export interface UserSession {
   approxTokens: number;
   /** Number of turns. */
   turns: number;
+  /** Revision of the canonical append-only history behind this prompt cache. */
+  historyRevision?: number;
 }
 
 export interface ChannelMeta {
@@ -139,23 +132,34 @@ function readUserSessionFile(
     lastActiveAt: typeof raw.lastActiveAt === "number" ? raw.lastActiveAt : 0,
     approxTokens: typeof raw.approxTokens === "number" ? raw.approxTokens : 0,
     turns: typeof raw.turns === "number" ? raw.turns : 0,
+    ...(typeof raw.historyRevision === "number" ? { historyRevision: raw.historyRevision } : {}),
   };
 }
 
 export function loadUserSession(
   slackUserId: string,
   threadTs?: string,
+  includeCodeSources = false,
 ): UserSession {
   const file = path.join(userDir(slackUserId, threadTs), "session.json");
-  return (
-    readUserSessionFile(file, slackUserId) ?? {
-      userId: slackUserId,
-      messages: [],
-      lastActiveAt: 0,
-      approxTokens: 0,
-      turns: 0,
+  const cached = readUserSessionFile(file, slackUserId);
+  const scope = { kind: "dm", userId: slackUserId, threadTs } satisfies import("./conversation-scope").ConversationScope;
+  const present = (target: string): boolean => {
+    try {
+      const entry = fs.lstatSync(target);
+      if (!entry.isFile() || entry.isSymbolicLink()) throw new ConversationHistoryError("unreadable");
+      return true;
+    } catch (error) {
+      if (isRecord(error) && error.code === "ENOENT") return false;
+      throw error;
     }
-  );
+  };
+  const journal = path.join(userDir(slackUserId, threadTs), "messages.jsonl");
+  if (!present(journal) && !present(`${journal}.established`) && !cached?.historyRevision) {
+    return cached ?? { userId: slackUserId, messages: [], lastActiveAt: 0, approxTokens: 0, turns: 0 };
+  }
+  return { userId: slackUserId, displayName: cached?.displayName, lastActiveAt: cached?.lastActiveAt ?? 0,
+    ...recoverConversation(scope, undefined, includeCodeSources) };
 }
 
 export function saveUserSession(s: UserSession, threadTs?: string): void {
@@ -165,6 +169,7 @@ export function saveUserSession(s: UserSession, threadTs?: string): void {
   writeJsonFile(
     path.join(userDir(s.userId, threadTs), "session.json"),
     toSave,
+    { mode: 0o600 },
   );
 }
 

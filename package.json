@@ -1,8 +1,8 @@
 {
   "name": "pm-workspace-kit",
-  "version": "0.46.1",
+  "version": "0.46.2",
   "private": true,
-  "description": "An opinionated PM/SA workspace kit — Docusaurus docs site, traceability scripts, CLI (pmk), and desktop app. Monorepo.",
+  "description": "An opinionated PM/SA workspace kit \u2014 Docusaurus docs site, traceability scripts, CLI (pmk), and desktop app. Monorepo.",
   "license": "MIT",
   "workspaces": [
     "apps/*",
@@ -17,9 +17,10 @@
     "confluence:sync": "node packages/core/src/confluence-sync.js sync --cwd=apps/docs",
     "confluence:sync:dry": "node packages/core/src/confluence-sync.js sync --cwd=apps/docs --dry-run",
     "confluence:list": "node packages/core/src/confluence-sync.js list --cwd=apps/docs",
-    "desktop:dev": "npm --workspace apps/desktop run dev",
-    "desktop:build": "npm --workspace apps/desktop run build",
-    "cli:build": "npm --workspace packages/cli run build",
+    "desktop:dev": "node scripts/build-runtime.mjs --desktop && npm --workspace apps/desktop run dev",
+    "desktop:build": "node scripts/build-runtime.mjs --desktop && npm --workspace apps/desktop run build",
+    "runtime:build": "node scripts/build-runtime.mjs",
+    "cli:build": "npm run runtime:build",
     "pmk": "npm --workspace packages/cli run start --",
     "version:bump": "node scripts/bump-version.mjs"
   },

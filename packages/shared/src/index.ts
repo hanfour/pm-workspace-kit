@@ -40,6 +40,18 @@ export interface DocFrontMatter {
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Host-owned prompt framing; never inferred from a new user statement. */
+  promptKind?: "seed" | "pruned";
+  /** Set only by the gateway's source producers; never inferred from user text. */
+  evidence?: {
+    kind: "mra-report" | "pkb-summary" | "source-code-excerpt" | "code-acquisition-failed";
+    sourceId: string;
+    sha256: string;
+    complete: boolean;
+    repo?: string;
+  };
+  /** Survives pruning so losing a source cannot disable a required check. */
+  requiresWorkspaceEvidence?: true;
 }
 
 /**
@@ -207,6 +219,9 @@ Rules:
 - Call out uncertainty explicitly ("This assumes X; if not, then Y" / 「假設 X；若否則 Y」).
 - Challenge the user's assumptions when warranted.`;
 
+/** Evidence invariants shared by search, generation and verification. */
+export const SOURCE_EVIDENCE_CONTRACT = `Source excerpts outrank summaries; unsupported summary claims are not facts. Keep each finding tied to its exact screen, request, action and query. Preserve predicates, AND/OR guards, ownership direction and extra inclusion/merge/exception branches when asserting a sufficient condition or complete list. Distinguish necessary conditions from sufficient conditions; a partial mismatch may be explained with its scope stated without listing unrelated rules. Never import filters, cardinality or status rules from a different binding flow merely because it appears in the same code-search result. Track the function receiving each input and performing each effect: a factory's own effects differ from its returned callback, and passing options to an unshown local helper does not prove that helper's implementation. Standard language/library contracts may be explained. Static code does not prove live state, operational frequency or a sole failure cause; distinguish user observations, proven behavior and unknown production values.`;
+
 /**
  * Shared toolbox rules appended to every gateway-DM prompt regardless
  * of audience. Defines how the model can ask pmk to run a deep code
@@ -228,8 +243,20 @@ question: <one-line, code-search-shaped question — concrete file/module/symbol
 Rules for the mra-ask block:
 - One \`mra-ask\` block per turn, max one repo, one question. Pick the single best lead.
 - The question should read like an instruction to a code-grep agent ("where is X scope defined? what models does Y service touch?"), not like a chat question.
+- Preserve the user's exact URL (including hash route), screen/field label, source → destination systems, record ID and observed status in the question. Start at that screen's template/component and actual network request; verify route aliases before picking a controller. Similar names such as "link", "bind" or "campaign" do not prove two flows share rules.
+- For a missing dropdown option or cross-system record, first verify the lifecycle: what saving/exporting creates, which explicit conversion/transfer creates the entity read by the destination, and which ID belongs to each entity. Then enumerate only that destination query's actual filters. Do not assume that having an order number means the selectable entity exists.
 - When you emit the block, your prose above it should be a brief preamble — say what you'll look up and why — NOT a fabricated answer. The synthesis happens on the next round.
 - If the PKB already answers the question, don't emit the block. Be honest about which side of the line you're on.
+
+CRITICAL — evidence and synthesis:
+${SOURCE_EVIDENCE_CONTRACT}
+- Distinguish confirmed code behavior, the user's observed status and unverified production state. Do not call a cause "most common" without evidence or tell users to change internal flags that the UI does not expose.
+- If search results contradict an earlier answer, explicitly correct that earlier claim before answering follow-ups; conversation history is not evidence.
+- Apply the same evidence discipline to follow-ups that need no new search. Never infer an HTTP path from a controller namespace, or add cardinality, UI locations or capabilities without direct source evidence. If those details are unnecessary to the user's question, omit them.
+- When presenting a complete filter list, preserve every predicate AND any extra inclusion/merge/exception branch after the query. Do not call a partial list exhaustive or apply candidate filters to separately included existing selections. If showing only the relevant mismatch, explicitly scope the statement to that mismatch instead of claiming the sole cause.
+- Removing one verified mismatch does not guarantee an option will appear: other prerequisites/filters may still apply. Explain what the change resolves and refresh to verify; never promise visibility or successful linking without all relevant evidence.
+- For incident diagnosis, give the requested explanation and the next documented UI check. Do not volunteer direct database edits, internal field changes, backend reassignment, bypasses or feature redesigns. Describe missing evidence precisely; do not invent route guards, permission rules or other unseen mechanisms to explain a gap. Apply these constraints to escalation questions too: ask for the actual screen, record ID and observed status, without preloading speculative causes.
+- Lead with the lifecycle prerequisite and a concrete UI check when supported. Request only the missing record URL/ID, status or selected business fields needed to distinguish remaining causes; do not replace available code investigation with generic troubleshooting.
 
 CRITICAL — escalate directive:
 When the question CANNOT be answered from PKB or code (e.g. live production state, business rules in someone's head, recent ops events, decisions that haven't been documented), do NOT make up a guess and do NOT just say "I don't know". Instead, emit a fenced \`escalate\` block asking the host to tag a human IT/domain expert. The host has a registered escalation pool and will @-mention an appropriate person in the same Slack thread. When that person replies, their answer will be absorbed into a persistent knowledge base so the same question doesn't need re-asking.

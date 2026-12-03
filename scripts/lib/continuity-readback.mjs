@@ -1,0 +1,11 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { installOfflineGuard } from './continuity-offline-guard.mjs';
+installOfflineGuard({ allowReadback: false });
+const stage = path.resolve(process.argv[2]);
+const require = createRequire(path.join(stage, 'package.json'));
+const { openHistory } = require(stage + '/packages/cli/dist/gateway/conversation-history.js');
+const { buildTaskCard } = require(stage + '/packages/cli/dist/gateway/task-card.js');
+const history = openHistory({ kind: 'dm', userId: 'U-LIVE-MEMORY', threadTs: '1900000000.000001' });
+const card = buildTaskCard({ history, currentTurnId: 'readback', includeCodeSources: false });
+console.log(JSON.stringify({ pid: process.pid, revision: history.revision, originalGoal: card.originalGoal, corrections: card.explicitCorrections }));

@@ -174,6 +174,8 @@ export interface GatewayConfig {
   admins: string[];
   /** When set, every new session is seeded with this ingest spec. */
   defaultIngest?: string;
+  /** Opts in to reading local code and sending excerpts for source synthesis/audit. */
+  answerGrounding?: { sourceFirst: boolean; model?: string };
   /**
    * Absolute path to the mra workspace (the directory holding
    * `.collab/repos.json`). When set, `mraDoctor` uses this directly
@@ -410,6 +412,12 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     escalation,
     slack,
     defaultIngest: asString(r.defaultIngest),
+    answerGrounding: r.answerGrounding && typeof r.answerGrounding === "object" ? {
+      sourceFirst: (r.answerGrounding as Record<string, unknown>).sourceFirst === true,
+      ...(typeof (r.answerGrounding as Record<string, unknown>).model === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test((r.answerGrounding as { model: string }).model)
+        ? { model: (r.answerGrounding as { model: string }).model } : {}),
+    } : undefined,
     mraWorkspace: asString(r.mraWorkspace),
     apiKey: validateSecretSource(r.apiKey, "apiKey"),
     github,

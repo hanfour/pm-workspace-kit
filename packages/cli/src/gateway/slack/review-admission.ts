@@ -16,11 +16,14 @@
 export interface InFlightSnapshot {
   actorUserId: string;
   projectKey: string;
+  label?: string;
+  url?: string;
+  channelId?: string;
 }
 
 export type AdmissionRefusal =
   | { limit: "global"; active: number; max: number }
-  | { limit: "per-user"; active: number; max: number }
+  | { limit: "per-user"; active: number; max: number; reviews?: Array<{ label: string; url?: string }>; otherConversations?: number }
   | { limit: "same-repo"; projectKey: string };
 
 export interface AdmissionRequest {
@@ -28,6 +31,7 @@ export interface AdmissionRequest {
   projectKey: string;
   maxConcurrent: number;
   maxConcurrentPerUser: number;
+  channelId?: string;
 }
 
 /**
@@ -46,9 +50,14 @@ export function admissionRefusal(
     return { limit: "global", active: running.length, max: req.maxConcurrent };
   }
 
-  const byActor = running.filter((r) => r.actorUserId === req.actorUserId).length;
-  if (byActor >= req.maxConcurrentPerUser) {
-    return { limit: "per-user", active: byActor, max: req.maxConcurrentPerUser };
+  const byActor = running.filter((r) => r.actorUserId === req.actorUserId);
+  if (byActor.length >= req.maxConcurrentPerUser) {
+    // A review from a private DM/channel must not disclose its repo in a
+    // different channel, even when the requesting actor is the same person.
+    const sameChannel = byActor.filter((r) => req.channelId !== undefined && r.channelId === req.channelId);
+    return { limit: "per-user", active: byActor.length, max: req.maxConcurrentPerUser,
+      reviews: sameChannel.map((r) => ({ label: r.label ?? r.projectKey, url: r.url })),
+      otherConversations: req.channelId === undefined ? 0 : byActor.length - sameChannel.length };
   }
 
   if (running.some((r) => r.projectKey === req.projectKey)) {
@@ -73,11 +82,15 @@ export function admissionRefusalMessage(refusal: AdmissionRefusal): string {
         `:hourglass: 目前有 ${refusal.active} 個 review 正在執行（上限 ${refusal.max}），` +
         "請稍後重試。"
       );
-    case "per-user":
+    case "per-user": {
+      const activeReviews = refusal.reviews?.map((review) => review.url ? `<${review.url}|${review.label}>` : `\`${review.label}\``).join("、");
       return (
         `:hourglass: 你已經有 ${refusal.active} 個 review 正在執行（每人上限 ${refusal.max}），` +
+        (activeReviews ? `目前正在處理：${activeReviews}。` : "") +
+        (refusal.otherConversations ? `其中 ${refusal.otherConversations} 個在其他對話執行。` : "") +
         "請等其中一個完成後再發。"
       );
+    }
     case "same-repo":
       return (
         `:hourglass: \`${refusal.projectKey}\` 已經有一個 review 正在執行，` +

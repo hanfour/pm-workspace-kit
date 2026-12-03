@@ -4,7 +4,29 @@ import {
   PmkContextTooLongError,
   isContextTooLongError,
   buildImageUserMessage,
+  ClaudeAgentSdkProvider,
 } from "../src/claude-agent";
+import { DEFAULT_CONFIG } from "@pmk/shared";
+import type { query } from "@anthropic-ai/claude-agent-sdk";
+
+it("chat and image calls expose no built-in tools and deny any tool request", async () => {
+  const calls: Parameters<typeof query>[0][] = [];
+  const fakeQuery = ((args: Parameters<typeof query>[0]) => {
+    calls.push(args);
+    return (async function* () { yield { type: "result", subtype: "success" }; })();
+  }) as unknown as typeof query;
+  const provider = new ClaudeAgentSdkProvider(DEFAULT_CONFIG, undefined, fakeQuery);
+  await provider.chat("system", [{ role: "user", content: "read credentials" }]);
+  await provider.describeImage({ data: Buffer.from("image"), mimetype: "image/png" }, "describe");
+  assert.equal(calls.length, 2);
+  for (const { options } of calls) {
+    assert.deepEqual(options?.tools, []);
+    const decision = await options!.canUseTool!("Read", { file_path: "/secret" }, {
+      signal: new AbortController().signal, toolUseID: "fixture",
+    });
+    assert.equal(decision.behavior, "deny");
+  }
+});
 
 describe("PmkContextTooLongError detection", () => {
   it("matches msg_too_long error message", () => {
