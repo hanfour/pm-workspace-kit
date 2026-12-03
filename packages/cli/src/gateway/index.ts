@@ -25,7 +25,7 @@ import {
   installUnhandledRejectionGuard,
 } from "./crash-guard";
 import { recoverReviewClaims } from "./review-claim";
-import { sweepApprovalOffers } from "./review-approval";
+import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
 import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
@@ -119,6 +119,12 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   const recoveredClaims = recoverReviewClaims(REVIEW_STALE_CLAIM_MS, log);
   if (recoveredClaims > 0) {
     log(`recovered ${recoveredClaims} orphaned review claim(s) from a prior run`);
+  }
+  // Before the sweep and before the adapter starts: nothing in this process can
+  // have an approve in flight yet, so every live reservation is a leftover.
+  const settledReservations = recoverApprovalReservations();
+  if (settledReservations > 0) {
+    log(`settled ${settledReservations} approve reservation(s) left by a prior run`);
   }
   const sweptOffers = sweepApprovalOffers();
   if (sweptOffers > 0) log(`swept ${sweptOffers} expired review approval offer(s)`);

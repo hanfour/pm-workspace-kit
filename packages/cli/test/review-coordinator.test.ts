@@ -1988,6 +1988,46 @@ describe("ReviewCoordinator re-trigger while the same commit is still being revi
   });
 });
 
+describe("ReviewCoordinator approve offer follows the thread's real state", () => {
+  const approvingGateway = (state: { head: string; approved: number }) => gw({
+    getPrHead: async () => ({ sha: state.head, baseRef: "main" }),
+    runMraReview: async () => eligibleReviewResult(state.head),
+    createPullRequestApproval: async (a: { commitId: string }) => {
+      state.approved++;
+      return { reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" };
+    },
+  } as unknown as Partial<ReviewGateway>);
+
+  it("a new commit reviewed in a thread that already approved once can be approved too", async () => {
+    const web = new FakeWebClient();
+    const state = { head: "headsha", approved: 0 };
+    const c = coord(web, approvingGateway(state));
+    const rootText = ":cr: https://github.com/onead/OnePixel/pull/12";
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: rootText }] };
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: rootText });
+    await c.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    assert.equal(state.approved, 1);
+
+    state.head = "headsha2";
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: rootText });
+    await c.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    assert.equal(state.approved, 2, "the second commit's offer must exist and be usable");
+  });
+
+  it("a second PR reviewed in the same thread is not offered an approve it cannot get", async () => {
+    const web = new FakeWebClient();
+    const state = { head: "headsha", approved: 0 };
+    const c = coord(web, approvingGateway(state));
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/onead/OnePixel/pull/12" });
+    const before = [...web.posted, ...web.updated].length;
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/onead/OnePixel/pull/13" });
+    const second = [...web.posted, ...web.updated].map((m) => m.text ?? "").filter((t) => /#13/.test(t) && /已完成/.test(t));
+    assert.ok(before > 0 && second.length > 0, "the second review reported a result");
+    assert.ok(second.every((t) => !/可進一步 approve/.test(t)), second.join("\n"));
+    assert.ok(second.some((t) => /多個 PR/.test(t)), second.join("\n"));
+  });
+});
+
 describe("review/approve result text (pure)", () => {
   const ref = { owner: "onead", repo: "OnePixel", number: 12, url: "https://x/pull/12" } as never;
   it("reviewResultText reports COMMENT without claiming GitHub approval", () => {

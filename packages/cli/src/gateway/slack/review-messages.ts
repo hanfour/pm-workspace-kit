@@ -5,6 +5,7 @@
  */
 import type { PrRef } from "../pr-ref";
 import type { FinalizedReview } from "../review-claim";
+import type { SaveOfferResult } from "../review-approval";
 
 /** Fields of an mra review result that shape the Slack result line. */
 export interface ReviewOutcome {
@@ -158,6 +159,22 @@ export function alreadyReviewedMessage(input: {
     : "";
 
   return `:information_source: ${slug}#${pr} 這個 commit（\`${headSha.slice(0, 7)}\`）${lede}${verdict}${link}\n${next}${adminHint}`;
+}
+
+/**
+ * Appended to an approvable review result when the thread cannot take an
+ * `approve` reply for it, so the result never invites a reply that would be
+ * refused. Empty when the offer is usable.
+ */
+export function approveOfferNote(offer: SaveOfferResult): string {
+  if (!offer.saved) {
+    return offer.reason === "approve-in-flight"
+      ? "\n:information_source: 這個 thread 有一筆 approve 正在處理或等待對帳，這次的結果暫時不能在這裡 approve。"
+      : "\n:information_source: 暫時無法建立 approve 授權；需要 approve 時請重新觸發 review。";
+  }
+  return offer.refCount > 1
+    ? "\n:information_source: 這個 thread 已經 review 過多個 PR，`approve` 無法判斷對象；要 approve 請在只有這一個 PR 的 thread 重新發 `:cr:`。"
+    : "";
 }
 
 /**
