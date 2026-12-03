@@ -114,6 +114,19 @@ describe("runMraReviewWithRetry", () => {
   });
 });
 
+describe("runMraReviewWithRetry and timeouts", () => {
+  it("does not run a second full review after the first one timed out", async () => {
+    let calls = 0;
+    const gateway = { runMraReview: async () => { calls++; return failRes({ reason: "mra timed out after 1200000ms" }); } } as never;
+    const { res, retried } = await runMraReviewWithRetry(gateway, {} as never, {
+      onProgress: () => {}, onLog: () => {}, backoff: async () => {}, signal: new AbortController().signal, label: "review o/r#1",
+    });
+    assert.equal(calls, 1);
+    assert.equal(retried, false);
+    assert.equal(res.ok, false);
+  });
+});
+
 describe("postProtocolV1Review", () => {
   const makeConfig = (reviewOver: Record<string, unknown> = {}, blocklist: string[] = []) =>
     ({

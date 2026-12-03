@@ -129,19 +129,22 @@ export class ReviewProgress {
    * successful update, so a transient failure re-sends the same render next tick
    * instead of freezing the bar. Failures are logged (best-effort, non-fatal).
    */
-  private queueUpdate(text: string, isFinal: boolean): Promise<void> {
-    this.chain = this.chain.then(async () => {
-      if (this.finished && !isFinal) return;
+  private queueUpdate(text: string, isFinal: boolean): Promise<boolean> {
+    const result = this.chain.then(async () => {
+      if (this.finished && !isFinal) return false;
       try {
         await (this.d.web.chat.update as (args: never) => Promise<unknown>)(
           { channel: this.d.channel, ts: this.d.ts, text } as never,
         );
         if (!isFinal) this.lastRender = text;
+        return true;
       } catch (err) {
         this.d.onLog?.(`review: progress update failed: ${(err as Error).message}`);
+        return false;
       }
     });
-    return this.chain;
+    this.chain = result.then(() => undefined);
+    return result;
   }
 
   private async tick(): Promise<void> {
@@ -154,10 +157,15 @@ export class ReviewProgress {
     await this.queueUpdate(text, false);
   }
 
-  async finish(finalText: string): Promise<void> {
+  /**
+   * Replace the bar with the final text. Resolves false when Slack refused the
+   * edit: the caller then owes the thread a fresh message, or the result is
+   * lost behind a frozen bar.
+   */
+  async finish(finalText: string): Promise<boolean> {
     this.finished = true;
     this.dispose();
-    await this.queueUpdate(finalText, true);
+    return this.queueUpdate(finalText, true);
   }
 
   dispose(): void {
