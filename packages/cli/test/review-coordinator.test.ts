@@ -2355,3 +2355,82 @@ describe("ReviewCoordinator once the review is on GitHub", () => {
   });
 });
 
+describe("ReviewCoordinator tells a refused trigger when it can run", () => {
+  it("nudges the waiting thread once the blocking review finishes", async () => {
+    const web = new FakeWebClient();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const c = coord(web, gw({
+      resolveProjectByRemote: (_workspace: string, slug: string) => slug.split("/")[1],
+      resolveRepoSlug: async (_workspace: string, project: string) => `onead/${project}`,
+      getPrHead: async ({ pr }: { pr: number }) => ({ sha: `head-${pr}`, baseRef: "main" }),
+      runMraReview: async () => {
+        calls++;
+        if (calls === 1) await gate;
+        return { ok: true, status: "COMMENT", commentCount: 0, stdout: "", stderr: "" };
+      },
+    } as unknown as Partial<ReviewGateway>), () => {}, { maxConcurrent: 3, maxConcurrentPerUser: 1 });
+    const first = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/onead/superdsp-ui/pull/553" });
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = { channelId: "C1", threadTs: "1.2", userId: "U1", text: ":cr: https://github.com/onead/erp/pull/5001" };
+    const inThread = () => web.posted.filter((m) => m.thread_ts === "1.2").map((m) => m.text ?? "");
+    try {
+      await c.fromMessage(second);
+      await c.fromMessage(second); // asking twice must not produce two nudges
+      assert.ok(inThread().some((t) => /有空位時會在這裡通知/.test(t)), inThread().join("\n"));
+      assert.ok(!inThread().some((t) => /現在可以開始/.test(t)), "not before a slot is free");
+    } finally {
+      release(); // never leave the first review parked: its timer keeps the process alive
+    }
+    await first;
+    await new Promise((resolve) => setImmediate(resolve));
+    const nudges = inThread().filter((t) => /現在可以開始/.test(t));
+    assert.equal(nudges.length, 1, inThread().join("\n"));
+    assert.match(nudges[0] ?? "", /retry/);
+    assert.equal(calls, 1, "the waiting review is announced, not started on the user's behalf");
+  });
+});
+
+describe("ReviewCoordinator when the PR moves during the analysis", () => {
+  const moving = () => {
+    const state = { head: "headsha", runs: 0, movesLeft: 1 };
+    const gateway = gw({
+      getPrHead: async () => ({ sha: state.head, baseRef: "main" }),
+      runMraReview: async () => {
+        state.runs++;
+        const analysed = state.head;
+        if (state.movesLeft > 0) { state.movesLeft--; state.head = `${analysed}-next`; }
+        return eligibleReviewResult(analysed);
+      },
+    } as unknown as Partial<ReviewGateway>);
+    return { state, gateway };
+  };
+  const cr = (c: ReturnType<typeof coord>) => c.fromMessage({
+    channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/onead/OnePixel/pull/12",
+  });
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+
+  it("reviews the new commit by itself, once", async () => {
+    const web = new FakeWebClient();
+    const { state, gateway } = moving();
+    await cr(coord(web, gateway));
+    await settle();
+    assert.equal(state.runs, 2, "one rerun for the new head");
+    const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    assert.ok(texts.some((t) => /改為 review 最新的 commit/.test(t)), texts.join("\n"));
+    assert.ok(texts.some((t) => /已完成 onead\/OnePixel#12 review/.test(t)));
+  });
+
+  it("does not chase a PR that keeps moving", async () => {
+    const web = new FakeWebClient();
+    const { state, gateway } = moving();
+    state.movesLeft = 5;
+    await cr(coord(web, gateway));
+    await settle();
+    assert.equal(state.runs, 2, "the automatic rerun happens once, not per push");
+    const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    assert.ok(texts.some((t) => /未貼過期 review/.test(t)));
+  });
+});
+

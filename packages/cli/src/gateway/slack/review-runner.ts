@@ -20,7 +20,7 @@ import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../r
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
 import type { ReviewGateway } from "./review";
-import { admissionRefusal, admissionRefusalMessage } from "./review-admission";
+import { admissionRefusal, admissionRefusalMessage, type AdmissionRequest } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
@@ -71,7 +71,18 @@ interface InFlightReview {
   projectKey: string;
 }
 
+interface WaitingTrigger {
+  key: string;
+  channelId: string;
+  threadTs: string;
+  request: AdmissionRequest;
+}
+/** Beyond this many waiting threads a refusal simply stays a refusal. */
+const MAX_WAITING = 50;
+
 export class ReviewRunner {
+  /** Threads refused for lack of a slot, to be told when one frees up. */
+  private waiting: WaitingTrigger[] = [];
   /** Reviews running right now (detached). Drained on shutdown (A). */
   private readonly inFlight = new Set<InFlightReview>();
 
@@ -116,7 +127,25 @@ export class ReviewRunner {
       );
     }
     this.inFlight.clear();
+    this.waiting = [];
     return entries.length;
+  }
+
+  /**
+   * Tell threads that were refused for lack of a slot that one is free now.
+   * A nudge, not a queue: the review starts only when the person replies, so
+   * nothing is promised that a restart could silently drop.
+   */
+  private announceFreeSlots(): void {
+    const stillWaiting: WaitingTrigger[] = [];
+    for (const w of this.waiting) {
+      if (admissionRefusal(this.inFlight, w.request)) {
+        stillWaiting.push(w);
+        continue;
+      }
+      void this.deps.reply(w.channelId, w.threadTs, ":white_check_mark: 現在可以開始 review 了，在這個 thread 回覆 `retry` 即可。");
+    }
+    this.waiting = stillWaiting;
   }
 
   /** Wait before a single retry, unless the run was aborted (shutdown drain). */
@@ -161,6 +190,8 @@ export class ReviewRunner {
       forceRerun?: boolean;
       /** Which command the user typed; only affects wording. */
       origin?: "cr" | "a";
+      /** Set on the one automatic rerun after the PR moved mid-analysis. */
+      headChangeRerun?: boolean;
     },
     mode: "review" | "approve",
   ): Promise<void> {
@@ -175,6 +206,7 @@ export class ReviewRunner {
     const slugDisplay = `${ref.owner}/${ref.repo}`;
 
     let progress: ReviewProgress | undefined = undefined;
+    let rerunForNewHead = false;
     // Created up front so `skip` can tell a shutdown abort from a real failure.
     const controller = new AbortController();
 
@@ -242,7 +274,24 @@ export class ReviewRunner {
       channelId: ctx.channelId,
     });
     if (refusal) {
-      await skip("busy", admissionRefusalMessage(refusal));
+      const waitingKey = `${ctx.channelId}:${ctx.threadTs}`;
+      const alreadyWaiting = this.waiting.some((w) => w.key === waitingKey);
+      const canWait = alreadyWaiting || this.waiting.length < MAX_WAITING;
+      if (canWait && !alreadyWaiting) {
+        this.waiting.push({
+          key: waitingKey,
+          channelId: ctx.channelId,
+          threadTs: ctx.threadTs,
+          request: {
+            actorUserId: ctx.reactorUserId,
+            projectKey,
+            maxConcurrent: ctx.review.maxConcurrent,
+            maxConcurrentPerUser: ctx.review.maxConcurrentPerUser,
+            channelId: ctx.channelId,
+          },
+        });
+      }
+      await skip("busy", admissionRefusalMessage(refusal) + (canWait ? "\n有空位時會在這裡通知你。" : ""));
       return;
     }
     const recordDeduped = (state: ReviewDedupedEvent["state"]): void =>
@@ -464,7 +513,14 @@ export class ReviewRunner {
           res,
         });
         if (!posting.ok) {
-          await skip(posting.reason, posting.message);
+          // The PR moved while it was being analysed. The person asked for a
+          // review of the PR, not of that commit, so review the new head once.
+          // Only once: a branch under active pushing must not be chased.
+          const rerun = posting.reason === "review-head-changed" && !ctx.headChangeRerun && !isApprove;
+          if (rerun) rerunForNewHead = true;
+          await skip(posting.reason, rerun
+            ? `:arrows_counterclockwise: PR #${ref.number} 在分析期間有新的 commit，改為 review 最新的 commit。`
+            : posting.message);
           return;
         }
         if (posting.recovered) {
@@ -543,6 +599,12 @@ export class ReviewRunner {
       this.inFlight.delete(inflight);
       if (!posted) releaseReview(claimRef);
       gateway.teardownReviewClone({ reviewWorkspace: ctx.reviewWorkspace, project });
+      // Neither during a shutdown: there is no slot to offer and no time to run.
+      if (!controller.signal.aborted) {
+        // After the teardown above: the rerun needs the repo's single workspace.
+        if (rerunForNewHead) void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false }, mode);
+        else this.announceFreeSlots();
+      }
     }
   }
 }
