@@ -328,6 +328,24 @@ export interface ReviewSkippedEvent {
   repo: string;
   pr: number;
   reason: string;
+  /** Why, in the failing component's own words. Scrubbed and bounded. */
+  detail?: string;
+}
+
+/**
+ * A trigger that started no review because this exact commit already has one.
+ * Kept apart from `review.skipped` on purpose: nothing failed here, and
+ * counting these as skips would make a re-click look like an outage.
+ */
+export interface ReviewDedupedEvent {
+  type: "review.deduped";
+  actor: string;
+  repo: string;
+  pr: number;
+  headSha: string;
+  /** `settling`/`interrupted`: the earlier run was cut off (see review-claim). */
+  state: "already-reviewed" | "running" | "settling" | "interrupted";
+  forced?: boolean;
 }
 
 /**
@@ -388,6 +406,7 @@ export type GatewayEvent =
   | ReviewPostedEvent
   | ReviewApprovedEvent
   | ReviewSkippedEvent
+  | ReviewDedupedEvent
   | AudioTranscribedEvent
   | AudioSummarizedEvent
   | AudioFailedEvent;
@@ -429,6 +448,7 @@ const EVENT_TYPE_TABLE: Record<GatewayEvent["type"], true> = {
   "review.posted": true,
   "review.approved": true,
   "review.skipped": true,
+  "review.deduped": true,
   "audio.transcribed": true,
   "audio.summarized": true,
   "audio.failed": true,

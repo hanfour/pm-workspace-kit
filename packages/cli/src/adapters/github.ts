@@ -470,6 +470,20 @@ export interface PullRequestReviewFinding {
   severity?: string;
 }
 
+/**
+ * What can safely be said about a failed `gh` call: exit code, whether it was
+ * killed by the timeout, and the HTTP status gh printed. Deliberately no free
+ * text from stdout/stderr, which this module never passes on.
+ */
+export function describeGhFailure(err: unknown): string {
+  const e = err as { code?: number | string; killed?: boolean; signal?: string | null; stderr?: unknown };
+  const parts = [`exit ${e.code ?? "?"}`];
+  if (e.killed || e.signal) parts.push("timed out");
+  const http = typeof e.stderr === "string" ? /HTTP (\d{3})/.exec(e.stderr)?.[1] : undefined;
+  if (http) parts.push(`HTTP ${http}`);
+  return parts.join(", ");
+}
+
 export async function createPullRequestReview(
   args: {
     slug: string; pr: number; commitId: string; body: string;
@@ -496,8 +510,7 @@ export async function createPullRequestReview(
       throw new Error("GitHub returned an invalid review response");
     return { reviewId: review.id, state: review.state, commitId: review.commit_id, actor: review.user?.login, htmlUrl: review.html_url };
   } catch (err) {
-    const code = (err as { code?: number }).code ?? "?";
-    throw new Error(`GitHub review post failed (${code})`);
+    throw new Error(`GitHub review post failed (${describeGhFailure(err)})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

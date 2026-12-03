@@ -204,3 +204,12 @@ describe("reviewGateStatus (three-state review-gate probe)", () => {
     assert.ok(args.join(" ").includes("pull_request"));
   });
 });
+
+describe("describeGhFailure", () => {
+  it("names the exit code, a timeout and the HTTP status, and nothing else from stderr", async () => {
+    const { describeGhFailure } = await import("../src/adapters/github");
+    assert.equal(describeGhFailure({ code: 1, stderr: "gh: Validation Failed (HTTP 422)\nline must be part of the diff token=abc" }), "exit 1, HTTP 422");
+    assert.equal(describeGhFailure({ code: null, killed: true, signal: "SIGTERM", stderr: "" }), "exit ?, timed out");
+    assert.equal(describeGhFailure(new Error("spawn ENOENT")), "exit ?");
+  });
+});
