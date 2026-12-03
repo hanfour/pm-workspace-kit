@@ -153,7 +153,13 @@ export function forceClaimReview(r: ReviewRef): boolean {
   } catch {
     return claimReview(r);
   }
-  if (rec.done !== true) return false;
+  // An unfinalized claim normally belongs to a review that is still running and
+  // must not be stolen. One whose owner process is gone is an interrupted run:
+  // nothing will ever finalize it, and the startup sweep only releases it at
+  // the next restart, so without this a forced rerun stays locked out. It still
+  // waits out INTERRUPTED_TAKEOVER_MIN_AGE_MS so the orphaned child cannot post
+  // a second review alongside the rerun.
+  if (rec.done !== true && !(isInterrupted(rec) && isForceable(rec, Date.now()))) return false;
   const archive = path.join(
     reviewsDir(),
     `${reviewClaimKey(r)}.history.${Date.now()}.${process.pid}.json`,
@@ -221,6 +227,59 @@ export function readFinalizedReview(r: ReviewRef): FinalizedReview | undefined {
     commentCount: rec.commentCount,
     finalizedAt: rec.finalizedAt,
   };
+}
+
+/**
+ * How long an interrupted claim must sit before a forced rerun may take it
+ * over. The review child is not killed with the gateway: after a hard kill it
+ * is reparented and can still post to GitHub until its own 20-minute budget
+ * runs out, so an earlier takeover could put two reviews on the PR.
+ */
+export const INTERRUPTED_TAKEOVER_MIN_AGE_MS = 20 * 60 * 1000;
+
+/**
+ * Where one review of one commit stands. `interrupted` means the owner process
+ * is gone; it becomes `forceable` once the orphaned child can no longer post.
+ */
+export type ReviewClaimState =
+  | { kind: "none" }
+  | { kind: "running"; claimedAt: string }
+  | { kind: "interrupted"; claimedAt: string; forceable: boolean }
+  | { kind: "finalized"; prior: FinalizedReview };
+
+export function readReviewClaimState(r: ReviewRef, now: number = Date.now()): ReviewClaimState {
+  const prior = readFinalizedReview(r);
+  if (prior) return { kind: "finalized", prior };
+  let rec: ClaimRecord;
+  try {
+    rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
+  } catch {
+    return { kind: "none" };
+  }
+  if (!isInterrupted(rec)) return { kind: "running", claimedAt: rec.claimedAt };
+  return { kind: "interrupted", claimedAt: rec.claimedAt, forceable: isForceable(rec, now) };
+}
+
+/**
+ * True only when the claim names an owner process and that process is gone.
+ * A claim without a pid (written by an older build) counts as live: taking it
+ * over on a guess could duplicate a review that is still posting.
+ */
+function isInterrupted(rec: ClaimRecord): boolean {
+  if (rec.done === true) return false;
+  if (!rec.ownerPid || rec.ownerPid <= 0) return false;
+  try {
+    process.kill(rec.ownerPid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+/** An unreadable claim time counts as too young: refuse rather than guess. */
+function isForceable(rec: ClaimRecord, now: number): boolean {
+  const claimedAt = Date.parse(rec.claimedAt);
+  return Number.isFinite(claimedAt) && now - claimedAt >= INTERRUPTED_TAKEOVER_MIN_AGE_MS;
 }
 
 export function releaseReview(r: ReviewRef): void {

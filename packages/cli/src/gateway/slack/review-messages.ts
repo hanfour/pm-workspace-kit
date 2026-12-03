@@ -161,6 +161,33 @@ export function alreadyReviewedMessage(input: {
 }
 
 /**
+ * The reply when a trigger hits a commit whose review has not finished. It is
+ * not "already reviewed": either a run is still going and will answer in its
+ * own thread, or the run was cut off and only a forced rerun can restart it.
+ */
+export function reviewInProgressMessage(input: {
+  slug: string;
+  pr: number;
+  headSha: string;
+  /** `settling`: the run was cut off but its child may still post; too early to rerun. */
+  phase: "running" | "settling" | "interrupted";
+  isAdmin?: boolean;
+}): string {
+  const { slug, pr, headSha } = input;
+  const subject = `${slug}#${pr} 這個 commit（\`${headSha.slice(0, 7)}\`）`;
+  if (input.phase === "running") {
+    return `:hourglass_flowing_sand: ${subject}正在 review 中，還沒有結果。完成後會回覆在發起的那個 thread，不需要再發一次。`;
+  }
+  if (input.phase === "settling") {
+    return `:warning: ${subject}上一次 review 被中斷，可能還在收尾。為避免貼出兩份 review，請約 20 分鐘後再試。`;
+  }
+  const next = input.isAdmin
+    ? `要重新開始請回覆 \`rerun https://github.com/${slug}/pull/${pr}\`。`
+    : "需要 PMK admin 在這個 thread 重新觸發。";
+  return `:warning: ${subject}上一次 review 被中斷，沒有產生結果。${next}`;
+}
+
+/**
  * The reply when the bot cannot READ the thread root it needs. Distinct from
  * "this thread has no PR review": that one is a fact about the thread, this one
  * is a fact about the bot's own access, and reporting the second as the first

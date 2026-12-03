@@ -227,3 +227,66 @@ describe("EscalationCoordinator.maybeAbsorbReply", () => {
     assert.equal(loadThreadEscalation("C-eng", "ts-race"), undefined);
   });
 });
+
+describe("EscalationCoordinator.maybeAbsorbReply failure keeps the escalation retryable", () => {
+  beforeEach(() => {
+    process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-esc-"));
+  });
+
+  const seed = (threadTs: string) =>
+    saveThreadEscalation({
+      channelId: "C-eng",
+      threadTs,
+      question: "where is the campaign budget enforced?",
+      pendingSince: 1,
+      mentionedUserIds: ["U-it"],
+      askerUserId: "U-asker",
+    });
+
+  const coordinatorWith = (posts: Array<{ text?: string }>, chat: LlmProvider["chat"]) =>
+    new EscalationCoordinator({
+      web: fakeWeb(posts),
+      config: makeConfig(),
+      onLog: () => undefined,
+      llm: { name: "anthropic-api", displayName: "fake", chat },
+    });
+
+  const reply = (coord: EscalationCoordinator, threadTs: string) =>
+    coord.maybeAbsorbReply({
+      channelId: "C-eng",
+      threadTs,
+      contributorUserId: "U-it",
+      answerText: "It's enforced in CampaignGuard.",
+    });
+
+  it("extractor throws: marker restored, contributor told, a second reply is absorbed", async () => {
+    seed("ts-throw");
+    const posts: Array<{ text?: string }> = [];
+    let fail = true;
+    const coord = coordinatorWith(posts, async (systemPrompt: string) => {
+      if (fail) throw new Error("provider overloaded");
+      return systemPrompt.includes("knowledge-base curator") ? ATOM_JSON : "synthesised";
+    });
+
+    assert.equal(await reply(coord, "ts-throw"), true);
+    assert.equal(loadAtoms({ promote: false }).length, 0);
+    assert.ok(loadThreadEscalation("C-eng", "ts-throw"), "marker is back so the reply can be retried");
+    assert.ok(posts.some((p) => /再回覆一次/.test(p.text ?? "")), "contributor is told to reply again");
+
+    fail = false;
+    assert.equal(await reply(coord, "ts-throw"), true);
+    assert.equal(loadAtoms({ promote: false }).length, 1);
+    assert.equal(loadThreadEscalation("C-eng", "ts-throw"), undefined);
+  });
+
+  it("extractor returns nothing usable: marker restored and contributor told", async () => {
+    seed("ts-empty");
+    const posts: Array<{ text?: string }> = [];
+    const coord = coordinatorWith(posts, async () => "not json at all");
+
+    assert.equal(await reply(coord, "ts-empty"), true);
+    assert.equal(loadAtoms({ promote: false }).length, 0);
+    assert.ok(loadThreadEscalation("C-eng", "ts-empty"));
+    assert.ok(posts.some((p) => /再回覆一次/.test(p.text ?? "")));
+  });
+});

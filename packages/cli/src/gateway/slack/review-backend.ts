@@ -90,7 +90,7 @@ export async function runMraReviewWithRetry(
   let res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
   let retried = false;
   if ((!res.ok || res.incomplete) && !opts.signal.aborted) {
-    const why = res.ok
+    const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
       : `失敗 — ${describeMraFailure(res).logDump}`;
     opts.onLog(

@@ -28,6 +28,7 @@ import { strippedChildEnv } from "./mra-env";
 export { strippedChildEnv } from "./mra-env";
 import {
   buildReviewArgv,
+  legacyReviewResult,
   parseReviewStdout,
   reviewEnv,
   type MraReviewResult,
@@ -891,11 +892,7 @@ export async function runMraReview(
 
   const raw = await spawnMraCommand(binary, argv, args.cwd, env, timeoutMs, opts.onProgress, args.signal);
   const parsed: Partial<ReturnType<typeof parseReviewStdout>> = raw.ok ? parseReviewStdout(raw.stdout) : {};
-  // Legacy MRA is review-only. Human stdout can describe a posted comment but
-  // never establishes approval eligibility.
-  const incomplete = parsed.incomplete === true || !parsed.status;
-  return { ...raw, ...parsed, ok: raw.ok && !incomplete, incomplete, blockerCount: undefined, protocolVersion: undefined,
-    reason: raw.ok && incomplete ? "legacy mra did not emit a complete structured verdict" : raw.reason };
+  return legacyReviewResult(raw, parsed);
 }
 
 /**

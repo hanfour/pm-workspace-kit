@@ -1943,6 +1943,51 @@ describe("ReviewCoordinator REVIEW_INCOMPLETE handling", () => {
   });
 });
 
+describe("ReviewCoordinator incomplete vs failed, as the real adapter reports them", () => {
+  const run = async (res: Record<string, unknown>) => {
+    const web = new FakeWebClient();
+    const gateway = gw({ runMraReview: async () => res } as unknown as Partial<ReviewGateway>);
+    await coord(web, gateway).fromApproveMessage({
+      channelId: "C1", threadTs: "1.1", userId: "U1",
+      text: ":a: https://github.com/onead/OnePixel/pull/12",
+    });
+    return [...web.posted, ...web.updated].map((m) => m.text ?? "");
+  };
+
+  it("a run that finished without a verdict (ok:false, incomplete:true) is reported as 未完成, not as a failure", async () => {
+    const texts = await run({
+      ok: false, status: "COMMENT", commentCount: 0, incomplete: true, stdout: "", stderr: "",
+      reason: "legacy mra did not emit a complete structured verdict",
+    });
+    assert.ok(texts.some((t) => /未完成/.test(t)), texts.join("\n"));
+    assert.ok(!texts.some((t) => /PR #\d+ \S+ 失敗/.test(t)), "an incomplete review is not a crash");
+  });
+
+  it("a crashed run (ok:false, incomplete:false) is reported as 失敗", async () => {
+    const texts = await run({ ok: false, incomplete: false, stdout: "", stderr: "boom", reason: "mra exited with code=1" });
+    assert.ok(texts.some((t) => /PR #\d+ \S+ 失敗/.test(t)), texts.join("\n"));
+    assert.ok(!texts.some((t) => /未完成/.test(t)));
+  });
+});
+
+describe("ReviewCoordinator re-trigger while the same commit is still being reviewed", () => {
+  it("says the review is in progress instead of 'already reviewed'", async () => {
+    const { claimReview } = await import("../src/gateway/review-claim");
+    claimReview({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" });
+    const web = new FakeWebClient();
+    let ran = 0;
+    const gateway = gw({ runMraReview: async () => { ran += 1; return eligibleReviewResult(); } } as unknown as Partial<ReviewGateway>);
+    await coord(web, gateway).fromMessage({
+      channelId: "C1", threadTs: "1.1", userId: "U1",
+      text: ":cr: https://github.com/onead/OnePixel/pull/12",
+    });
+    const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    assert.equal(ran, 0, "the running review is not duplicated");
+    assert.ok(texts.some((t) => /正在 review/.test(t)), texts.join("\n"));
+    assert.ok(!texts.some((t) => /已經 review 過/.test(t)));
+  });
+});
+
 describe("review/approve result text (pure)", () => {
   const ref = { owner: "onead", repo: "OnePixel", number: 12, url: "https://x/pull/12" } as never;
   it("reviewResultText reports COMMENT without claiming GitHub approval", () => {

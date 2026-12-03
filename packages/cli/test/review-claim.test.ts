@@ -176,6 +176,63 @@ describe("review-claim", () => {
   });
 });
 
+describe("review claim state", () => {
+  const r = { owner: "o", repo: "rr", pr: 7, headSha: "sha7" };
+  const HOUR = 60 * 60 * 1000;
+  /** Rewrite the claim as if its owner process died `ageMs` ago. */
+  const orphan = async (ageMs: number): Promise<void> => {
+    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
+    const record = JSON.parse(fs.readFileSync(p, "utf8"));
+    fs.writeFileSync(p, JSON.stringify({
+      ...record, ownerPid: 999_999_999, claimedAt: new Date(Date.now() - ageMs).toISOString(),
+    }));
+  };
+
+  it("never claimed", async () => {
+    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    assert.deepEqual(readReviewClaimState(r), { kind: "none" });
+  });
+
+  it("a claim held by a live process is running", async () => {
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r);
+    assert.equal(readReviewClaimState(r).kind, "running");
+  });
+
+  it("a claim whose owner is gone is interrupted; forceable only after the child's budget", async () => {
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r);
+    await orphan(60 * 1000);
+    assert.deepEqual(
+      { ...readReviewClaimState(r), claimedAt: undefined },
+      { kind: "interrupted", forceable: false, claimedAt: undefined },
+    );
+    await orphan(HOUR);
+    const old = readReviewClaimState(r);
+    assert.equal(old.kind === "interrupted" && old.forceable, true);
+  });
+
+  it("a finalized claim reports what was decided", async () => {
+    const { claimReview, finalizeReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r);
+    finalizeReview(r, { status: "COMMENT", blockerCount: 0 });
+    const done = readReviewClaimState(r);
+    assert.equal(done.kind === "finalized" && done.prior.status, "COMMENT");
+  });
+
+  it("forceClaimReview: refuses a live owner and a fresh interruption, takes over an old one", async () => {
+    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r);
+    assert.equal(forceClaimReview(r), false, "a live owner keeps its claim");
+    await orphan(60 * 1000);
+    assert.equal(forceClaimReview(r), false, "the orphaned child may still post");
+    await orphan(HOUR);
+    assert.equal(forceClaimReview(r), true, "an old interruption can be forced again");
+    assert.equal(readReviewClaimState(r).kind, "running");
+  });
+});
+
 describe("recoverReviewClaims (B self-heal)", () => {
   const r = { owner: "o", repo: "rr", pr: 9, headSha: "sha9" };
   const claimFilePath = async (): Promise<string> => {
