@@ -149,9 +149,9 @@ export class ApproveFlow {
           token,
           body: `PMK approval for MRA artifact ${ref.artifactSha256}`,
         });
-        const after = await gateway.getPrHead({ slug, pr: ref.number, token });
-        if (!after || after.sha !== ref.headSha)
-          throw new Error(`approval ${posted.reviewId} became stale during publication`);
+        // GitHub has recorded the approval from this point on, whatever comes
+        // next. Audit it first: a real approval must never be missing from the
+        // log because a later read failed or the branch moved.
         appendGatewayEvent({
           type: "review.approved",
           actor: actorUserId,
@@ -162,7 +162,14 @@ export class ApproveFlow {
           approvalBasis,
           exemptionReason: approvalBasis === "exempt" ? exemption!.reason : undefined,
         });
-        const approvedLine = `:white_check_mark: 已真實 approve ${slug}#${ref.number}（commit \`${ref.headSha.slice(0, 7)}\`，GitHub review #${posted.reviewId}）。`;
+        // A push that lands right after the POST does not undo the approval; it
+        // only changes what the approval covers. Say so instead of reporting an
+        // unknown outcome. A failed read is treated the same as "not moved".
+        const after = await gateway.getPrHead({ slug, pr: ref.number, token }).catch(() => undefined);
+        const movedLine = after && after.sha !== ref.headSha
+          ? `\n:warning: approve 送出後 PR 又有新的 commit（\`${after.sha.slice(0, 7)}\`）。這個 approval 只涵蓋 \`${ref.headSha.slice(0, 7)}\`，新的修改需要重新 review。`
+          : "";
+        const approvedLine = `:white_check_mark: 已真實 approve ${slug}#${ref.number}（commit \`${ref.headSha.slice(0, 7)}\`，GitHub review #${posted.reviewId}）。${movedLine}`;
         const riskLine = approvalBasis === "exempt"
           ? `\n:warning: 此 repo 未啟用 dismiss-stale/require-last-push：後續新 push 不會讓這個 approval 失效，可能被用來 merge 未經 review 的 commit。豁免理由：${exemption!.reason}`
           : "";

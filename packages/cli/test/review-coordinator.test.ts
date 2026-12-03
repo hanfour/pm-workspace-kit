@@ -2028,6 +2028,37 @@ describe("ReviewCoordinator approve offer follows the thread's real state", () =
   });
 });
 
+describe("ReviewCoordinator approve that lands just before a new push", () => {
+  it("is recorded as an approval of that commit, not as an unknown outcome", async () => {
+    const web = new FakeWebClient();
+    let approved = 0;
+    const gateway = gw({
+      getPrHead: async () => ({ sha: approved > 0 ? "newer-sha" : "headsha", baseRef: "main" }),
+      runMraReview: async () => eligibleReviewResult(),
+      createPullRequestApproval: async (a: { commitId: string }) => {
+        approved++;
+        return { reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" };
+      },
+    } as unknown as Partial<ReviewGateway>);
+    const c = coord(web, gateway);
+    const rootText = ":cr: https://github.com/onead/OnePixel/pull/12";
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: rootText }] };
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: rootText });
+    await c.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+
+    assert.equal(approved, 1);
+    const { readGatewayEvents } = await import("../src/gateway/events");
+    const events = readGatewayEvents().filter((e) => e.type === "review.approved");
+    assert.equal(events.length, 1, "a real GitHub approval must always reach the audit log");
+    assert.equal(events[0]?.type === "review.approved" && events[0].commit, "headsha");
+    const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    assert.ok(texts.some((t) => /已真實 approve/.test(t) && /新的 commit/.test(t)), texts.join("\n"));
+    assert.ok(!texts.some((t) => /pending reconcile|無法確定/.test(t)), "the outcome is known");
+    const { listPendingApprovalReconciliations } = await import("../src/gateway/review-approval");
+    assert.equal(listPendingApprovalReconciliations("C1", "1.1").length, 0);
+  });
+});
+
 describe("review/approve result text (pure)", () => {
   const ref = { owner: "onead", repo: "OnePixel", number: 12, url: "https://x/pull/12" } as never;
   it("reviewResultText reports COMMENT without claiming GitHub approval", () => {
