@@ -31,6 +31,7 @@ import {
   claimThreadEscalation,
   loadThreadEscalation,
   saveThreadEscalation,
+  type ThreadEscalation,
 } from "../session-store";
 import { appendGatewayEvent } from "../events";
 import { extractKnowledgeAtom } from "../extractor";
@@ -240,12 +241,15 @@ export class EscalationCoordinator {
       });
     } catch (err) {
       onLog(`extractor failed: ${(err as Error).message}`);
+      await this.returnClaimForRetry(esc);
       return true;
     }
     if (!atom) {
       onLog("extractor returned no atom (parse failure?); skipping save");
+      await this.returnClaimForRetry(esc);
       return true;
     }
+    let atomSaved = false;
     try {
       // Heuristic injection scan — same defence applied to audio atoms.
       // Immutably flag the atom when suspicious phrases are detected; the
@@ -256,6 +260,7 @@ export class EscalationCoordinator {
       if (scan.flagged) onLog(`escalation atom flagged for injection: ${scan.reasons.join("; ")}`);
       // First save: atom in pending without approval anchor.
       const file = saveAtom(atomToSave);
+      atomSaved = true;
       onLog(`absorbed knowledge atom (pending) → ${file}`);
       appendGatewayEvent({
         type: "escalate.absorbed",
@@ -292,6 +297,8 @@ export class EscalationCoordinator {
       }
     } catch (err) {
       onLog(`failed to save atom: ${(err as Error).message}`);
+      // Once the atom is on disk a retry would write a second one.
+      if (!atomSaved) await this.returnClaimForRetry(esc);
       return true;
     }
     // Synthesised follow-up: tag the original asker with the answer
@@ -306,6 +313,29 @@ export class EscalationCoordinator {
       onLog(`post-absorb synthesis failed: ${(err as Error).message}`),
     );
     return true;
+  }
+
+  /**
+   * The claim consumed the marker before any work was done. When that work
+   * fails with nothing saved, put the marker back and say so in the thread:
+   * otherwise the contributor's reply vanishes with no answer and no way to
+   * try again.
+   */
+  private async returnClaimForRetry(esc: ThreadEscalation): Promise<void> {
+    const { web, onLog } = this.opts;
+    try {
+      saveThreadEscalation(esc);
+    } catch (err) {
+      onLog(`failed to restore escalation marker: ${(err as Error).message}`);
+      return;
+    }
+    await web.chat
+      .postMessage({
+        channel: esc.channelId,
+        thread_ts: esc.threadTs,
+        text: ":warning: 這則回覆沒能存成知識，pmk 尚未收下。請在這個 thread 再回覆一次。",
+      })
+      .catch((err) => onLog(`failed to post absorb-retry notice: ${(err as Error).message}`));
   }
 
   /**
