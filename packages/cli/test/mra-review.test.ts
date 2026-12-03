@@ -260,3 +260,30 @@ describe("strippedChildEnv (shared secret-strip for mra subprocesses)", () => {
     }
   });
 });
+
+describe("legacyReviewResult", () => {
+  const raw = (ok: boolean) => ({ ok, stdout: "", stderr: "", reason: ok ? undefined : "mra exited with code=1" });
+
+  it("a clean run with a verdict is complete", async () => {
+    const { legacyReviewResult } = await import("../src/adapters/mra-review-protocol");
+    const res = legacyReviewResult(raw(true), { status: "COMMENT", commentCount: 2, incomplete: false });
+    assert.equal(res.ok, true);
+    assert.equal(res.incomplete, false);
+  });
+
+  it("a clean run without a verdict is incomplete and not ok", async () => {
+    const { legacyReviewResult } = await import("../src/adapters/mra-review-protocol");
+    const res = legacyReviewResult(raw(true), {});
+    assert.equal(res.ok, false);
+    assert.equal(res.incomplete, true);
+    assert.match(res.reason ?? "", /complete structured verdict/);
+  });
+
+  it("a crashed run is a failure, never 'incomplete'", async () => {
+    const { legacyReviewResult } = await import("../src/adapters/mra-review-protocol");
+    const res = legacyReviewResult(raw(false), {});
+    assert.equal(res.ok, false);
+    assert.equal(res.incomplete, false);
+    assert.equal(res.reason, "mra exited with code=1");
+  });
+});

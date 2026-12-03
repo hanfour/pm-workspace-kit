@@ -17,7 +17,12 @@ export interface MraReviewResult {
   analyzedHeadSha?: string;
   summary?: string;
   findings?: Array<{ path: string; line: number; body: string; severity?: string }>;
-  /** True when mra posted a neutral REVIEW_INCOMPLETE placeholder (see parseReviewStdout). */
+  /**
+   * True when the run itself finished but produced no usable verdict (mra posted
+   * a neutral REVIEW_INCOMPLETE placeholder, see parseReviewStdout). Never set
+   * for a crashed run: that is `ok: false` with `incomplete` false, so callers
+   * can tell "retry, nothing was evaluated" from "the process failed".
+   */
   incomplete?: boolean;
   stdout: string;
   stderr: string;
@@ -130,4 +135,25 @@ export function reviewEnv(
   // operator-set value (env / gateway) wins.
   if (!env.MRA_REVIEW_AGENT_MAX_TURNS) env.MRA_REVIEW_AGENT_MAX_TURNS = "40";
   return env;
+}
+
+/**
+ * Fold a legacy (non-protocol) mra run into the result shape. Legacy mra is
+ * review-only: human stdout can describe a posted comment but never establishes
+ * approval eligibility, so blockerCount and protocolVersion stay undefined.
+ */
+export function legacyReviewResult(
+  raw: { ok: boolean; stdout: string; stderr: string; reason?: string },
+  parsed: Partial<ReturnType<typeof parseReviewStdout>>,
+): MraReviewResult {
+  const incomplete = raw.ok && (parsed.incomplete === true || !parsed.status);
+  return {
+    ...raw,
+    ...parsed,
+    ok: raw.ok && !incomplete,
+    incomplete,
+    blockerCount: undefined,
+    protocolVersion: undefined,
+    reason: incomplete ? "legacy mra did not emit a complete structured verdict" : raw.reason,
+  };
 }
