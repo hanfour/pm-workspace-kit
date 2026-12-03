@@ -1,8 +1,18 @@
 # PM Workspace Kit
 
-> An opinionated PM / SA workspace kit: traceability front-matter, ADRs, Strangler Fig migration, AI-friendly documentation templates — plus a CLI (`pmk`), a Slack gateway, and a desktop app that build on top of those primitives.
+> Write traceable PM / SA documents, investigate projects through the `pmk` CLI and Slack gateway, and chat or edit Markdown in the desktop app.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Docs](https://img.shields.io/badge/docs-live-blue)](https://hanfour.github.io/pm-workspace-kit/) [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](#prerequisites)
+
+## Current capabilities (v0.46.2)
+
+- **Slack conversation continuity:** each free-chat thread has a persistent journal and a bounded task card for its original goal, corrections, constraints and unknowns. Replies and code investigations share that context.
+- **Answer verification:** generated answers are checked against available evidence. Missing or failed required code acquisition produces an unavailable response; earlier summaries do not establish a new verified conclusion.
+- **Human handoff:** escalation carries attributed user goals and corrections into the pending question and subsequent knowledge extraction.
+- **PRD saving:** the CLI uses the shared PRD save service, stamps document IDs, and preserves earlier documents when titles collide.
+- **Offline verification:** archived continuity responses can be replayed against an explicitly selected compiled runtime, with strict comparison and no live-model fallback.
+
+See the dated [review fixes](./docs/reviews/2026-11-03-pmk-review-fixes.md) and [gateway deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) for scope and validation. Host deployment records identify the installed Git SHA; the package version alone does not identify a running build.
 
 ## Why this exists
 
@@ -12,13 +22,13 @@ This kit is what we used to plan a monolith → TypeScript migration of an 11-mo
 
 ## What's in here
 
-The repo has three product surfaces backed by one templates + traceability core. The first two carry the value today; the third is an early shell.
+The repo has three interfaces backed by shared templates and traceability tools. CLI and Slack expose the PM workflows; the desktop provides local chat and document editing. Desktop chat does not yet execute CLI workflows automatically.
 
-| Surface | What it does |
+| Interface | What it does |
 |---|---|
 | **Local doc/code workflow** (`pmk` CLI + templates + traceability core) | PM verbs as named conversations (`propose`, `ingest`, `apply`, `ask`, `case`, …) on top of a markdown front-matter schema, Mermaid dependency graph, Strangler Fig migration playbook, MADR ADR template, and a 5-doc handoff kit. Source: [`packages/cli/`](./packages/cli/), [`packages/core/`](./packages/core/), [`apps/docs/docs/`](./apps/docs/docs/). |
-| **Slack gateway** | The differentiated surface. Host runs the bridge; stakeholders DM or `@`-mention the bot. Closed knowledge loop: retrieval → auto `mra-ask` → human escalation → absorb → approval → future hit. Source: [`packages/cli/src/gateway/`](./packages/cli/src/gateway/). |
-| **Desktop app** _(secondary)_ | Electron GUI over the same CLI surface. Still an early shell pending [Desktop PRD](https://hanfour.github.io/pm-workspace-kit/docs/prds/2026-04-24-desktop-app-prd) parity; CLI + gateway carry the core experience today. Source: [`apps/desktop/`](./apps/desktop/). |
+| **Slack gateway** | The host runs the bridge; team members DM or `@`-mention the bot. Closed knowledge loop: retrieval → auto `mra-ask` → human escalation → absorb → approval → future hit. Source: [`packages/cli/src/gateway/`](./packages/cli/src/gateway/). |
+| **Desktop app** _(secondary)_ | Electron chat with five animated OneAD characters, separate Bot histories, search, validated conversation backups, and a Markdown document workspace. Chat uses the model provider directly; PRD generation, RAG and traceability remain separate CLI/core workflows. Source: [`apps/desktop/`](./apps/desktop/). |
 
 Docs ship as a Docusaurus site (EN + zh-TW): [hanfour.github.io/pm-workspace-kit](https://hanfour.github.io/pm-workspace-kit/). A worked AcmeAds example lives in [`examples/acme-ads/`](./examples/acme-ads/).
 
@@ -29,13 +39,13 @@ PMK does two distinct things depending on whether [`multi-repo-agent`](https://g
 - **Base value** (no mra): traceable PM docs, PRD authoring with `pmk propose`, RAG over your `docs/`, Slack gateway answering from your markdown + PKB.
 - **mra-enhanced value** (with mra): the above, plus answers grounded in real module / endpoint names from your repos, and the gateway can auto-`mra-ask` before tagging a human contact.
 
-The gateway degrades gracefully when mra isn't present — `mra-ask` becomes a no-op and the model falls back to PKB-only.
+Without mra, the gateway can answer questions covered by its loaded documentation and approved knowledge. If a question requires code evidence that cannot be acquired or validated, it reports the gap rather than treating stale PKB as a successful code lookup.
 
 ## Quick start
 
 ### Prerequisites
 
-- Node.js ≥ 20
+- Node.js ≥ 20; use Node.js 22 for the offline continuity replay tool
 - Git
 
 ### Clone + install
@@ -43,7 +53,7 @@ The gateway degrades gracefully when mra isn't present — `mra-ask` becomes a n
 ```bash
 git clone https://github.com/hanfour/pm-workspace-kit.git my-workspace
 cd my-workspace
-npm install
+npm ci
 ```
 
 ### A. Docs + traceability (the original kit)
@@ -66,11 +76,15 @@ npm start
 ### B. CLI (`pmk`)
 
 ```bash
-npm run cli:build                  # builds packages/cli → dist
+npm run cli:build                  # builds shared → rag → llm → cli
 npx pmk --help                     # or: npm run pmk -- --help
 
+# Configure a model provider using the Getting Started guide before LLM calls.
 # Doc-authoring + investigation verbs
-npx pmk propose "weekly digest"              # PRD interview → docs/prds/*.md
+npx pmk propose "weekly digest"              # PRD interview → apps/docs/docs/prds/*.md
+npx pmk propose --from requirements.md       # draft once from a file
+npx pmk propose --interview "weekly digest" # force an interview, even with piped input
+npx pmk index                               # build the local docs index before asking
 npx pmk ask "how does our auth flow work?"   # RAG over your indexed docs
 npx pmk case open prod-checkout-503          # long-lived bug investigation file
 
@@ -92,6 +106,8 @@ npx pmk gateway atoms approve <id-prefix>     # promote a pending atom to retrie
 # After bootstrap: in Slack DM with the bot, run `/pmk admin help` for the in-Slack surface (v0.9).
 ```
 
+PRDs are saved under the configured `docsRoot`, in its `prds/` directory. This repository defaults to `apps/docs/docs/prds/`. In an interview, `/save` requests a draft from the conversation so far; incomplete drafts remain unsaved so you can continue or retry. Saved filenames include the date, title slug and host-assigned document ID, for example `2026-11-03-weekly-digest-prd-2026-0001.md`. A later save with the same title creates a separate document.
+
 **Slack in-DM / @-mention review commands** (requires `review.enabled: true` in `gateway.json`; default provider is Codex):
 
 - `:cr: <PR url>` — asks MRA protocol v1 for a SHA-bound analysis artifact, then PMK posts the inline GitHub review. New installs default to `codex` + `standard`; pre-provider configs retain Claude/debate until an admin migrates them. `:cr:` never submits GitHub APPROVE by itself. When automatic approval is enabled and the artifact is complete and blocker-free, it creates a one-time thread offer.
@@ -100,7 +116,7 @@ npx pmk gateway atoms approve <id-prefix>     # promote a pending atom to retrie
 - A PMK admin may react with `:a:` on a user's PR-link message to start review plus approval intent.
 - Slack admins can switch the backend live with `/pmk admin review provider codex|claude|fallback|dual`. Automatic approval has a separate default-off kill switch: `/pmk admin review approval enable|disable`.
 - Provider switching applies to review. Only Codex protocol-v1 artifacts are sanitized approval evidence; Claude/fallback/dual runs stay review-only and never create an approve offer.
-- GitHub APPROVE publication currently has a release veto: admins cannot enable it until cross-process policy locking is shipped. `:cr:` and `:a:` analysis remain available and never approve on their own.
+- GitHub APPROVE requires the enabled approval policy, an explicit PMK admin confirmation and a current commit-bound offer. Publication checks GitHub identity, head/base freshness, branch protection and live policy under the cross-process authorization lock. `:cr:` and `:a:` analysis never approve on their own.
 
 The CLI delegates code-intelligence work to [**multi-repo-agent (mra)**](https://github.com/hanfour/multi-repo-agent) when present. The gateway specifically uses three integrated mechanisms:
 
@@ -108,20 +124,40 @@ The CLI delegates code-intelligence work to [**multi-repo-agent (mra)**](https:/
 - **Auto-mra-ask** — when PKB isn't enough, the model emits a fenced `mra-ask` block; pmk runs `mra ask <repo>` and feeds the result back for synthesis.
 - **Escalate → absorb → retrieval** — when neither PKB nor mra-ask suffices, the model emits an `escalate` block; pmk @-mentions a registered IT contact in the thread, absorbs their reply as a `KnowledgeAtom`, and retrieves it (after a 24h pending TTL or explicit `pmk gateway atoms approve`) for future similar questions.
 
-mra is optional; pmk degrades gracefully when it's not installed (mra-ask becomes a no-op, the model falls back to PKB-only).
+mra is optional for documentation and knowledge retrieval. A failed code investigation remains unavailable until usable new evidence is obtained.
+
+### Gateway conversation continuity
+
+Keep follow-ups in the same Slack thread. DM history is isolated by user and thread; channel history is isolated by channel and thread, with each contributor attributed. Channel replies still need to `@`-mention the bot. A new thread starts separate context.
+
+Free-chat inputs, tool results, drafts and final answers are recorded in a host-side `messages.jsonl`. An answer being produced and Slack confirming its delivery are separate states. `session.json` and `task-card.json` are rebuildable views; context pruning does not delete the canonical journal. Warm operations update an incremental projection, while changed files trigger a validated cold rebuild.
+
+Model context and task cards are bounded. They preserve selected quotes and mark omissions; they do not perform arbitrary semantic merging or prove that a business task is complete. After restart, persisted history can be loaded again, but the in-memory queue is not a durable job queue. Automatic cross-thread resume and recovery of history already discarded by older versions are not implemented. Full output journaling currently covers free-chat, not every case, audio or absorption path.
+
+Answer auditing is distinct from the opt-in `answerGrounding.sourceFirst` path for generation from code excerpts. The default PKB / MRA-report path remains available when that option is off. PR-review provider settings control the review workflow, not this answer-generation option. The Anthropic API audit schema uses supported constraints, and available usage is recorded even when a structured result is rejected.
+
+For host backups, preserve the whole conversation directory, including `messages.jsonl.established` and legacy backups. The marker prevents a missing established journal from silently becoming an empty conversation. Code rollback does not restore conversation data or retain every newer safety policy; preserve data and reconcile changes before moving forward again.
 
 ### C. Desktop app
 
 ```bash
 npm run desktop:dev                # Electron + Vite dev mode
-npm run desktop:build              # packaged app bundles
+npm run desktop:build              # production main/preload/renderer bundles
 ```
+
+`desktop:build` produces the main/preload/renderer bundles, not an installer. Start the production bundles with `npm run start --workspace=@pmk/desktop`. Installer targets are available in `apps/desktop/electron-builder.yml`; installer distribution, signing and notarization have not been validated in this work.
+
+Create or edit a Bot by choosing its name, OneAD character and instructions. Facial expressions follow the chat state automatically; only Cora uses a hand gesture. Turn animation off in Settings, or use the operating system's reduced-motion preference. The mouth movement is simulated and is not synchronized with audio.
+
+Conversations and preferences stay in this desktop's local storage. Settings provides conversation backup export/import; model credentials and workspace files are not included. The document workspace can open and save local files, including a Save shortcut; failed writes preserve the edited content and show an error. This desktop does not provide a LAN/VPN web service or synchronize data between devices.
+
+Desktop chat and document editing remain separate from automatic CLI workflow execution. The CLI PRD save service and bridge contract are described in the [GSP PRD integration guide](./docs/integrations/gsp-prd.md); GSP Bot UI wiring is a separate integration. See the [desktop closeout record](./docs/reviews/2026-10-22-pmk-closeout.md) for its capability boundaries.
 
 ## Adopting the kit for your project
 
 The fastest way to feel the value follows a time-ordered path. The early steps don't need mra; mra-enhanced value comes online in Week 2.
 
-- **Day 1** — `pmk propose` writes a real PRD into `docs/prds/`. Same-day output, no infra needed.
+- **Day 1** — `pmk propose` writes a PRD into the configured `docsRoot/prds/`. Same-day output, no infra needed.
 - **Day 2–3** — Author a second PRD. `traceability.js` now has links to validate; the dependency graph and orphan report start earning their keep. Drop [`.github/workflows/traceability-check.yml`](./.github/workflows/traceability-check.yml) into CI to keep them honest.
 - **Week 1** — Stand up the Slack gateway against one channel. `pmk gateway init` walks tokens; `pmk gateway doctor` and `gateway start --dry-run` make the first install verifiable before live traffic (see the [onboarding guide](https://hanfour.github.io/pm-workspace-kit/docs/gateway/onboarding)).
 - **Week 2** — Run the full knowledge loop end-to-end: ask → `mra-ask` → escalation → absorb → reuse. The second person to ask a previously-escalated question gets the cached answer.
@@ -134,63 +170,59 @@ You don't have to take the whole monorepo. If you want to cherry-pick:
 
 Read [Getting Started](https://hanfour.github.io/pm-workspace-kit/docs/getting-started) to set up front-matter on your first PRD; the [Confluence sync guide](https://hanfour.github.io/pm-workspace-kit/docs/guides/confluence-sync) covers the Confluence loop.
 
-## Latest release: v0.32.0 (2026-07-17)
+## Build and verify
 
-> The release table below is a curated highlight reel through **v0.19.0**. For
-> v0.20.0 onward — Slack file attachments (v0.22), confirmed-problem → GitHub
-> issue and `:cr:` PR review (v0.25), audio transcription → summary → searchable
-> atom with KB-wide injection defense (v0.28–v0.29), the `:cr:` / `:a:`
-> review-and-approve flow with a live progress bar (v0.30), and Codex-provider
-> review via MRA protocol v1 (v0.31), and the live-verified `:a:` GitHub
-> approve behind a cross-process authorization lock (v0.32) — the
-> [changelog](https://hanfour.github.io/pm-workspace-kit/docs/changelog) is
-> authoritative. Tests: **1,134** across all workspaces (`cli` 1026 · `core` 50 ·
-> `shared` 32 · `rag` 13 · `desktop` 13), at v0.32.0.
+Build the library dependencies before workspace tests:
 
-The v0.7.x series matured the Slack gateway through real dogfood; v0.8.x built retrieval quality and an in-Slack approval loop on top; v0.9.0 brought the operator surface into Slack; v0.9.1 closed the last UX gap by registering `/pmk` as a real Slack slash-command; v0.10.0 turned both kinds of observability on — `pmk gateway audit` for historical knowledge-loop telemetry, and live mra-ask progress streaming so the 30–90s round shows movement in Slack; v0.10.1 ties off two trailing items (workspace `package.json` version sync + a 10 MiB cap on `runMraAsk` stdout) before v0.11 opens; v0.11.0 brought gateway presence, per-channel audience tier, and monthly-partitioned `events-YYYY-MM.log` (closing the unbounded growth TODO); v0.11.1 hardened `msg_too_long` with a three-layer defense (pre-call prune, write-time `PMK_SEED_CAP` / `PMK_MRA_RESULT_CAP`, typed `PmkContextTooLongError` + auto-force-prune + retry) and added a `Context safety` audit section; v0.12.0 soft-flips the default provider to `anthropic-api` so `claude-agent-sdk` host context is no longer a budget unknown, restores cap headroom, and emits a `token.usage` event that rolls up into a new `Token usage` audit section; v0.12.1 catches the README up two minor versions and stops `pmk --version` hardcoding `0.7.0-dev` (now reads from the CLI manifest, so future `bump-version.mjs` runs auto-propagate); v0.13.0 lands a 27-test `SlackGateway` integration harness, decomposes the 1708-line `SlackAdapter` monolith into focused modules across three tranches (`presence` / `envelope-dedup` / `concurrency` / `escalation` / `free-chat-turn` / `inflight-queue` — net -41%), and ships two latent multi-user bugs: per-user-per-channel `inFlight` key (different users in the same channel run in parallel), append-only `channels/<id>/messages.jsonl` (parallel writers no longer race), and a real FIFO inflight queue (rapid follow-up messages now actually queue with explicit "排入隊伍" UX instead of getting dropped behind a misleading busy notice); v0.14.0 finishes the adapter decomposition arc — tranche 4 extracts `SlashCommandHandler` (215 lines) and `ChannelMentionHandler` (180 lines) so `slack/index.ts` drops 1043 → 734 lines (under the <800 dispatcher-cleanup target). Same release folds in two post-v0.13.3 polish items: docs catch-up for the v0.11.0 `set-channel` / `unset-channel` admin surface (README + lifecycle deep-dive both missed it), and a workspace-context meta-rule above the BIZ + PM example tables so non-ad-tech workspaces stop imprinting on the cheat-sheet's `AdFormat` / `vCPM` / `PlacementRevenue` anchors; v0.15.0 adds workspace-configurable audience domain examples (`cfg.audience.domainExamples.{biz,pm}`) so non-ad-tech workspaces teach the bot their own vocabulary (`SKU` → 商品編號, `tenant` → 客戶 / 訂閱戶) at runtime; v0.16.0 ships the host onboarding rail — a Slack app manifest, `pmk gateway doctor` (8 read-only preflight checks), `gateway start --dry-run`, `demo seed/unseed`, and a 30-minute onboarding guide — plus two M6 doctor hardenings (empty-PKB now FAILs on a non-viable source; the `claude-agent` OAuth login is recognized as a valid LLM provider so an API-key-less host no longer false-FAILs); v0.17.0 adds atom usage telemetry (P2a) — a sidecar counter store, `turn.processed` citation linkage, reuse/questioned bumps (👎 + escalate, deduped), and a `pmk gateway atoms telemetry` read surface that flags dead-weight vs load-bearing atoms; v0.18.0 lands two priorities-plan strands together — P4 adoption metrics (`pmk adoption` reads local signals so "is anyone actually using this?" is answerable without guessing) and the P5 AcmeAds vertical demo bundle (a self-contained fictional ad-tech workspace a new operator can watch the knowledge loop run end-to-end on); v0.19.0 makes the gateway throttle-proof and self-healing after a silent multi-day outage (a backgrounded daemon got macOS App-Nap/sleep-throttled, starving Slack Socket-Mode's ping/pong while the process stayed alive and the heartbeat kept ticking) — a `caffeinate` power assertion bound to the daemon's pid, a pure `SocketHealth` tracker driving a `SocketWatchdog` that forces an in-process reconnect on a wedged socket, and a loud admin-DM-then-`exit(1)` after three confirmed reconnect failures instead of a silent zombie.
+```bash
+npm run cli:build
+npm test --workspace=@pmk/shared
+npm test --workspace=@pmk/llm
+npm test --workspace=@pmk/rag
+npm test --workspace=@pmk/cli
+npm test --workspace=@pmk/core
+npm run desktop:build
+npm run typecheck --workspace=@pmk/desktop
+npm test --workspace=@pmk/desktop
+bash scripts/test-pkb-refresh.sh
+```
 
-| Release | Highlight |
-|---|---|
-| [`v0.7.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.0) | Gateway baseline (Socket Mode, audience prompts, escalate/absorb/retrieval scaffolding) |
-| [`v0.7.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.1) | Prompt override fix — without it, mra-ask / escalate directives silently never fired |
-| [`v0.7.2`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.2) | Explicit `mraWorkspace` config, mra stderr surfaced, `pmk gateway escalation add default` positional |
-| [`v0.7.3`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.3) | Startup mra validation, `runMraAsk` retry-once on transient flake, helpers extracted |
-| [`v0.7.4`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.4) | Atom approval **TTL hybrid** — fresh atoms enter `pending` for 24h, auto-promote, or `pmk gateway atoms approve <id>` early |
-| [`v0.7.5`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.7.5) | mra timeout-kill no longer mis-classified as `Command failed` — surfaces the real reason in apologies |
-| [`v0.8.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.0) | **PM audience tier** — `tech` / `pm` / `biz` / `exec` with translation cheat-sheet, file-line refs OK but no formulas in question-back-to-user |
-| [`v0.8.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.1) | Session context-window auto-pruning — drops oldest turns past `MAX_SESSION_TOKENS`, preserves PKB seed + last 10 pairs |
-| [`v0.8.2`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.2) | Escalate **self-tag detection** — surfaces a config-fix hint instead of silently @-mentioning the asker |
-| [`v0.8.3`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.3) | `pmk gateway atoms search / edit` + Commander option pass-through (`--pending`, `--scope`, `--limit` no longer eaten) |
-| [`v0.8.4`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.4) | **BM25 / TF-IDF retrieval** for knowledge atoms — corpus-size threshold switches between keyword and BM25 |
-| [`v0.8.5`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.8.5) | **Slack reaction approval** — ✅ / ❌ on the bot's pending notice approves or rejects in-flow (only the original IT contributor) |
-| [`v0.9.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.9.0) | **`/pmk admin <subcommand>`** — DM-only admin surface for audience / escalation / atoms / admins / audit, with append-only JSONL audit log spanning Slack + CLI origins |
-| [`v0.9.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.9.1) | **`/pmk` real Slack slash-command** — Socket Mode `slash_commands` envelope handler so Slack autocompletes `/pmk` and the leading-space workaround is no longer needed |
-| [`v0.10.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.10.0) | **Gateway observability + Slack UX** — `pmk gateway audit [--days N]` rollup of recent knowledge-loop telemetry (per-user turn split, mra-ask duration percentiles, atom corpus stats); spawn-based `runMraAsk` streams `[ask] ...` progress lines into the Slack placeholder via a 3s last-line-wins throttle so the 30–90s round shows movement instead of a static spinner |
-| [`v0.10.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.10.1) | **Workspace version sync + mra stdout cap** — `scripts/bump-version.mjs` keeps root + 6 sub-package `package.json#version` aligned with git tags (was stuck at `0.3.0` while tags marched to `v0.10.0`); `runMraAsk` switched to chunks + 10 MiB cap to remove latent O(n²) string-concat and unbounded-memory risk |
-| [`v0.11.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.11.0) | **Gateway presence + per-channel audience + monthly audit logs** — kill→restart cycles no longer broadcast spurious 重新上線; `pickAudience` gains a channel-default tier so per-channel overrides no longer require per-user config; `events.log` partitioned into `events-YYYY-MM.log` to close the unbounded-growth TODO (closes #23, #44) |
-| [`v0.11.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.11.1) | **Gateway `msg_too_long` hardening** — three-layer defense: pre-call `pruneSessionIfNeeded` (fixes v0.8.1 fail-loop), write-time `PMK_SEED_CAP` / `PMK_MRA_RESULT_CAP`, typed `PmkContextTooLongError` + auto-force-prune + retry with a `:scissors:` trim notice; new `Context safety` audit section rolls up `context.exceeded` / `context.force-pruned` / `message.capped` events |
-| [`v0.12.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.12.0) | **Gateway default provider → `anthropic-api`** (soft flip — `ANTHROPIC_API_KEY` users auto-switch, others stay on `claude-agent`) — eliminates `claude-agent-sdk` host-context as a budget unknown so cap defaults relax back to operationally useful values; new `token.usage` event (per-actor / per-model in / out / cache) feeds a new `Token usage` audit section; `gateway init` now prompts for `ANTHROPIC_API_KEY` |
-| [`v0.12.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.12.1) | **README + CLI version catch-up** — `Latest release` section was stuck at v0.10.1 while the tag stream marched to v0.12.0; `pmk --version` reported `0.7.0-dev` since v0.7.0 because Commander's `.version()` was a string literal — now imports `version` from `packages/cli/package.json` so `bump-version.mjs` auto-propagates to the CLI's reported version |
-| [`v0.13.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.13.0) | **`SlackGateway` harness + adapter decomposition + FIFO inflight queue** — 27-test integration harness (fake `WebClient` / `SocketModeClient` / LLM / mra) lands first so 3 tranches can extract `presence` / `envelope-dedup` / `escalation` / `free-chat-turn` / `inflight-queue` under a safety net (`SlackAdapter` 1708 → 1010 lines, -41%); per-user-per-channel `inFlight` key lets different users `@pmk` in the same channel in parallel; append-only `channels/<id>/messages.jsonl` removes the parallel-writer race that pre-v0.13 silently dropped turns; real FIFO queue (depth 3) replaces "drop + misleading busy notice"; graceful shutdown drains queued turns (25 s budget) so kill no longer abandons in-flight work |
-| [`v0.13.1`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.13.1) | **Gateway audience: flip default `tech` → `pm`** — same-day v0.13.0 dogfood surfaced that non-IT teammates were getting engineer-grade replies (file paths, API names, `dynamic dispatch` callouts) because `defaultAudience()` returned `tech` for unknown users. Typical pmk-gateway workspaces are PM/ops majority; `pm` (structural findings, jargon translated, PM-framed questions back) is the better default. IT users opt in via per-user override |
-| [`v0.13.2`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.13.2) | **Gateway audience: re-flip default `pm` → `biz`** — v0.13.1 dogfood (~30 min after ship) showed PM tier still cites file paths and method names by design (it's for "PMs who brief engineers"), leaving true non-IT users with code-flavoured replies. `biz` is the right default: mandatory jargon translation (`AdFormat` → 「廣告版型」), no code blocks unless quoting operational SQL, implementation collapsed into "想看實作可以再問 IT". PM and tech tiers stay opt-in via per-user override |
-| [`v0.13.3`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.13.3) | **Audience prompts: anti-bleed + BIZ translation table** — PM tier was still emitting Ruby code blocks in live tests (LLM tone-matching the channel's prior tech-tier history); both PM and BIZ prompts now lead with "Your tier dictates style, not conversation history". BIZ jargon cheat-sheet expanded from 3 to 9 rows covering generic Rails/web-stack terms (`Devise`/`Doorkeeper`, `Rolify`, `CanCanCan`/`ability.rb`, `scope`, `AASM`, `Sidekiq`, `migration`, `controller`, `AdFormat`) — bot is explicitly told never to leave the tech form alone in body text |
-| [`v0.14.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.14.0) | **SlackAdapter tranche 4 + post-v0.13.3 polish** — `slack/index.ts` 1043 → 734 lines via `SlashCommandHandler` (`/pmk <verb>` dispatch, 215 lines) + `ChannelMentionHandler` (channel @mention routing, 180 lines); finishes the v0.13 adapter decomposition arc under the <800 target. Same release: docs catch-up for the v0.11.0 `set-channel` / `unset-channel` admin surface (README + lifecycle missed it), and a workspace-context meta-rule above BIZ + PM example tables so non-ad-tech workspaces stop imprinting on the cheat-sheet's `AdFormat` / `vCPM` / `PlacementRevenue` anchors. 412 / 412 tests pass; live-Slack verify covered all four routing paths including BIZ-tier reframe |
-| [`v0.15.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.15.0) | **Workspace-configurable audience domain examples** — `cfg.audience.domainExamples.{biz,pm}` lets operators register per-workspace `{ techForm, targetForm }` rows that `pickGatewayPrompt(audience, extras)` appends to the BIZ / PM cheat-sheet at assembly time. Closes the deferred backlog from v0.14.0's ad-tech reframe: non-ad-tech workspaces can now teach the bot their own domain vocabulary (`SKU` → 商品編號, `tenant` → 客戶 / 訂閱戶) at runtime via `pmk gateway audience example add ...` (CLI) or `/pmk admin audience example add ... = ...` (Slack). 412 → **426** tests; back-compat preserved (extras-less callers see the original const) |
-| [`v0.16.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.16.0) | **Gateway host onboarding** — Slack app manifest (single paste instead of reciting scopes), `pmk gateway doctor [--json]` (8 read-only preflight checks, exit 1 on FAIL), `gateway start --dry-run` (outermost-layer WebClient proxy stubs every Slack write), `demo seed/unseed`, and a 30-minute onboarding guide. M6 trial hardened doctor twice: empty-PKB now FAILs when its source provably can't seed it, and the `claude-agent` OAuth login is recognized as a valid LLM provider (an API-key-less host no longer false-FAILs). Doctor coverage 4/4; live-verified end-to-end (real host, OAuth, no API key). 371 → **442** tests |
-| [`v0.17.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.17.0) | **Atom usage telemetry (P2a)** — a sidecar counter store (`~/.pmk/gateway/atom-telemetry.json`, sync = race-free + crash-safe), `turn.processed` citation linkage, reuse bumped at LLM success, questioned bumped from 👎 on a cited reply + escalation (both deduped), and a `pmk gateway atoms telemetry [--json]` read surface that sorts weakest-first and flags dead-weight vs load-bearing atoms. The instrumentation half of priorities-plan P2; the approver rubric + quarterly audit playbook (P2b) are deferred until real telemetry accumulates. 446 → **459** tests; verified live on the host daemon |
-| [`v0.18.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.18.0) | **Adoption metrics (P4) + AcmeAds vertical demo (P5)** — `pmk adoption` answers "is anyone actually using this?" from local signals (no guessing); the P5 bundle ships a self-contained fictional ad-tech workspace (AcmeAds) so a new operator can *watch* the knowledge loop run end-to-end rather than reason about it abstractly. 459 → **483** tests |
-| [`v0.19.0`](https://github.com/hanfour/pm-workspace-kit/releases/tag/v0.19.0) | **Gateway keep-awake hardening** — the v0.18.0 demo smoke uncovered a silent multi-day outage: a backgrounded daemon was macOS App-Nap/sleep-throttled, starving Slack Socket-Mode's ping/pong (5 s window) while the process stayed alive and the heartbeat kept ticking, so nothing looked wrong and the bot answered no one. Fix: a `caffeinate -is -w <pid>` power assertion for the daemon's whole lifetime (no-op off macOS), a pure `SocketHealth` tracker feeding a `SocketWatchdog` (30 s ticks) that forces a time-boxed in-process reconnect on a wedged socket, and a **loud exit** (admin DMs over HTTP under a 15 s cap, then `exit(1)`) after 3 confirmed reconnect failures instead of a silent zombie. 483 → **506** tests |
+The [CI workflow](./.github/workflows/test.yml) also builds the docs and runs the production Electron smoke test. The dated review-fix record reports 1,604 passing software tests. Unit tests, scripted Slack scenarios, deployment health and model-quality evaluations are separate evidence; a passing fixture is not a live Slack or model-quality score.
 
-The full knowledge loop — *PM asks in Slack → bot tries PKB → escalates to mra-ask → escalates to a human IT contact → absorbs the answer → next person who asks gets the cached answer* — works end-to-end, with retrieval quality improved by BM25 (v0.8.4), in-flow ✅ approval (v0.8.5), Slack-side admin commands (v0.9.0), a properly-registered `/pmk` slash-command (v0.9.1), historical + live observability (v0.10.0), context safety hardening (v0.11.1), per-actor token attribution on the direct-API path (v0.12.0), an integration-test safety net + decomposed adapter + true FIFO queue (v0.13.0), a `biz`-tier non-IT default for the audience system (v0.13.1 → v0.13.2), and audience prompts hardened against history-bleed with an expanded jargon table (v0.13.3). Onboarding then became first-class — host preflight + dry-run + a 30-minute guide (v0.16.0) — and atom usage became measurable via telemetry (v0.17.0). Adoption became measurable from local signals plus a watchable AcmeAds vertical demo (v0.18.0), and the gateway itself became throttle-proof and self-healing after a silent multi-day outage (v0.19.0). Tests: 75 → **506** across the v0.7–v0.19 series. Walk through it phase-by-phase in the [Gateway lifecycle](https://hanfour.github.io/pm-workspace-kit/docs/gateway/lifecycle) deep-dive, or skim the release-by-release [changelog](https://hanfour.github.io/pm-workspace-kit/docs/changelog).
+For a historical continuity recording, use Node 22 and an already-built runtime:
+
+```bash
+node scripts/replay-continuity.mjs RECORDING_ROOT RUNTIME_ROOT NEW_OUTPUT_ROOT
+node --test scripts/lib/continuity-recording.test.mjs
+```
+
+The output directory must be new. Strict replay requires the runtime that produced the recording: changed prompts, message roles/content, schemas or answers fail comparison. It uses archived responses and performs no new inference. See [offline continuity replay](./scripts/replay-continuity.md) for required files, isolation and output details.
+
+## Deploy the gateway from a reviewed Git ref
+
+```bash
+npx pmk gateway deploy <ref> --repo <repository-path> --no-activate
+npx pmk gateway activate <release-name>
+npx pmk gateway status
+# To return to the previous release:
+npx pmk gateway rollback
+```
+
+Deployment exports the selected Git commit, not uncommitted working-tree changes. Build and inspect the candidate before activation. On a managed macOS host, the LaunchAgent must point to `releases/current` for activation to restart the service; otherwise activation only updates links. The activator checks for a different ready PID and attempts to restore the prior code release if startup fails.
+
+Restart behavior and conversation-data recovery need separate attention. Review in-flight work and back up the host data before activation. The November deployment used a reviewed SIGTERM-and-wait wrapper; that host procedure is not a promise that the default `gateway activate` command drains every pending turn. Keep private operator backups outside the repository and release tree. The [deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) documents that rollout and its rollback boundaries.
+
+## Release history
+
+The current workspace package version is **v0.46.2**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Recent continuity and evidence-policy changes are detailed in the [review-fix record](./docs/reviews/2026-11-03-pmk-review-fixes.md). Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
 
 ## Design principles
 
 1. **Git is the single source of truth.** Everything worth arguing about lives in markdown with front-matter.
 2. **Content and framework are separable.** You bring your domain; the kit provides the structure.
-3. **Traceability has teeth.** The check runs in CI, not in someone's head.
+3. **Traceability checks run in CI.** Broken document relationships fail validation.
 4. **Human decisions deserve their own file type.** ADRs for technical choices, ADRs for product decisions, both first-class.
-5. **Migration is a protocol, not a heroic effort.** The Strangler Fig template gives you four named stages and quantitative exit criteria.
+5. **Migrations have explicit stages.** The Strangler Fig template gives you four named stages and quantitative exit criteria.
 6. **Verbs over commands.** `pmk` exposes PM workflows as named verbs (`propose`, `case`, `gateway`); each one is a structured conversation, not a flag soup.
 7. **Code intelligence is delegated.** The CLI doesn't grep; it leans on `mra` for repo-scale code understanding so prompts stay grounded in real module names.
 8. **Knowledge needs a half-life.** Absorbed atoms enter a 24h pending state; the host can approve early or let the timer run. Mistakes get a window to be caught before they propagate via retrieval.

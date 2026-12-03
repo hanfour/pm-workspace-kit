@@ -32,7 +32,7 @@ The site mounts on `http://localhost:3000/pm-workspace-kit/`. Useful for browsin
 
 ## 3. Drop in your first tracked doc
 
-Create `docs/prds/2026-Q3-example.md`:
+Create `apps/docs/docs/prds/2026-Q3-example.md`:
 
 ```markdown
 ---
