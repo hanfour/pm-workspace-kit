@@ -178,6 +178,14 @@ export class ReviewRunner {
     // Created up front so `skip` can tell a shutdown abort from a real failure.
     const controller = new AbortController();
 
+    // The final line of this run. If the progress message cannot be edited
+    // (deleted, or Slack refused), post it fresh so the result is not lost
+    // behind a frozen bar.
+    const deliver = async (text: string): Promise<void> => {
+      if (progress && (await progress.finish(text))) return;
+      await this.deps.reply(ctx.channelId, ctx.threadTs, text);
+    };
+
     const skip = async (reason: string, msg: string, detail?: string): Promise<void> => {
       if (controller.signal.aborted) {
         // drainOnShutdown already recorded this run and told the thread how to
@@ -194,8 +202,7 @@ export class ReviewRunner {
         reason,
         ...(detail ? { detail: scrubForAudit(detail).slice(0, MAX_SKIP_DETAIL_CHARS) } : {}),
       });
-      if (progress) await progress.finish(msg);
-      else await this.deps.reply(ctx.channelId, ctx.threadTs, msg);
+      await deliver(msg);
     };
 
     // Every pre-claim guard (workspace, slug, head, approve-head authorisation,
@@ -467,6 +474,23 @@ export class ReviewRunner {
       }
 
       posted = true;
+      // Recorded before any local bookkeeping: whatever fails below, the post
+      // itself is a fact and belongs in the log.
+      appendGatewayEvent({
+        type: "review.posted",
+        actor: ctx.reactorUserId,
+        repo: slug,
+        pr: ref.number,
+        status: res.status ?? "COMMENT",
+        commentCount: res.commentCount ?? 0,
+        blockerCount: res.blockerCount,
+        intent: mode,
+        providerMode: ctx.review.providerMode,
+        strategy,
+        headSha: head.sha,
+        forced: ctx.forceRerun,
+        durationMs: Date.now() - t0,
+      });
       // Record the verdict, not just "done": a later trigger on this same commit
       // has to be able to say WHAT was decided, or its skip note reads as "your
       // push was ignored" to the person who just pushed the fix.
@@ -491,30 +515,24 @@ export class ReviewRunner {
           contextVersion: head.updatedAt,
         });
       }
-      appendGatewayEvent({
-        type: "review.posted",
-        actor: ctx.reactorUserId,
-        repo: slug,
-        pr: ref.number,
-        status: res.status ?? "COMMENT",
-        commentCount: res.commentCount ?? 0,
-        blockerCount: res.blockerCount,
-        intent: mode,
-        providerMode: ctx.review.providerMode,
-        strategy,
-        headSha: head.sha,
-        forced: ctx.forceRerun,
-        durationMs: Date.now() - t0,
-      });
       const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
       const resultText = isApprove
         ? approveResultText(slug, ref, res)
         : reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
             !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
           (offer ? approveOfferNote(offer) : "");
-      if (progress) await progress.finish(resultText);
-      else await this.deps.reply(ctx.channelId, ctx.threadTs, resultText);
+      await deliver(resultText);
     } catch (err) {
+      if (posted) {
+        // The review is on GitHub. What failed is our own bookkeeping after it,
+        // so this is not a failed review and must not invite a retry that
+        // would post a second one.
+        onLog(`review: ${slug}#${ref.number} posted, but follow-up failed: ${(err as Error).message}`);
+        await deliver(
+          `:warning: ${slug}#${ref.number} 的 review 已貼到 GitHub：${ref.url}\nPMK 在後續記錄時出錯（${(err as Error).message}），這個 thread 可能無法直接 approve。`,
+        );
+        return;
+      }
       await skip(
         "error",
         `:warning: PR #${ref.number} ${verb} 例外：${(err as Error).message}`,

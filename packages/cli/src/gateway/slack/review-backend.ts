@@ -89,7 +89,11 @@ export async function runMraReviewWithRetry(
 ): Promise<{ res: MraReviewResult; retried: boolean }> {
   let res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
   let retried = false;
-  if ((!res.ok || res.incomplete) && !opts.signal.aborted) {
+  // A timeout already cost the full review budget; a second attempt at the same
+  // PR would double the wait for the same likely outcome (mra-ask skips its
+  // retry on a timeout for the same reason).
+  const timedOut = !res.ok && (res.reason ?? "").includes("timed out");
+  if ((!res.ok || res.incomplete) && !timedOut && !opts.signal.aborted) {
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
       : `失敗 — ${describeMraFailure(res).logDump}`;
