@@ -2315,3 +2315,43 @@ describe("ReviewCoordinator in-place progress bar", () => {
     );
   });
 });
+
+describe("ReviewCoordinator once the review is on GitHub", () => {
+  const cr = (c: ReturnType<typeof coord>) => c.fromMessage({
+    channelId: "C1", threadTs: "1.1", userId: "U1",
+    text: ":cr: https://github.com/onead/OnePixel/pull/12",
+  });
+
+  it("a bookkeeping failure afterwards is not reported as a failed review", async () => {
+    const web = new FakeWebClient();
+    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const claimFile = path.join(tmp, ".pmk", "gateway", "reviews",
+      `${reviewClaimKey({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" })}.json`);
+    const gateway = gw({ runMraReview: async () => {
+      fs.chmodSync(claimFile, 0o400); // finalizeReview's write will fail
+      return eligibleReviewResult();
+    } } as unknown as Partial<ReviewGateway>);
+    await cr(coord(web, gateway));
+    fs.chmodSync(claimFile, 0o600);
+
+    const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    assert.ok(!texts.some((t) => /例外/.test(t)), texts.join("\n"));
+    assert.ok(texts.some((t) => /已貼到 GitHub/.test(t)), texts.join("\n"));
+    const { readGatewayEvents } = await import("../src/gateway/events");
+    const events = readGatewayEvents();
+    assert.equal(events.filter((e) => e.type === "review.posted").length, 1, "the post is on record");
+    assert.equal(events.filter((e) => e.type === "review.skipped").length, 0);
+  });
+
+  it("the result is posted as a new message when the progress message cannot be updated", async () => {
+    const web = new FakeWebClient();
+    const realUpdate = web.chat.update;
+    web.chat.update = (async (args: { text?: string }) => {
+      if (/已完成/.test(args.text ?? "")) throw new Error("message_not_found");
+      return realUpdate(args as never);
+    }) as never;
+    await cr(coord(web, gw({ runMraReview: async () => eligibleReviewResult() } as unknown as Partial<ReviewGateway>)));
+    assert.ok(web.posted.some((m) => /已完成/.test(m.text ?? "")), "result delivered as a fresh thread message");
+  });
+});
+

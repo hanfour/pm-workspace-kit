@@ -183,3 +183,11 @@ test("dispose clears the timer", () => {
   p.dispose();
   assert.equal(cleared, 1);
 });
+
+test("finish() reports whether the final text was delivered", async () => {
+  const ok = new ReviewProgress({ web: { chat: { update: async () => ({ ok: true }) } } as never, channel: "C", ts: "1", strategy: "standard", headline: "h", setTimer: (() => 0) as never, clearTimer: () => {} });
+  assert.equal(await ok.finish("done"), true);
+  const broken = new ReviewProgress({ web: { chat: { update: async () => { throw new Error("message_not_found"); } } } as never, channel: "C", ts: "1", strategy: "standard", headline: "h", setTimer: (() => 0) as never, clearTimer: () => {} });
+  assert.equal(await broken.finish("done"), false);
+});
+
