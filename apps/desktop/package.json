@@ -1,8 +1,8 @@
 {
   "name": "@pmk/desktop",
-  "version": "0.46.1",
+  "version": "0.46.2",
   "private": true,
-  "description": "Desktop app for pm-workspace-kit — Electron + Vite + React",
+  "description": "Desktop app for pm-workspace-kit \u2014 Electron + Vite + React",
   "license": "MIT",
   "author": "pm-workspace-kit contributors",
   "main": "out/main/index.js",
@@ -15,7 +15,8 @@
     "start": "electron-vite preview",
     "package:mac": "npm run build && electron-builder --mac --publish never",
     "package:win": "npm run build && electron-builder --win --publish never",
-    "package:linux": "npm run build && electron-builder --linux --publish never"
+    "package:linux": "npm run build && electron-builder --linux --publish never",
+    "test:smoke": "electron --no-sandbox test/smoke.cjs"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.1",

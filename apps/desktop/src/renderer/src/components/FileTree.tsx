@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DocumentRequests } from "../workspace-document";
 
 interface FileTreeProps {
   onOpen: (path: string, content: string) => void;
   activePath: string | null;
+  requests: DocumentRequests;
+  disabled: boolean;
 }
 
 interface TreeNode {
@@ -13,10 +16,12 @@ interface TreeNode {
   children?: TreeNode[];
 }
 
-export function FileTree({ onOpen, activePath }: FileTreeProps) {
+export function FileTree({ onOpen, activePath, requests, disabled }: FileTreeProps) {
   const [root, setRoot] = useState<TreeNode[] | null>(null);
   const [cwd, setCwd] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
 
   const refresh = useCallback(async () => {
     if (!window.pmk) {
@@ -35,11 +40,21 @@ export function FileTree({ onOpen, activePath }: FileTreeProps) {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    return () => { requests.cancel(); };
+  }, [refresh, requests]);
 
   const openFile = async (path: string) => {
-    const body = await window.pmk!.fs.readFile(path);
-    onOpen(path, body);
+    if (disabled) return;
+    const currentRequest = requests.start();
+    try {
+      if (!window.pmk) throw new Error("桌面連線不可用，請重新啟動應用程式。");
+      const body = await window.pmk.fs.readFile(path);
+      if (!currentRequest()) return;
+      setError(null);
+      onOpenRef.current(path, body);
+    } catch (error) {
+      if (currentRequest()) setError(`無法開啟文件：${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   return (
@@ -53,13 +68,14 @@ export function FileTree({ onOpen, activePath }: FileTreeProps) {
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto py-1 text-sm">
-        {error && <div className="px-3 py-2 text-red-400">{error}</div>}
+        {error && <div role="alert" data-testid="workspace-file-error" className="px-3 py-2 text-red-400">{error}</div>}
         {root && (
           <TreeList
             nodes={root}
             onOpen={openFile}
             activePath={activePath}
             depth={0}
+            disabled={disabled}
           />
         )}
       </div>
@@ -72,11 +88,13 @@ function TreeList({
   onOpen,
   activePath,
   depth,
+  disabled,
 }: {
   nodes: TreeNode[];
   onOpen: (path: string) => void;
   activePath: string | null;
   depth: number;
+  disabled: boolean;
 }) {
   return (
     <ul className="list-none">
@@ -87,6 +105,7 @@ function TreeList({
           onOpen={onOpen}
           activePath={activePath}
           depth={depth}
+          disabled={disabled}
         />
       ))}
     </ul>
@@ -98,11 +117,13 @@ function TreeItem({
   onOpen,
   activePath,
   depth,
+  disabled,
 }: {
   node: TreeNode;
   onOpen: (path: string) => void;
   activePath: string | null;
   depth: number;
+  disabled: boolean;
 }) {
   const [open, setOpen] = useState(depth < 1);
   const isActive = node.path === activePath;
@@ -126,6 +147,7 @@ function TreeItem({
             onOpen={onOpen}
             activePath={activePath}
             depth={depth + 1}
+            disabled={disabled}
           />
         )}
       </li>
@@ -136,6 +158,7 @@ function TreeItem({
     <li>
       <button
         type="button"
+        disabled={disabled}
         onClick={() => onOpen(node.path)}
         style={indent}
         className={

@@ -22,6 +22,9 @@ export default defineConfig({
     // boundary. Keep it browser-safe: Vite resolves that condition to the
     // TypeScript source while Node consumers use the compiled CJS entry.
     build: {
+      // The renderer CSP only permits same-origin assets. Keep small transparent
+      // image layers as files rather than turning them into blocked data URLs.
+      assetsInlineLimit: 0,
       rollupOptions: {
         input: resolve(__dirname, "src/renderer/index.html"),
       },

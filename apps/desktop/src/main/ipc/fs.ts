@@ -1,3 +1,4 @@
+import type { AssertSender } from "./trust";
 import { ipcMain } from "electron";
 import { existsSync } from "node:fs";
 import {
@@ -117,8 +118,9 @@ async function buildTree(
   return out;
 }
 
-export function registerFsHandlers(repoRoot: string): void {
-  ipcMain.handle("pmk:fs:listWorkspace", async () => {
+export function registerFsHandlers(repoRoot: string, assertSender: AssertSender): void {
+  ipcMain.handle("pmk:fs:listWorkspace", async (event) => {
+    assertSender(event);
     const git = simpleGit(repoRoot);
     let tracked = new Set<string>();
     try {
@@ -131,14 +133,16 @@ export function registerFsHandlers(repoRoot: string): void {
     return { cwd: repoRoot, entries };
   });
 
-  ipcMain.handle("pmk:fs:readFile", async (_e, path: string) => {
+  ipcMain.handle("pmk:fs:readFile", async (event, path: string) => {
+    assertSender(event);
     const abs = await ensureInsideReal(repoRoot, path);
     return await readFile(abs, "utf8");
   });
 
   ipcMain.handle(
     "pmk:fs:writeFile",
-    async (_e, path: string, content: string) => {
+    async (event, path: string, content: string) => {
+      assertSender(event);
       const abs = await ensureInsideReal(repoRoot, path);
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content, "utf8");

@@ -2,10 +2,12 @@
   "extends": "./tsconfig.node.json",
   "compilerOptions": {
     "noEmit": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "composite": false
   },
   "include": [
     "src/main/**/*.ts",
+    "src/security.ts",
     "src/preload/**/*.ts",
     "test/**/*.ts"
   ]

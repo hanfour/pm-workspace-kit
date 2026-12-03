@@ -1,3 +1,4 @@
+import type { AssertSender } from "./trust";
 import { app, ipcMain, safeStorage } from "electron";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -15,9 +16,9 @@ function apiKeyPath(): string {
 }
 
 function loadStoredApiKey(): string | undefined {
-  if (!safeStorage.isEncryptionAvailable()) return undefined;
   const p = apiKeyPath();
   if (!existsSync(p)) return undefined;
+  if (!safeStorage.isEncryptionAvailable()) return undefined;
   try {
     return safeStorage.decryptString(readFileSync(p));
   } catch {
@@ -36,6 +37,7 @@ function saveApiKey(key: string): void {
 
 function buildConfig() {
   const base = loadConfig();
+  if (base.apiKey) return base;
   const stored = loadStoredApiKey();
   return { ...base, apiKey: base.apiKey ?? stored };
 }
@@ -48,8 +50,9 @@ function tryResolve(): LlmProvider | null {
   }
 }
 
-export function registerLlmHandlers(): void {
-  ipcMain.handle("pmk:llm:status", () => {
+export function registerLlmHandlers(assertSender: AssertSender): void {
+  ipcMain.handle("pmk:llm:status", (event) => {
+    assertSender(event);
     try {
       const cfg = buildConfig();
       try {
@@ -73,7 +76,8 @@ export function registerLlmHandlers(): void {
     }
   });
 
-  ipcMain.handle("pmk:llm:saveApiKey", (_e, key: string) => {
+  ipcMain.handle("pmk:llm:saveApiKey", (event, key: string) => {
+    assertSender(event);
     if (!key?.trim()) throw new Error("API key is empty");
     saveApiKey(key.trim());
   });
@@ -93,6 +97,7 @@ export function registerLlmHandlers(): void {
         channel: string;
       },
     ) => {
+      assertSender(event);
       const senderId = event.sender.id;
       if (inFlight.has(senderId)) {
         throw new Error(
