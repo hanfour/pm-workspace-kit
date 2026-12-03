@@ -257,4 +257,40 @@ describe("postProtocolV1Review", () => {
       );
     });
   });
+
+  describe("findings whose line is not part of the diff", () => {
+    const findings = [
+      { path: "a.ts", line: 12, body: "inside the hunk", severity: "HIGH" },
+      { path: "a.ts", line: 90, body: "outside the hunk", severity: "MEDIUM" },
+      { path: "gone.ts", line: 3, body: "file not in the diff", severity: "LOW" },
+    ];
+    const post = async (over: Record<string, unknown>) => {
+      let sent: { body: string; comments: Array<{ path: string; line: number }> } | undefined;
+      const r = await postProtocolV1Review(gw({
+        createPullRequestReview: async (a: never) => { sent = a; return { reviewId: 1, state: "CHANGES_REQUESTED", commitId: "HEAD", actor: "bot" }; },
+        ...over,
+      }), {
+        config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1",
+        res: okRes({ status: "CHANGES_REQUESTED", artifactSha256: "b".repeat(64), summary: "Summary.", findings }),
+      });
+      return { r, sent: sent! };
+    };
+
+    it("stay in the review as text instead of sinking the whole post", async () => {
+      const { r, sent } = await post({ getPrDiffHunks: async () => [{ file: "a.ts", start: 10, end: 20 }] });
+      assert.equal(r.ok, true);
+      assert.deepEqual(sent.comments.map((c) => `${c.path}:${c.line}`), ["a.ts:12"]);
+      assert.match(sent.body, /^Summary\./);
+      assert.match(sent.body, /a\.ts:90.*outside the hunk/s);
+      assert.match(sent.body, /gone\.ts:3.*file not in the diff/s);
+      assert.match(sent.body, new RegExp(`MRA artifact: ${"b".repeat(64)}`), "the artifact digest must stay findable");
+    });
+
+    it("are posted unchanged when the diff cannot be read", async () => {
+      const { sent } = await post({ getPrDiffHunks: async () => undefined });
+      assert.equal(sent.comments.length, 3);
+      assert.doesNotMatch(sent.body, /outside the hunk/);
+    });
+  });
 });
+

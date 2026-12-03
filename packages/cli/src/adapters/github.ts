@@ -496,6 +496,46 @@ export interface PullRequestApprovalResult {
   htmlUrl?: string;
 }
 
+export interface DiffHunk {
+  file: string;
+  /** First and last line of the hunk on the new-file side, inclusive. */
+  start: number;
+  end: number;
+}
+
+/**
+ * The line ranges GitHub accepts an inline review comment on. One comment
+ * outside them makes GitHub reject the whole review, so callers check first.
+ * `undefined` means the diff could not be read, which is not "no hunks".
+ */
+export async function getPrDiffHunks(
+  args: { slug: string; pr: number; token?: string },
+  deps: GithubDeps = {},
+): Promise<DiffHunk[] | undefined> {
+  const exec = deps.exec ?? defaultExec;
+  const gh = (deps.findBinary ?? findGhBinary)();
+  if (!gh) return undefined;
+  try {
+    const env = args.token ? { ...process.env, GH_TOKEN: args.token } : process.env;
+    // --paginate with per_page: the default page holds 30 files, and a comment
+    // on file 31 would otherwise look like it is outside the diff.
+    // `tojson` so each hunk is one line whatever the printer does with objects.
+    const { stdout } = await exec(gh, ["api", "--paginate", `repos/${args.slug}/pulls/${args.pr}/files?per_page=100`, "--jq",
+      `.[] | .filename as $f | (.patch // "") | split("\\n")[] | select(test("^@@")) | capture("\\\\+(?<start>[0-9]+)(,(?<count>[0-9]+))?") | {file: $f, start: (.start | tonumber), end: ((.start | tonumber) + ((.count // "1") | tonumber) - 1)} | tojson`,
+    ], { env, timeoutMs: 30_000 });
+    const hunks: DiffHunk[] = [];
+    for (const line of stdout.split("\n")) {
+      if (!line.trim()) continue;
+      const h = JSON.parse(line) as Partial<DiffHunk>;
+      if (typeof h.file !== "string" || !Number.isInteger(h.start) || !Number.isInteger(h.end)) return undefined;
+      hunks.push({ file: h.file, start: h.start as number, end: h.end as number });
+    }
+    return hunks;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface PullRequestReviewFinding {
   path: string;
   line: number;
