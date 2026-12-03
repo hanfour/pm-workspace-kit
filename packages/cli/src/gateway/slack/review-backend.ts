@@ -107,7 +107,8 @@ export async function runMraReviewWithRetry(
 
 /** Skip verdict from {@link postProtocolV1Review} — carries the runner's skip args. */
 export type ProtocolV1PostResult =
-  | { ok: true; status: string }
+  /** `recovered`: our POST call failed, but GitHub turned out to hold the review. */
+  | { ok: true; status: string; recovered?: true }
   | { ok: false; reason: string; message: string };
 
 /**
@@ -117,7 +118,7 @@ export type ProtocolV1PostResult =
  * an { ok: false } skip verdict the runner routes through its own skip().
  */
 export async function postProtocolV1Review(
-  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview">,
+  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview" | "findPostedReview">,
   params: {
     config: GatewayConfig; // live snapshot at post time
     slug: string;
@@ -144,14 +145,28 @@ export async function postProtocolV1Review(
   if (!liveHead || liveHead.sha !== headSha) {
     return { ok: false, reason: "review-head-changed", message: `:warning: PR #${ref.number} 在分析期間已有新 commit；未貼過期 review。` };
   }
-  const postedReview = await gateway.createPullRequestReview({
-    slug,
-    pr: ref.number,
-    commitId: headSha,
-    token: liveToken,
-    event: res.status === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : "COMMENT",
-    body: `${res.summary ?? "MRA review completed"}\n\nMRA artifact: ${res.artifactSha256}`,
-    comments: res.findings ?? [],
-  });
-  return { ok: true, status: postedReview.state };
+  try {
+    const postedReview = await gateway.createPullRequestReview({
+      slug,
+      pr: ref.number,
+      commitId: headSha,
+      token: liveToken,
+      event: res.status === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : "COMMENT",
+      body: `${res.summary ?? "MRA review completed"}\n\nMRA artifact: ${res.artifactSha256}`,
+      comments: res.findings ?? [],
+    });
+    return { ok: true, status: postedReview.state };
+  } catch (err) {
+    // A failure on our side (typically the 30 s timeout) does not mean GitHub
+    // refused the review. Reporting it as failed would release the claim, and
+    // the retry would put a second review on the PR. Ask GitHub; only a
+    // positive answer changes the outcome, anything else keeps the failure.
+    const existing = res.artifactSha256
+      ? await gateway
+          .findPostedReview({ slug, pr: ref.number, commitId: headSha, artifactSha256: res.artifactSha256, actor: liveActor, token: liveToken })
+          .catch(() => undefined)
+      : undefined;
+    if (existing) return { ok: true, status: existing.state, recovered: true };
+    throw err;
+  }
 }

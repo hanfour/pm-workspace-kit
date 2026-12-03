@@ -49,6 +49,7 @@ import {
   createPullRequestApproval as createPullRequestApprovalImpl,
   hasPullRequestApproval as hasPullRequestApprovalImpl,
   createPullRequestReview as createPullRequestReviewImpl,
+  findPostedReview as findPostedReviewImpl,
 } from "../../adapters/github";
 import {
   prepareReviewClone as prepareReviewCloneImpl,
@@ -105,6 +106,7 @@ export interface ReviewGateway {
   createPullRequestApproval: typeof createPullRequestApprovalImpl;
   hasPullRequestApproval: typeof hasPullRequestApprovalImpl;
   createPullRequestReview: typeof createPullRequestReviewImpl;
+  findPostedReview: typeof findPostedReviewImpl;
   prepareReviewClone: typeof prepareReviewCloneImpl;
   teardownReviewClone: typeof teardownReviewCloneImpl;
   ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
@@ -125,6 +127,7 @@ export const realReviewGateway: ReviewGateway = {
   createPullRequestApproval: createPullRequestApprovalImpl,
   hasPullRequestApproval: hasPullRequestApprovalImpl,
   createPullRequestReview: createPullRequestReviewImpl,
+  findPostedReview: findPostedReviewImpl,
   prepareReviewClone: prepareReviewCloneImpl,
   teardownReviewClone: teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,

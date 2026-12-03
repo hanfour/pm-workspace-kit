@@ -460,6 +460,9 @@ export class ReviewRunner {
           await skip(posting.reason, posting.message);
           return;
         }
+        if (posting.recovered) {
+          onLog(`review: POST for ${slug}#${ref.number} failed locally but GitHub already holds the review — treating as posted`);
+        }
         res.status = posting.status;
       }
 
