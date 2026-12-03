@@ -18,6 +18,24 @@ function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   }).toString().trim();
 }
 
+/** PR-controlled metadata must never redirect filesystem operations outside the clone. */
+function assertMetadataDirectory(cloneDir: string): void {
+  const root = fs.realpathSync(cloneDir);
+  for (const entry of [path.join(cloneDir, ".mra"), path.join(cloneDir, ".mra", "pkb")]) {
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(entry); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("unsafe PR metadata directory");
+    const relative = path.relative(root, fs.realpathSync(entry));
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new Error("PR metadata escapes review clone");
+    }
+  }
+}
+
 /**
  * True if the main clone's PKB should be (re)built before a review: it's missing,
  * error-polluted (a prior generator saved an "Error: Reached max turns" string as
@@ -146,6 +164,7 @@ export async function prepareReviewClone(args: {
     if (head !== args.expectedHeadSha) {
       return { ok: false, reason: `head-mismatch: local ${head.slice(0, 8)} != pr ${args.expectedHeadSha.slice(0, 8)}` };
     }
+    assertMetadataDirectory(cloneDir);
     // physical PKB copy (NEVER symlink — mra writes back post-review)
     const pkbSrc = path.join(args.mainClone, ".mra", "pkb");
     if (fs.existsSync(pkbSrc)) {

@@ -1,31 +1,4 @@
-/**
- * Free-chat turn runner (v0.13 tranche 3).
- *
- * The orchestration layer that ties together everything between
- * "user said something" and "bot's reply lands in Slack":
- *
- *  1. **Seed** — on first turn, inject PKB context from
- *     `config.defaultIngest` (capped per v0.11.1).
- *  2. **Retrieval** — pull relevant knowledge atoms and inject as
- *     ephemeral context (not persisted).
- *  3. **Prune** — trim session before the LLM call so a bloated
- *     history doesn't trigger `msg_too_long` (v0.11.1 pre-call
- *     pattern).
- *  4. **First-call** — `chatWithContextRetry` wraps the LLM call;
- *     on `PmkContextTooLongError` it force-prunes and retries.
- *  5. **mra-ask round** — if the model emits an `mra-ask` directive,
- *     run the subprocess and call the LLM again to synthesise.
- *  6. **escalate** — if the (possibly synthesised) response emits
- *     an `escalate` directive, hand off to `EscalationCoordinator`.
- *  7. **Reply** — strip directives, persist to session, update the
- *     placeholder.
- *
- * Behaviour is byte-equivalent to the pre-extraction
- * `SlackAdapter.runFreeChatTurn` + `handleMraAskRound` +
- * `synthesiseAfterMra` private methods; the v0.13 harness's DM
- * happy-path, mra-ask escalate-round, and msg_too_long hardening
- * tests all transitively cover the new module without modification.
- */
+import { ConversationMemory } from "../conversation-memory";
 import type { WebClient } from "@slack/web-api";
 import type { ChatMessage } from "@pmk/shared";
 import { pickGatewayPrompt } from "@pmk/shared";
@@ -44,19 +17,14 @@ import type {
   runMraAsk as runMraAskImpl,
 } from "../../adapters/mra";
 import { appendGatewayEvent } from "../events";
-import { createLastLineThrottle } from "../throttle";
-import { sanitizeProgressLine } from "./progress";
-import { parseMraAsk, stripMraAskBlock } from "../mra-ask";
-import { parseEscalate, stripEscalateBlock } from "../escalate";
-import { stripCaseUpdateBlock } from "../../case";
+import { parseMraAsk } from "../mra-ask";
+import { parseEscalate } from "../escalate";
 import { chatWithContextRetry } from "./context-retry";
 import {
   approxTokensFor,
   buildIngestSeed,
-  buildMraFailureMessage,
-  buildMraSuccessMessage,
+  buildMraInvestigationQuestion,
   capMessageContent,
-  MRA_RESULT_CAP,
   pruneSessionIfNeeded,
   SEED_CAP,
   truncate,
@@ -73,6 +41,17 @@ import {
 } from "../formatters";
 import { EscalationCoordinator } from "./escalation";
 import { stripHostOnlyGuidance } from "./host-guidance";
+import {
+  acknowledgementReply,
+  needsWorkspaceEvidence,
+  prepareGroundingContext,
+  sourceMessage,
+} from "../answer-grounding";
+import { reviewAnswer, type TurnGeneration } from "./answer-review";
+import { deliverAnswer } from "./answer-delivery";
+import { modelMessages } from "../source-policy";
+import { SourceAcquisition } from "./source-acquisition";
+import type { CodeSourceResult } from "../../adapters/code-sources";
 
 /**
  * Structural shape of any session the free-chat runner can mutate —
@@ -84,36 +63,61 @@ export interface FreeChatSession {
   messages: ChatMessage[];
   turns: number;
   approxTokens: number;
+  historyRevision?: number;
 }
+
+export type TurnResult = { kind: "delivered"; revision: number } | { kind: "unfinished" };
 
 export interface FreeChatTurnRunnerOptions {
   web: WebClient;
   config: GatewayConfig;
   onLog: (msg: string) => void;
   llm: LlmProvider;
+  auditLlm?: LlmProvider;
+  synthesisLlm?: LlmProvider;
+  /** Source-first generation is opt-in while its end-to-end behavior is verified. */
+  sourceFirstSynthesis?: boolean;
+  codeSourceTimeoutMs?: number;
+  codeSourceProvider?: (args: { workspace: string; repo: string; report: string; signal?: AbortSignal }) => Promise<CodeSourceResult>;
   mraDoctor: typeof mraDoctorImpl;
   runMraAsk: typeof runMraAskImpl;
   escalation: EscalationCoordinator;
+  /** Injectable boundaries keep offline/live-model verification off operational state. */
+  searchKnowledge?: typeof searchAtoms;
+  onEvent?: typeof appendGatewayEvent;
 }
 
 export class FreeChatTurnRunner {
   /** Lazily initialised once per runner instance so the TTL cache survives across turns. */
   private accessChecker?: ReturnType<typeof makeAtomAccessChecker>;
 
-  constructor(private readonly opts: FreeChatTurnRunnerOptions) {}
+  private readonly acquisition: SourceAcquisition;
+
+  constructor(private readonly opts: FreeChatTurnRunnerOptions) {
+    this.acquisition = new SourceAcquisition(opts);
+  }
+
+  private modelMessages(messages: ChatMessage[]): ChatMessage[] {
+    return modelMessages(messages, this.opts.sourceFirstSynthesis === true);
+  }
+
+  private recordEvent(event: Parameters<typeof appendGatewayEvent>[0]): void {
+    (this.opts.onEvent ?? appendGatewayEvent)(event);
+  }
 
   /**
-   * Run a single free-chat turn end-to-end. Generic over the session
-   * shape so DM and channel-log callers can pass their own
-   * `saveSession` semantics without this layer caring.
+   * Run one turn with a required canonical memory port. The mutable session
+   * is only a prompt window; adapters may persist it as a rebuildable cache.
    */
-  async run<S extends FreeChatSession>(args: {
+  async run(args: {
     channelId: string;
     threadTs: string;
     text: string;
+    userText?: string;
+    rawText?: string;
+    memory: ConversationMemory;
     userId: string;
-    session: S;
-    saveSession: (s: S) => void;
+    session: FreeChatSession;
     /**
      * Optional attachment context for this turn (and any retry). When
      * present, the extracted-attachment messages are prepended after
@@ -122,9 +126,17 @@ export class FreeChatTurnRunner {
      * read) and a `message.capped {kind:"attachment"}` event is emitted.
      */
     attachment?: { messages: ChatMessage[]; entries: ExtractedAttachment[] };
-  }): Promise<void> {
-    const { channelId, threadTs, text, userId, session, saveSession } = args;
+  }): Promise<TurnResult> {
+    const { channelId, threadTs, text, userId, session, memory } = args;
     const { web, config, onLog, llm } = this.opts;
+    if (!memory.hasEvent("inbox")) {
+      memory.record("inbox", { kind: "inbox", rawText: args.rawText ?? args.userText ?? text,
+        fileIds: args.attachment?.entries.map((entry) => entry.fileId) ?? [] });
+    }
+    if (!memory.begin(args.userText ?? text, text)) return { kind: "unfinished" };
+    for (const entry of args.attachment?.entries ?? []) memory.rememberAttachment(entry);
+    const acknowledgement = !args.attachment?.entries.length ? acknowledgementReply(text) : undefined;
+    let requiresWorkspaceEvidence = needsWorkspaceEvidence(session.messages);
 
     // First turn: seed the conversation with PKB context from
     // config.defaultIngest (e.g. mra:--all). Without this the model
@@ -143,7 +155,7 @@ export class FreeChatTurnRunner {
       if (seedRaw) {
         const cap = capMessageContent(seedRaw, SEED_CAP);
         if (cap.capped) {
-          appendGatewayEvent({
+          this.recordEvent({
             type: "message.capped",
             actor: userId,
             kind: "seed",
@@ -151,11 +163,11 @@ export class FreeChatTurnRunner {
             cappedChars: cap.content.length,
           });
         }
-        session.messages.push({ role: "user", content: cap.content });
-        session.messages.push({
-          role: "assistant",
-          content: "了解，已載入 workspace PKB context。請繼續。",
-        });
+        const seedMessage: ChatMessage = { ...sourceMessage(cap.content, "pkb-summary", !cap.capped), promptKind: "seed" };
+        const seedAck: ChatMessage = { role: "assistant", content: "了解，已載入 workspace PKB context。請繼續。" };
+        memory.context("seed", seedMessage, seedRaw);
+        memory.context("seed", seedAck);
+        session.messages.push(seedMessage, seedAck);
       }
     }
 
@@ -168,7 +180,7 @@ export class FreeChatTurnRunner {
     // access BEFORE injection (fail-closed via makeAtomAccessChecker).
     // The checker is lazily cached on the runner instance so the TTL
     // cache survives across turns — one instance per gateway lifetime.
-    const retrievedRaw = searchAtoms(text, { limit: 3 });
+    const retrievedRaw = acknowledgement ? [] : (this.opts.searchKnowledge ?? searchAtoms)(text, { limit: 3 });
     const checker = (this.accessChecker ??= makeAtomAccessChecker(
       web,
       undefined,
@@ -176,9 +188,10 @@ export class FreeChatTurnRunner {
     ));
     const accessible: typeof retrievedRaw = [];
     for (const a of retrievedRaw) {
-      if (await checker.canUserAccessAtom(userId, a)) accessible.push(a);
+      if (await checker.canUserAccessAtom(userId, a, channelId)) accessible.push(a);
     }
     const retrieved = accessible;
+    if (retrieved.length) memory.record("retrieved-knowledge", { kind: "retrieval", atomIds: retrieved.map((atom) => atom.id), content: formatAtomsForInjection(retrieved) });
     const retrievalPrefix: ChatMessage[] = retrieved.length
       ? [
           { role: "user", content: formatAtomsForInjection(retrieved) },
@@ -199,6 +212,7 @@ export class FreeChatTurnRunner {
     const ephemeralPrefix = (): ChatMessage[] => [
       ...retrievalPrefix,
       ...attachMsgs(),
+      ...memory.messages(),
     ];
 
     // v0.11.1: prune BEFORE the LLM call so a bloated session can be
@@ -237,18 +251,19 @@ export class FreeChatTurnRunner {
     // onBeforeRetry: halve the attachment budget so the re-assembled
     // attachment context is smaller on the retry attempt. Emits a
     // message.capped event so operators can observe cap-firing frequency.
-    const retryResult = await chatWithContextRetry({
+    const retryResult = acknowledgement ? { ok: true as const, full: acknowledgement, scissorsPrefix: "" } : await chatWithContextRetry({
       llm,
       systemPrompt,
-      buildMessages: () => [
+      buildMessages: () => this.modelMessages([
         ...ephemeralPrefix(),
         ...session.messages,
         { role: "user", content: text },
-      ],
+      ]),
       session,
       actor: userId,
       retrievalAtoms: retrieved.length,
       phase: "first-call",
+      onEvent: this.opts.onEvent,
       onBeforeRetry: () => {
         const prev = attachmentBudget;
         attachmentBudget = Math.max(
@@ -256,7 +271,7 @@ export class FreeChatTurnRunner {
           Math.floor(attachmentBudget / 2),
         );
         if (args.attachment && attachmentBudget < prev) {
-          appendGatewayEvent({
+          this.recordEvent({
             type: "message.capped",
             actor: userId,
             kind: "attachment",
@@ -268,6 +283,8 @@ export class FreeChatTurnRunner {
     });
 
     if (!retryResult.ok) {
+      memory.record("failure:first-call", { kind: "failure", phase: "first-call",
+        message: retryResult.kind === "context" ? String(retryResult.secondError) : String(retryResult.error) });
       const errText =
         retryResult.kind === "context"
           ? ":x: 對話太長，請開新 thread 重新提問"
@@ -277,7 +294,7 @@ export class FreeChatTurnRunner {
         ts: String(placeholder.ts),
         text: errText,
       });
-      return;
+      return { kind: "unfinished" };
     }
 
     // Retry succeeded — NOW commit the new user turn to session history.
@@ -285,6 +302,7 @@ export class FreeChatTurnRunner {
     session.turns += 1;
 
     let full = retryResult.full;
+    memory.record("draft:first-call", { kind: "draft", content: full });
     let scissorsPrefix = retryResult.scissorsPrefix;
 
     // Defence in depth: when the agent hits its own tool-permission guard it
@@ -295,7 +313,7 @@ export class FreeChatTurnRunner {
     // routed to a real handler instead of free-chat.
     const guarded = stripHostOnlyGuidance(full);
     if (guarded.redacted) {
-      appendGatewayEvent({
+      this.recordEvent({
         type: "message.redacted",
         actor: userId,
         reason: "host-guidance",
@@ -308,17 +326,28 @@ export class FreeChatTurnRunner {
 
     // If the model asked us to delegate a deep code-search round to
     // mra, run it and feed the result back for synthesis.
+    const primaryEscalation = parseEscalate(full);
     const askReq = parseMraAsk(full);
+    let generation: TurnGeneration = { kind: "generated", full, scissorsPrefix };
     if (askReq) {
+      requiresWorkspaceEvidence = true;
       try {
-        const mraResult = await this.handleMraAskRound({
+        const mraResult = await this.acquisition.run({
           channelId,
           placeholderTs: String(placeholder.ts),
           session,
           buildEphemeralPrefix: ephemeralPrefix,
           retrievalAtoms: retrieved.length,
-          firstResponse: full,
-          request: askReq,
+          memory,
+          request: {
+            ...askReq,
+            question: buildMraInvestigationQuestion(
+              askReq.question,
+              text,
+              memory.currentUserStatements(2),
+              memory.investigationContext(),
+            ),
+          },
           systemPrompt,
           actor: userId,
           onBeforeRetry: () => {
@@ -328,7 +357,7 @@ export class FreeChatTurnRunner {
               Math.floor(attachmentBudget / 2),
             );
             if (args.attachment && attachmentBudget < prev) {
-              appendGatewayEvent({
+              this.recordEvent({
                 type: "message.capped",
                 actor: userId,
                 kind: "attachment",
@@ -339,6 +368,7 @@ export class FreeChatTurnRunner {
           },
         });
         full = mraResult.full;
+        generation = mraResult;
         // T12: if the synthesise round ALSO needed force-prune, the
         // post-prune scissors notice more accurately reflects the final
         // session state than the first-call notice. Two notices stacked
@@ -348,12 +378,13 @@ export class FreeChatTurnRunner {
         }
       } catch (err) {
         if (err instanceof PmkContextTooLongError) {
+          memory.record("failure:synthesise", { kind: "failure", phase: "synthesise", message: err.message });
           await web.chat.update({
             channel: channelId,
             ts: String(placeholder.ts),
             text: ":x: 對話太長，請開新 thread 重新提問",
           });
-          return;
+          return { kind: "unfinished" };
         }
         throw err;
       }
@@ -369,16 +400,43 @@ export class FreeChatTurnRunner {
     // remember the thread so the next IT reply gets absorbed. The
     // asker is recorded so the post-absorb synthesis can reply to
     // them once IT answers.
-    let visible = stripEscalateBlock(
-      stripMraAskBlock(stripCaseUpdateBlock(full)),
-    );
+    // Capture only the original operation intent. Revisions never enter a tool parser.
+    const originalEscalation = primaryEscalation ?? parseEscalate(full);
+    const observations = [
+      ...memory.userObservations(),
+      ...memory.currentUserStatements(2).map((statement) => truncate(statement.text, 2000)),
+      ...(args.attachment?.entries.slice(-2).map((entry) => truncate(entry.text ?? "", 2000)) ?? []),
+    ].slice(0, 6);
+    const messages = this.modelMessages(session.messages);
+    const context = prepareGroundingContext(messages, retrieved.map((atom) => ({
+      id: `atom-${atom.id}`, kind: "knowledge-atom" as const,
+      content: formatAtomsForInjection([atom]), complete: true,
+    })));
+    const reviewed = await reviewAnswer({ generation, acknowledgement, question: text, observations,
+      messages, context, requiresWorkspaceEvidence, audience, actor: userId,
+      priorClaims: /剛.*說|之前|更正|你說|前面|earlier|previous|you said/i.test(text)
+        ? session.messages.filter((message) => message.role === "assistant" && !parseMraAsk(message.content))
+          .slice(-2).map((message) => truncate(message.content, 1600)) : [],
+      sourceFirst: this.opts.sourceFirstSynthesis === true,
+      auditLlm: this.opts.auditLlm ?? llm,
+      synthesisLlm: this.opts.synthesisLlm ?? this.opts.auditLlm ?? llm,
+      onLog,
+    });
+    let visible = reviewed.grounding.text;
+    onLog(`answer grounding status=${reviewed.grounding.status} calls=${reviewed.grounding.calls} reason=${reviewed.grounding.reason}`);
     let renderedVisible = truncateForSlack(markdownToMrkdwn(visible));
     if (!renderedVisible.trim()) {
       onLog("LLM response had no visible text after cleanup; returning fallback");
       visible = "這次沒有產生可顯示的回覆，請重新送出原問題。";
       renderedVisible = visible;
     }
-    const escReq = parseEscalate(full);
+    const escalation = originalEscalation ?? (reviewed.requiresHuman ? { repo: askReq?.repo } : undefined);
+    const escReq = escalation ? {
+      ...(escalation.repo ? { repo: escalation.repo } : {}),
+      question: memory.escalationQuestion(),
+      reason: "請依原始問題協助確認；此轉交未附加未經核對的診斷。",
+    } : undefined;
+    memory.record("produced", { kind: "produced", content: visible, requiresWorkspaceEvidence });
     if (escReq) {
       await this.opts.escalation.escalate({
         channelId,
@@ -399,15 +457,15 @@ export class FreeChatTurnRunner {
       }
     }
 
-    session.messages.push({ role: "assistant", content: visible });
+    session.messages.push({ role: "assistant", content: visible,
+      ...(requiresWorkspaceEvidence ? { requiresWorkspaceEvidence: true as const } : {}) });
     session.approxTokens = approxTokensFor(session.messages);
 
-    saveSession(session);
 
     // Reuse bump at success (here, not right after searchAtoms) so a
     // failed LLM call never counts an atom as reused.
     bumpReuse(atomIds);
-    appendGatewayEvent({
+    this.recordEvent({
       type: "turn.processed",
       actor: userId,
       audience,
@@ -419,236 +477,11 @@ export class FreeChatTurnRunner {
       replyTs: String(placeholder.ts),
     });
 
-    await web.chat.update({
-      channel: channelId,
-      ts: String(placeholder.ts),
-      text: scissorsPrefix + renderedVisible,
-    });
+    await deliverAnswer({ web, memory, channelId, replyTs: String(placeholder.ts),
+      renderedText: scissorsPrefix + renderedVisible });
+    session.historyRevision = memory.revision();
+    return { kind: "delivered", revision: session.historyRevision };
+
   }
 
-  /**
-   * Run one round of `mra ask` on behalf of the model, then re-call
-   * the LLM with the result so it can produce a synthesised final
-   * answer. Returns the synthesised response (with any directive
-   * blocks left intact — caller strips them).
-   *
-   * Failure modes (mra missing, timeout, non-zero exit) flow back to
-   * the LLM as an explicit "mra-result-failed" message so the model
-   * can apologise rather than the user seeing a crash.
-   */
-  private async handleMraAskRound(args: {
-    channelId: string;
-    placeholderTs: string;
-    session: FreeChatSession;
-    /** Closure so the synthesise retry picks up the post-halving budget. */
-    buildEphemeralPrefix: () => ChatMessage[];
-    retrievalAtoms: number;
-    firstResponse: string;
-    request: { repo: string; question: string };
-    systemPrompt: string;
-    actor: string;
-    /** Forwarded to synthesiseAfterMra so the synthesise retry can also shrink the attachment budget. */
-    onBeforeRetry?: () => void;
-  }): Promise<{ full: string; scissorsPrefix: string }> {
-    const {
-      channelId,
-      placeholderTs,
-      session,
-      buildEphemeralPrefix,
-      retrievalAtoms,
-      firstResponse,
-      request,
-      systemPrompt,
-      actor,
-      onBeforeRetry,
-    } = args;
-    const { web, config, onLog, mraDoctor, runMraAsk } = this.opts;
-    const doctor = mraDoctor({ workspace: config.mraWorkspace });
-    if (!doctor.ok || !doctor.workspace) {
-      onLog(`mra-ask short-circuited: ${doctor.reason ?? "(no reason)"}`);
-      return await this.synthesiseAfterMra({
-        session,
-        buildEphemeralPrefix,
-        retrievalAtoms,
-        firstResponse,
-        request,
-        systemPrompt,
-        actor,
-        onBeforeRetry,
-        result: {
-          ok: false,
-          stdout: "",
-          stderr: "",
-          reason:
-            doctor.reason ?? "mra workspace unavailable on the host machine",
-        },
-      });
-    }
-
-    const baseProgress = `:mag: 正在用 mra 查 \`${request.repo}\` 的 code…（最多 5 分鐘）`;
-    await web.chat
-      .update({
-        channel: channelId,
-        ts: placeholderTs,
-        text: baseProgress,
-      })
-      .catch(() => {});
-
-    // v0.10 (#22): drip-feed mra's stdout into the placeholder so the
-    // user sees movement during the 30–90s round. 3s coalescing
-    // window keeps us well under Slack's chat.update rate limit
-    // (Tier 3, ~50 rpm) even when mra is chatty.
-    const progressThrottle = createLastLineThrottle({
-      windowMs: 3000,
-      onFire: (line) => {
-        const safe = sanitizeProgressLine(line);
-        void web.chat
-          .update({
-            channel: channelId,
-            ts: placeholderTs,
-            text: `${baseProgress}\n> ${safe}`,
-          })
-          .catch(() => {
-            /* progress updates are best-effort; the final synthesis
-               update will overwrite anyway */
-          });
-      },
-    });
-
-    onLog(`mra ask repo=${request.repo} q=${truncate(request.question, 120)}`);
-    const mraStartMs = Date.now();
-    const result = await runMraAsk(
-      {
-        repo: request.repo,
-        question: request.question,
-        cwd: doctor.workspace,
-      },
-      {
-        onRetry: (attempt) => {
-          onLog(
-            `mra ask attempt ${attempt} failed without stderr; retrying once`,
-          );
-        },
-        onProgress: (line) => progressThrottle.push(line),
-      },
-    );
-    progressThrottle.cancel();
-    appendGatewayEvent({
-      type: "mra-ask.end",
-      actor,
-      repo: request.repo,
-      ok: result.ok,
-      retried: result.attempts > 1,
-      durationMs: Date.now() - mraStartMs,
-    });
-    if (result.ok && result.attempts > 1) {
-      onLog(`mra ask succeeded on attempt ${result.attempts}`);
-    }
-    if (!result.ok) {
-      // Diagnostic-friendly: surface stderr / partial stdout so the
-      // host operator can see WHY mra exited non-zero. Without this,
-      // failures collapse to Node's default "Command failed: <argv>"
-      // which is useless when triaging mra integration issues.
-      onLog(`mra ask failed: ${result.reason ?? "(no reason)"}`);
-      if (result.stderr.trim()) {
-        onLog(`mra ask stderr: ${truncate(result.stderr.trim(), 600)}`);
-      }
-      if (result.stdout.trim()) {
-        onLog(
-          `mra ask partial stdout: ${truncate(result.stdout.trim(), 200)}`,
-        );
-      }
-    }
-
-    return await this.synthesiseAfterMra({
-      session,
-      buildEphemeralPrefix,
-      retrievalAtoms,
-      firstResponse,
-      request,
-      result,
-      systemPrompt,
-      actor,
-      onBeforeRetry,
-    });
-  }
-
-  /**
-   * Push the model's first (preamble) response and an `mra-result`
-   * user message into the session, then re-call the LLM. The mra
-   * result message is later kept in session history so follow-up
-   * turns can reference it.
-   *
-   * T12: wrapped in `chatWithContextRetry` (phase="synthesise") so a
-   * post-mra-ask blow-up triggers the same force-prune-and-scissors
-   * recovery path as the first-call site. Throws `PmkContextTooLongError`
-   * when even the post-prune retry can't fit, letting the caller decide
-   * how to surface the failure to Slack (see `run`).
-   */
-  private async synthesiseAfterMra(args: {
-    session: FreeChatSession;
-    /** Closure so each attempt re-evaluates the prefix with the current (possibly halved) budget. */
-    buildEphemeralPrefix: () => ChatMessage[];
-    retrievalAtoms: number;
-    firstResponse: string;
-    request: { repo: string; question: string };
-    result: { ok: boolean; stdout: string; stderr: string; reason?: string };
-    systemPrompt: string;
-    actor: string;
-    /** When present, called on context-too-long before the synthesise retry (attachment budget shrink). */
-    onBeforeRetry?: () => void;
-  }): Promise<{ full: string; scissorsPrefix: string }> {
-    const {
-      session,
-      buildEphemeralPrefix,
-      retrievalAtoms,
-      firstResponse,
-      request,
-      result,
-      systemPrompt,
-      actor,
-      onBeforeRetry,
-    } = args;
-    const { llm } = this.opts;
-    session.messages.push({ role: "assistant", content: firstResponse });
-
-    let mraMessage: string;
-    if (result.ok) {
-      const cap = capMessageContent(result.stdout, MRA_RESULT_CAP);
-      if (cap.capped) {
-        appendGatewayEvent({
-          type: "message.capped",
-          actor,
-          kind: "mra-result",
-          originalChars: cap.originalChars,
-          cappedChars: cap.content.length,
-        });
-      }
-      mraMessage = buildMraSuccessMessage(request.repo, cap.content);
-    } else {
-      mraMessage = buildMraFailureMessage(request.repo, result);
-    }
-    session.messages.push({ role: "user", content: mraMessage });
-
-    const retryResult = await chatWithContextRetry({
-      llm,
-      systemPrompt,
-      buildMessages: () => [...buildEphemeralPrefix(), ...session.messages],
-      session,
-      actor,
-      retrievalAtoms,
-      phase: "synthesise",
-      chatOptions: { onToken: () => {} },
-      onBeforeRetry,
-    });
-
-    if (!retryResult.ok) {
-      if (retryResult.kind === "context") {
-        throw new PmkContextTooLongError(retryResult.secondError);
-      }
-      throw retryResult.error;
-    }
-
-    return { full: retryResult.full, scissorsPrefix: retryResult.scissorsPrefix };
-  }
 }

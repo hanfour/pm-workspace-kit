@@ -8,6 +8,24 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
+## [v0.46.2] — 2026-10-22 — Review clarity, knowledge isolation and desktop closeout
+
+### Fixed
+
+- **Review admission and approval messages** identify the requesting user's active PR within the same Slack conversation, keep private review details out of other conversations, and distinguish an eligible review from approval preflight readiness. Unconfirmed branch protection is no longer reported as two observed false settings.
+- **Knowledge and review isolation** keep private knowledge within its allowed audience, reject PR-controlled metadata symlinks, preserve complete Markdown answers and retain diagnostics for corrupt state.
+- **Attachments and providers** prevent overlapping audio retries, replace incomplete transcripts with complete results, attribute image usage to its uploader and disable tools in conversational Claude calls.
+- **PM workflows** wire interview `/save` to PRD drafting, preserve same-title documents and recover when a model omits output markers. Confluence pagination and error handling preserve state on failure and sanitize imported comments.
+- **Build and document editing** build runtime dependencies in order, retain unsaved edits across asynchronous saves, recover from file read/write errors and prevent stale file selections from replacing newer ones.
+
+### Added
+
+- Local desktop chat with separate Bot histories, validated backup import/export, search, a document workspace and five animated OneAD characters. Facial states follow chat activity; only Cora uses a hand gesture, and reduced-motion preferences are respected.
+
+### Deployment scope
+
+This release updates the host-run Slack gateway. The desktop source is included; no desktop installer, GSP integration or LAN/VPN Web service is published. ERP's exact-repository approval exemption and the host's per-user review concurrency of 2 are operator configuration, not new global defaults. Live Slack/PR acceptance is deferred to real user feedback as requested.
+
 ## [v0.46.1] — 2026-10-16 — Keep bug-report GitHub identity separate
 
 ### Fixed

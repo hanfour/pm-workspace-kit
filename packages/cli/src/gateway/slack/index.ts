@@ -1,3 +1,5 @@
+import { conversationTurnId, recordHistory } from "../conversation-history";
+import { ConversationMemory } from "../conversation-memory";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
@@ -22,6 +24,7 @@ export interface AttachmentTurnContext {
 export type AttachmentIngestFn = (
   files: SlackFile[],
   threadKey: ThreadKey,
+  actor?: string,
 ) => Promise<AttachmentTurnContext>;
 import { resolveGatewayApiKey } from "../config";
 import {
@@ -31,7 +34,8 @@ import {
 import { ChannelMentionHandler } from "./channel-mention";
 import { EnvelopeDedup } from "./envelope-dedup";
 import { EscalationCoordinator } from "./escalation";
-import { FreeChatTurnRunner } from "./free-chat-turn";
+import { FreeChatTurnRunner, type FreeChatTurnRunnerOptions } from "./free-chat-turn";
+import { readMraCodeSources } from "../../adapters/code-sources";
 import {
   InFlightQueue,
   QueueFullError,
@@ -105,6 +109,8 @@ export interface SlackAdapterOptions {
   web?: WebClient;
   socket?: SocketModeClient;
   llm?: LlmProvider;
+  groundingLlm?: LlmProvider;
+  codeSourceProvider?: FreeChatTurnRunnerOptions["codeSourceProvider"];
   /**
    * v0.13 harness DI: override the `mra ask` round (binary launch) +
    * workspace check. Defaults to the real adapters from
@@ -248,7 +254,10 @@ export class SlackAdapter {
     const cappedWeb = wrapWebClientWithTextCap(rawWeb);
     const dryRun = opts.dryRun ?? isDryRunActive();
     this.web = dryRun ? wrapWebClientForDryRun(cappedWeb, opts.dryRunOpts) : cappedWeb;
+    const sourceFirst = this.config.answerGrounding?.sourceFirst === true;
+    let groundingLlm = opts.groundingLlm;
     if (opts.llm) {
+      if (sourceFirst && this.config.answerGrounding?.model && !groundingLlm) throw new Error("Injected routing provider requires an injected grounding provider for a separate model");
       this.llm = opts.llm;
     } else {
       // v0.12.0: prefer ANTHROPIC_API_KEY from env (already merged by
@@ -263,15 +272,19 @@ export class SlackAdapter {
       );
       const mergedConfig = { ...baseCliConfig, apiKey };
       this.llm = resolveProvider(mergedConfig);
+      if (sourceFirst && this.config.answerGrounding?.model && !groundingLlm) {
+        groundingLlm = resolveProvider({ ...mergedConfig, model: this.config.answerGrounding.model });
+      }
     }
     this.mraDoctor = opts.mraDoctor ?? mraDoctorImpl;
     this.runMraAsk = opts.runMraAsk ?? runMraAskImpl;
     this.attachmentIngest =
       opts.attachmentIngest ??
-      (async (files, threadKey) => {
+      (async (files, threadKey, actor) => {
         const statuses = await ingestAttachments({
           files,
           threadKey,
+          actor,
           botToken: this.config.slack.botToken!,
           llm: this.llm,
           download: fetchSlackFile,
@@ -325,6 +338,10 @@ export class SlackAdapter {
       llm: this.llm,
     });
     this.freeChatTurn = new FreeChatTurnRunner({
+      sourceFirstSynthesis: sourceFirst,
+      auditLlm: groundingLlm,
+      synthesisLlm: groundingLlm,
+      codeSourceProvider: sourceFirst ? (opts.codeSourceProvider ?? readMraCodeSources) : undefined,
       web: this.web,
       config: this.config,
       onLog: this.onLog,
@@ -581,6 +598,16 @@ export class SlackAdapter {
     if (!replyThreadTs) return;
 
     const channel = event.channel!;
+    const memoryTurnId = conversationTurnId(event.ts);
+    try {
+      recordHistory({ kind: "dm", userId, threadTs: replyThreadTs }, { turnId: memoryTurnId, actor: userId, key: "inbox",
+        data: { kind: "inbox", rawText: event.text ?? "", fileIds: files.flatMap((file) => typeof file.id === "string" ? [file.id] : []) } });
+    } catch (error) {
+      this.onLog(`conversation history unavailable: ${error instanceof Error ? error.name : "unknown"}`);
+      await this.web.chat.postMessage({ channel, thread_ts: replyThreadTs,
+        text: ":warning: 對話紀錄暫時無法安全讀寫，本次尚未開始處理；請稍後再試。" }).catch(() => {});
+      return;
+    }
     const bugReport = parseBugReportCommand(text);
     if (bugReport) {
       void this.issue
@@ -615,6 +642,8 @@ export class SlackAdapter {
           text,
           threadTs: replyThreadTs,
           sessionThreadTs: replyThreadTs,
+          messageId: event.ts,
+          rawText: event.text ?? "",
           files,
         });
         // Answer is posted; if we're mid-drain, tell the user the bot is
@@ -698,13 +727,18 @@ export class SlackAdapter {
       .replace(new RegExp(`<@${this.botInfo.botUserId}>`, "g"), "")
       .trim();
     const files = (event.files ?? []) as SlackFile[];
-    // A file-only mention (no caption) must NOT be dropped — let it through
-    // so the attachment pipeline can ingest it. Only skip when both text AND
-    // files are absent (truly empty event).
+    // Keep authorization and empty-event guards ahead of persistent history.
     if (!text && files.length === 0) return;
-
     if (this.config.blocklist.includes(userId)) return;
-
+    try {
+      recordHistory({ kind: "channel", channelId, threadTs: replyThreadTs }, { turnId: conversationTurnId(event.ts), actor: userId, key: "inbox",
+        data: { kind: "inbox", rawText: event.text ?? "", fileIds: files.flatMap((file) => typeof file.id === "string" ? [file.id] : []) } });
+    } catch (error) {
+      this.onLog(`conversation history unavailable: ${error instanceof Error ? error.name : "unknown"}`);
+      await this.web.chat.postMessage({ channel: channelId, thread_ts: replyThreadTs,
+        text: ":warning: 對話紀錄暫時無法安全讀寫，本次尚未開始處理；請稍後再試。" }).catch(() => {});
+      return;
+    }
     const bugReport = parseBugReportCommand(text);
     if (bugReport) {
       void this.issue
@@ -835,6 +869,8 @@ export class SlackAdapter {
           text,
           threadTs: replyThreadTs,
           sessionThreadTs,
+          messageId: event.ts,
+          rawText: event.text ?? "",
           files,
         });
         // Answer is posted; if we're mid-drain, tell the user the bot is
@@ -892,6 +928,8 @@ export class SlackAdapter {
     text: string;
     threadTs: string;
     sessionThreadTs?: string;
+    messageId?: string;
+    rawText?: string;
     files?: SlackFile[];
   }): Promise<void> {
     const { channelId, userId, text, threadTs, sessionThreadTs, files } = args;
@@ -1060,7 +1098,7 @@ export class SlackAdapter {
         .catch(() => undefined);
       const progressTs = (progressRes as { ts?: string } | undefined)?.ts;
 
-      const ingested = await this.attachmentIngest(files, threadKey);
+      const ingested = await this.attachmentIngest(files, threadKey, userId);
 
       if (progressTs) {
         const summary = ingested.summary || "_附件處理完成_";
@@ -1091,16 +1129,23 @@ export class SlackAdapter {
       }
     }
 
-    const session = loadUserSession(userId, sessionThreadTs);
-    await this.freeChatTurn.run({
+    const session = loadUserSession(userId, sessionThreadTs, this.config.answerGrounding?.sourceFirst === true);
+    const result = await this.freeChatTurn.run({
       channelId,
       threadTs,
       text: effectiveText,
+      userText: text,
+      rawText: args.rawText,
+      memory: new ConversationMemory({ kind: "dm", userId, threadTs: sessionThreadTs },
+        conversationTurnId(args.messageId), userId, this.config.answerGrounding?.sourceFirst === true),
       userId,
       session,
-      saveSession: (s) => saveUserSession(s, sessionThreadTs),
       attachment,
     });
+    if (result.kind === "delivered") {
+      try { saveUserSession(session, sessionThreadTs); }
+      catch (error) { this.onLog(`conversation snapshot unavailable; canonical history retained: ${error instanceof Error ? error.name : "unknown"}`); }
+    }
   }
 
 

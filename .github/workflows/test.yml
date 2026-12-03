@@ -42,11 +42,7 @@ jobs:
       # dependent workspaces cannot resolve them. Build the library packages in
       # dependency order before testing. (@pmk/core is plain JS — no build.)
       - name: Build library packages
-        run: |
-          npm run build --workspace=@pmk/shared
-          npm run build --workspace=@pmk/rag
-          npm run build --workspace=@pmk/llm
-          npm run build --workspace=@pmk/cli
+        run: npm run cli:build
 
       - name: Test (typecheck + unit)
         run: npm test --workspace=${{ matrix.workspace }}
@@ -116,12 +112,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build desktop runtime dependencies
-        run: |
-          npm run build --workspace=@pmk/shared
-          npm run build --workspace=@pmk/llm
-
       - name: Typecheck and build desktop
         run: |
+          npm run desktop:build
           npm run typecheck --workspace=@pmk/desktop
-          npm run build --workspace=@pmk/desktop
+
+      - name: Exercise production Electron app with local fixtures
+        run: xvfb-run -a npm run test:smoke --workspace=@pmk/desktop
+
+  pkb-refresh:
+    name: PKB refresh shell contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-pkb-refresh.sh

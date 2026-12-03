@@ -1,3 +1,4 @@
+import "../editor-setup";
 import MonacoEditor, { type OnMount } from "@monaco-editor/react";
 import type * as MonacoNS from "monaco-editor";
 import { useCallback, useRef } from "react";
@@ -20,6 +21,8 @@ function languageFor(path: string | null): string {
 }
 
 export function Editor({ value, path, onChange, onSaveShortcut }: EditorProps) {
+  const saveRef = useRef(onSaveShortcut);
+  saveRef.current = onSaveShortcut;
   const monacoRef = useRef<typeof MonacoNS | null>(null);
   const editorRef = useRef<MonacoNS.editor.IStandaloneCodeEditor | null>(null);
 
@@ -31,7 +34,7 @@ export function Editor({ value, path, onChange, onSaveShortcut }: EditorProps) {
       editor.addCommand(
         monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
         () => {
-          void onSaveShortcut();
+          void saveRef.current();
         },
       );
 
@@ -52,7 +55,7 @@ export function Editor({ value, path, onChange, onSaveShortcut }: EditorProps) {
       refreshMarkers();
       editor.onDidChangeModelContent(refreshMarkers);
     },
-    [onSaveShortcut],
+    [],
   );
 
   return (

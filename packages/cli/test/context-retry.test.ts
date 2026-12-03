@@ -94,12 +94,11 @@ describe("chatWithContextRetry (T11)", () => {
         return "after retry";
       },
     };
-    // PKB seed prefix from messaging.ts; force-prune detects this exact
-    // string at messages[0].content.startsWith(...).
+    // Only host-owned promptKind marks the seed; quoted user text cannot.
     const SEED = "我先把 workspace 的 PKB context 給你 …";
     const session = {
       messages: [
-        { role: "user" as const, content: SEED },
+        { role: "user" as const, content: SEED, promptKind: "seed" as const },
         { role: "assistant" as const, content: "ok" },
         { role: "user" as const, content: "Q1" },
         { role: "assistant" as const, content: "A1" },
@@ -193,7 +192,7 @@ describe("chatWithContextRetry (T11)", () => {
     const SEED = "我先把 workspace 的 PKB context 給你 …";
     const session = {
       messages: [
-        { role: "user" as const, content: SEED },
+        { role: "user" as const, content: SEED, promptKind: "seed" as const },
         { role: "assistant" as const, content: "ok" },
         { role: "user" as const, content: "Q1" },
         { role: "assistant" as const, content: "A1" },

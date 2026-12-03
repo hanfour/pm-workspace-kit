@@ -52,7 +52,7 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
   private readonly config: PmkConfig;
   private readonly executablePath?: string;
 
-  constructor(config: PmkConfig, executablePath?: string) {
+  constructor(config: PmkConfig, executablePath?: string, private readonly runQuery: typeof query = query) {
     this.config = config;
     this.executablePath = executablePath;
   }
@@ -62,14 +62,24 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
     messages: ChatMessage[],
     opts: ChatOptions = {},
   ): Promise<string> {
+    const abortController = new AbortController();
+    const cancel = () => abortController.abort();
+    if (opts.signal?.aborted) cancel();
+    opts.signal?.addEventListener("abort", cancel, { once: true });
     try {
-      const q = query({
+      const q = this.runQuery({
         prompt: serialiseHistory(messages),
         options: {
+          abortController,
+          ...(opts.jsonSchema ? { outputFormat: { type: "json_schema" as const, schema: opts.jsonSchema }, maxTurns: 4 } : {}),
           model: this.config.model,
           systemPrompt,
           includePartialMessages: true,
           allowedTools: [],
+          tools: [],
+          canUseTool: async (name, input) => opts.jsonSchema && name === "StructuredOutput"
+            ? { behavior: "allow", updatedInput: input }
+            : { behavior: "deny", message: "PMK chat does not allow tool execution." },
           permissionMode: "default",
           ...(this.executablePath
             ? { pathToClaudeCodeExecutable: this.executablePath }
@@ -80,6 +90,8 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
     } catch (err) {
       if (isContextTooLongError(err)) throw new PmkContextTooLongError(err);
       throw err;
+    } finally {
+      opts.signal?.removeEventListener("abort", cancel);
     }
   }
 
@@ -88,12 +100,13 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
     prompt: string,
     opts: ChatOptions = {},
   ): Promise<string> {
+    if (opts.jsonSchema) throw new Error("[pmk] structured output is only supported for chat");
     try {
       const message = buildImageUserMessage(image, prompt);
       async function* once(): AsyncGenerator<SDKUserMessage> {
         yield message;
       }
-      const q = query({
+      const q = this.runQuery({
         prompt: once(),
         options: {
           model: this.config.model,
@@ -101,6 +114,8 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
             "You describe images concisely for use as reference context; transcribe any text in the image verbatim. No tools.",
           includePartialMessages: true,
           allowedTools: [],
+          tools: [],
+          canUseTool: async () => ({ behavior: "deny", message: "PMK image descriptions do not allow tool execution." }),
           permissionMode: "default",
           ...(this.executablePath
             ? { pathToClaudeCodeExecutable: this.executablePath }
@@ -119,6 +134,7 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
     opts: ChatOptions,
   ): Promise<string> {
     let full = "";
+    let completed = false;
     for await (const msg of q) {
       if (msg.type === "stream_event") {
         const event = msg.event;
@@ -127,18 +143,31 @@ export class ClaudeAgentSdkProvider implements LlmProvider {
           event.delta.type === "text_delta"
         ) {
           const chunk = event.delta.text;
-          full += chunk;
-          opts.onToken?.(chunk);
+          if (!opts.jsonSchema) {
+            full += chunk;
+            opts.onToken?.(chunk);
+          }
         }
       } else if (msg.type === "result") {
-        if (msg.subtype !== "success") {
-          throw new Error(
-            `[pmk] claude-agent returned non-success: ${msg.subtype}`,
-          );
+        if (msg.subtype !== "success" || msg.is_error === true) {
+          const detail = msg.subtype === "success" ? msg.result : msg.errors?.join("\n");
+          if (typeof detail === "string" && isContextTooLongError(new Error(detail))) {
+            throw new PmkContextTooLongError(new Error("model context limit exceeded"));
+          }
+          throw new Error("[pmk] claude-agent request failed");
+        }
+        completed = true;
+        if (opts.jsonSchema) {
+          if (msg.structured_output === undefined) throw new Error("[pmk] structured model result missing");
+          const structured = JSON.stringify(msg.structured_output);
+          if (structured === undefined) throw new Error("[pmk] invalid structured model result");
+          opts.onToken?.(structured);
+          return structured;
         }
         break;
       }
     }
+    if (!completed) throw new Error("[pmk] model result incomplete");
     return full;
   }
 }

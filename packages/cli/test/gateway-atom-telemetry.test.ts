@@ -1,3 +1,4 @@
+import { ConversationMemory } from "../src/gateway/conversation-memory";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -168,7 +169,7 @@ describe("free-chat-turn telemetry wiring", () => {
       text: "What is the deploy workflow for xyzfoobardeploy?",
       userId: "U-USER",
       session,
-      saveSession: () => undefined,
+      memory: new ConversationMemory({ kind: "dm", userId: "U-USER", threadTs: "telemetry" }, "test:1", "U-USER", false),
     });
 
     const tel = loadTelemetry();
@@ -250,7 +251,7 @@ describe("free-chat-turn telemetry wiring", () => {
       text: "What is the xyzescalatetest build process?",
       userId: "U-USER",
       session,
-      saveSession: () => undefined,
+      memory: new ConversationMemory({ kind: "dm", userId: "U-USER", threadTs: "telemetry" }, "test:1", "U-USER", false),
     });
 
     assert.ok(escalateCalled, "escalation should have been triggered");

@@ -55,6 +55,28 @@ describe("admissionRefusal", () => {
     assert.equal(res, undefined, "another user's reviews must not block this one");
   });
 
+  it("names the actor's active PR when another repo hits their per-user limit", () => {
+    const running = [
+      { ...entry("U1", "onead/superdsp-ui"), channelId: "C1", label: "onead/superdsp-ui#553", url: "https://github.com/onead/superdsp-ui/pull/553" },
+      { ...entry("U2", "onead/private"), channelId: "C1", label: "onead/private#9", url: "https://github.com/onead/private/pull/9" },
+    ];
+    const refusal = admissionRefusal(running, { actorUserId: "U1", projectKey: "onead/erp", channelId: "C1", maxConcurrent: 3, maxConcurrentPerUser: 1 });
+    assert.equal(refusal?.limit, "per-user");
+    const text = admissionRefusalMessage(refusal!);
+    assert.match(text, /onead\/superdsp-ui#553/);
+    assert.match(text, /https:\/\/github.com\/onead\/superdsp-ui\/pull\/553/);
+    assert.doesNotMatch(text, /onead\/private|onead\/erp/);
+    assert.equal(admissionRefusal([running[1]], { actorUserId: "U1", projectKey: "onead/erp", maxConcurrent: 3, maxConcurrentPerUser: 1 }), undefined, "the slot is available after that user's review completes");
+  });
+
+  it("does not disclose the same actor's private review into another conversation", () => {
+    const running = [{ ...entry("U1", "onead/private"), channelId: "D-private", label: "onead/private#9", url: "https://github.com/onead/private/pull/9" }];
+    const refusal = admissionRefusal(running, { actorUserId: "U1", projectKey: "onead/erp", channelId: "C-public", maxConcurrent: 3, maxConcurrentPerUser: 1 });
+    const text = admissionRefusalMessage(refusal!);
+    assert.match(text, /其他對話/);
+    assert.doesNotMatch(text, /onead\/private|github\.com|D-private/);
+  });
+
   it("refuses a second review of the same repo", () => {
     const inFlight = [entry("U9", "o/r")];
     const res = admissionRefusal(inFlight, { actorUserId: "U1", projectKey: "o/r", ...limits });

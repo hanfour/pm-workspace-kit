@@ -1,3 +1,5 @@
+import { conversationTurnId, recoverConversation } from "../conversation-history";
+import { ConversationMemory } from "../conversation-memory";
 import { WebClient } from "@slack/web-api";
 import type { LlmProvider } from "../../llm";
 import {
@@ -97,6 +99,8 @@ export class ChannelMentionHandler {
     text: string;
     threadTs: string;
     sessionThreadTs?: string;
+    messageId?: string;
+    rawText?: string;
     files?: SlackFile[];
   }): Promise<void> {
     const { channelId, userId, text, threadTs, sessionThreadTs, files } = args;
@@ -126,7 +130,7 @@ export class ChannelMentionHandler {
       // load → push → save (last write wins). The append-only log uses
       // atomic `fs.appendFileSync` so two writers both land; the
       // saveSession closure here only appends entries new since this
-      // turn's load, filtered by `(role, content)` so prune-trimmed
+      // turn's load, preserving distinct source IDs and required-check markers so prune-trimmed
       // history (local to this request's LLM context) is NOT
       // re-appended.
 
@@ -187,7 +191,7 @@ export class ChannelMentionHandler {
           .catch(() => undefined);
         const progressTs = (progressRes as { ts?: string } | undefined)?.ts;
 
-        const ingested = await this.attachmentIngest(files, threadKey);
+        const ingested = await this.attachmentIngest(files, threadKey, userId);
 
         if (progressTs) {
           const summary = ingested.summary || "_附件處理完成_";
@@ -221,43 +225,18 @@ export class ChannelMentionHandler {
         }
       }
 
-      const loadedEntries = loadChannelTurns(channelId, sessionThreadTs);
-      const initialMessages = entriesToMessages(loadedEntries);
-      const initialKeys = new Set(
-        initialMessages.map((m) => `${m.role} ${m.content}`),
-      );
-      const session: FreeChatSession = {
-        messages: [...initialMessages],
-        turns: loadedEntries.filter(
-          (e) => e.role === "user" && e.userId !== undefined,
-        ).length,
-        approxTokens: approxTokensFor(initialMessages),
-      };
+      const memoryScope = { kind: "channel", channelId, threadTs: sessionThreadTs } satisfies import("../conversation-scope").ConversationScope;
+      const session: FreeChatSession = recoverConversation(memoryScope, undefined, this.config?.answerGrounding?.sourceFirst === true);
       await this.freeChatTurn.run({
         channelId,
         threadTs,
         text: effectiveText,
         userId,
         session,
-        saveSession: (s) => {
-          const newMessages = s.messages.filter(
-            (m) => !initialKeys.has(`${m.role} ${m.content}`),
-          );
-          if (newMessages.length === 0) return;
-          const now = new Date().toISOString();
-          const entries: ChannelLogEntry[] = newMessages.map((m) => ({
-            ts: now,
-            role: m.role,
-            content: m.content,
-            // Only the message whose content matches the turn's prompt
-            // is attributed to the calling user; seed and mra-result
-            // user-role messages stay unattributed.
-            ...(m.role === "user" && m.content === effectiveText
-              ? { userId }
-              : {}),
-          }));
-          appendChannelTurns(channelId, sessionThreadTs, entries);
-        },
+        memory: new ConversationMemory(memoryScope, conversationTurnId(args.messageId), userId,
+          this.config?.answerGrounding?.sourceFirst === true),
+        rawText: args.rawText,
+        userText: text,
         attachment,
       });
       // Touch channel meta so listRecentChannels picks it up for the

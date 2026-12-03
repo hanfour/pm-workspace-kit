@@ -1,9 +1,15 @@
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BrowserWindow, app, shell } from "electron";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import { registerIpcHandlers } from "./ipc";
 import { augmentUserBinPath } from "./path";
 import { findRepoRoot } from "./workspace";
+import { isExternalWebUrl, isTrustedDocument } from "../security";
+
+const rendererUrl = is.dev && process.env["ELECTRON_RENDERER_URL"]
+  ? process.env["ELECTRON_RENDERER_URL"]!
+  : pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 
 // Do this BEFORE anything spawns a child process (registerIpcHandlers →
 // resolveProvider → `which claude`). Launchd-launched apps get a
@@ -25,6 +31,7 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      additionalArguments: [`--pmk-renderer-url=${encodeURIComponent(rendererUrl)}`],
     },
   });
 
@@ -37,8 +44,16 @@ function createMainWindow(): BrowserWindow {
 
   // External links open in the user's browser, not inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (isExternalWebUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (isTrustedDocument(url, rendererUrl)) return;
+    event.preventDefault();
+    if (isExternalWebUrl(url)) void shell.openExternal(url);
+  });
+  win.webContents.on("will-redirect", (event, url) => {
+    if (!isTrustedDocument(url, rendererUrl)) event.preventDefault();
   });
 
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
@@ -64,7 +79,7 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window);
   });
 
-  registerIpcHandlers(findRepoRoot());
+  registerIpcHandlers(findRepoRoot(), rendererUrl);
 
   createMainWindow();
 

@@ -15,6 +15,14 @@ function llmWith(describe?: LlmProvider["describeImage"]): LlmProvider {
 }
 
 describe("extractImage", () => {
+  it("passes the uploader identity through to image usage reporting", async () => {
+    let actor: string | undefined;
+    await extractImage(png, "image/png", { actor: "U1", llm: llmWith(async (_image, _prompt, options) => {
+      actor = options?.actor;
+      return "image description";
+    }) });
+    assert.equal(actor, "U1");
+  });
   it("calls describeImage and returns the description", async () => {
     const llm = llmWith(async (img) => `desc:${img.mimetype}:${img.data.length}b`);
     const r = await extractImage(png, "image/png", { llm });

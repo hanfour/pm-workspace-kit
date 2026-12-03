@@ -142,6 +142,8 @@ export function generateAtomId(question: string): string {
 }
 
 interface AtomFrontMatter {
+  /** v2 stores the answer as the entire Markdown body, without reserved headings. */
+  answerFormat?: "markdown";
   id: string;
   createdAt: number;
   scope: string;
@@ -166,6 +168,7 @@ function renderAtomMarkdown(atom: KnowledgeAtom): string {
   };
   if (atom.source.permalink !== undefined) sourceData.permalink = atom.source.permalink;
   const data: AtomFrontMatter = {
+    answerFormat: "markdown",
     id: atom.id,
     createdAt: atom.createdAt,
     scope: atom.scope,
@@ -178,15 +181,7 @@ function renderAtomMarkdown(atom: KnowledgeAtom): string {
   if (atom.expiresAt !== undefined) data.expiresAt = atom.expiresAt;
   if (atom.flagged !== undefined) data.flagged = atom.flagged;
   if (atom.approval) data.approval = atom.approval;
-  const body = [
-    `# ${atom.question}`,
-    "",
-    "## Answer",
-    "",
-    atom.answer.trim(),
-    atom.summary ? "\n## Summary\n\n" + atom.summary.trim() : "",
-    "",
-  ].join("\n");
+  const body = atom.answer.trim() + "\n";
   return matter.stringify(body, data as unknown as Record<string, unknown>);
 }
 
@@ -207,13 +202,17 @@ function parseAtomMarkdown(raw: string): KnowledgeAtom | undefined {
   ) {
     return undefined;
   }
-  // Body holds "## Answer\n\n<answer>\n[## Summary...]"; we recover
-  // the answer from the first H2 (or fall back to the whole body
-  // when the structure drifted).
-  const answerMatch = /## Answer\n+([\s\S]*?)(?:\n## |\n*$)/.exec(
-    parsed.content,
-  );
-  const answer = answerMatch ? answerMatch[1].trim() : parsed.content.trim();
+  let answer = parsed.content.trim();
+  if (data.answerFormat !== "markdown") {
+    // Legacy files wrapped the answer in headings. Preserve headings inside
+    // the answer; only strip the exact summary emitted by the old writer.
+    const answerMatch = /^## Answer\r?\n+([\s\S]*)$/m.exec(parsed.content);
+    answer = answerMatch ? answerMatch[1].trim() : answer;
+    if (typeof data.summary === "string") {
+      const suffix = `\n## Summary\n\n${data.summary.trim()}`;
+      if (answer.endsWith(suffix)) answer = answer.slice(0, -suffix.length).trimEnd();
+    }
+  }
   // Back-compat: atoms written before v0.7.4 have no `status` field —
   // they were already in the store, so treat them as approved.
   const status: KnowledgeAtomStatus =

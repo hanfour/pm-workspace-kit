@@ -32,7 +32,7 @@ npm start
 
 ## 3. 放入你的第一份追蹤文件
 
-建立 `docs/prds/2026-Q3-example.md`：
+建立 `apps/docs/docs/prds/2026-Q3-example.md`：
 
 ````markdown
 ---

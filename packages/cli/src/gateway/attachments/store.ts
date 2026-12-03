@@ -13,17 +13,17 @@ function pathFor(key: ThreadKey): string {
 export function loadAttachments(key: ThreadKey): ExtractedAttachment[] {
   const file = pathFor(key);
   if (!fs.existsSync(file)) return [];
-  const out: ExtractedAttachment[] = [];
+  const out = new Map<string, ExtractedAttachment>();
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     try {
       const a = JSON.parse(line) as ExtractedAttachment;
       if (a && typeof a.fileId === "string" && typeof a.text === "string" && a.text.length > 0) {
-        out.push(a);
+        out.set(a.fileId, a);
       }
     } catch { /* skip corrupt line */ }
   }
-  return out;
+  return [...out.values()];
 }
 
 /** True iff a non-empty entry for fileId already exists. */
@@ -39,6 +39,12 @@ export function hasAttachment(key: ThreadKey, fileId: string): boolean {
 export function appendAttachment(key: ThreadKey, att: ExtractedAttachment): void {
   assertSafeSegment(att.fileId, "fileId");
   if (att.text.length > 0 && hasAttachment(key, att.fileId)) return;
+  upsertAttachment(key, att);
+}
+
+/** Append a replacement without rewriting the shared log; the latest record wins. */
+export function upsertAttachment(key: ThreadKey, att: ExtractedAttachment): void {
+  assertSafeSegment(att.fileId, "fileId");
   const file = pathFor(key);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const record: ExtractedAttachment = {

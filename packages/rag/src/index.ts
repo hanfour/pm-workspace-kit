@@ -75,17 +75,17 @@ export async function indexDocs(
 
   const indexed: IndexedChunk[] = chunks.map((c) => {
     const tokens = tokenize(c.text);
-    const tf: Record<string, number> = {};
+    const tf: Record<string, number> = Object.create(null);
     for (const tok of tokens) tf[tok] = (tf[tok] ?? 0) + 1;
     return { ...c, tf, length: tokens.length };
   });
 
-  const df: Record<string, number> = {};
+  const df: Record<string, number> = Object.create(null);
   for (const c of indexed) {
     for (const tok of Object.keys(c.tf)) df[tok] = (df[tok] ?? 0) + 1;
   }
   const N = Math.max(indexed.length, 1);
-  const idf: Record<string, number> = {};
+  const idf: Record<string, number> = Object.create(null);
   for (const [tok, count] of Object.entries(df)) {
     idf[tok] = Math.log((N - count + 0.5) / (count + 0.5) + 1);
   }
@@ -107,7 +107,11 @@ export function saveIndex(index: RagIndex, file: string): void {
 export function loadIndex(file: string): RagIndex | null {
   if (!fs.existsSync(file)) return null;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as RagIndex;
+    const index = JSON.parse(fs.readFileSync(file, "utf8")) as RagIndex;
+    if (!Array.isArray(index.chunks) || !index.idf || index.chunks.some((chunk) =>
+      !chunk.tf || Object.values(chunk.tf).some((count) => typeof count !== "number" || !Number.isFinite(count))
+    )) return null;
+    return index;
   } catch {
     return null;
   }
@@ -138,9 +142,10 @@ export function query(
   const scored = index.chunks.map((c) => {
     let score = 0;
     for (const tok of unique) {
-      const tf = c.tf[tok];
-      if (!tf) continue;
-      const idf = index.idf[tok] ?? 0;
+      const tf = Object.prototype.hasOwnProperty.call(c.tf, tok) ? c.tf[tok] : 0;
+      if (typeof tf !== "number" || !Number.isFinite(tf) || tf <= 0) continue;
+      const idf = Object.prototype.hasOwnProperty.call(index.idf, tok) ? index.idf[tok] : 0;
+      if (typeof idf !== "number" || !Number.isFinite(idf)) continue;
       const norm = 1 - b + b * (c.length / Math.max(avgLen, 1));
       score += idf * ((tf * (k1 + 1)) / (tf + k1 * norm));
     }

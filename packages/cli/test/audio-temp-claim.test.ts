@@ -20,6 +20,7 @@ describe("audio temp + claim", () => {
 
   it("creates a 0700 job temp dir under ~/.pmk", () => {
     const dir = makeJobTempDir("F1");
+    assert.notEqual(makeJobTempDir("F1"), dir, "each attempt needs its own temporary directory");
     assert.ok(fs.existsSync(dir));
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     assert.match(dir, /\.pmk\/gateway\/audio-tmp\//);

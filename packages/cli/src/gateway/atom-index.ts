@@ -128,7 +128,7 @@ function buildIndexedChunks(atoms: KnowledgeAtom[]): IndexedChunk[] {
         .filter(Boolean)
         .join("\n\n");
       const tokens = tokenize(text);
-      const tf: Record<string, number> = {};
+      const tf: Record<string, number> = Object.create(null);
       for (const t of tokens) tf[t] = (tf[t] ?? 0) + 1;
       return {
         // The chunk id = atom id so we can map QueryResult back to
@@ -156,12 +156,12 @@ export function buildAtomsIndex(opts: { scope?: string } = {}): RagIndex {
 
   // IDF across all chunks. Same formula as `@pmk/rag`'s indexDocs
   // (BM25-style smoothing).
-  const df: Record<string, number> = {};
+  const df: Record<string, number> = Object.create(null);
   for (const c of chunks) {
     for (const tok of Object.keys(c.tf)) df[tok] = (df[tok] ?? 0) + 1;
   }
   const N = Math.max(chunks.length, 1);
-  const idf: Record<string, number> = {};
+  const idf: Record<string, number> = Object.create(null);
   for (const [tok, count] of Object.entries(df)) {
     idf[tok] = Math.log((N - count + 0.5) / (count + 0.5) + 1);
   }

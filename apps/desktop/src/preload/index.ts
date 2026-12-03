@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { electronAPI } from "@electron-toolkit/preload";
+import { isTrustedDocument } from "../security";
 
 export interface TreeNode {
   name: string;
@@ -47,14 +48,17 @@ const api = {
   llm,
 };
 
-if (process.contextIsolated) {
+const expectedUrl = process.argv.find((arg) => arg.startsWith("--pmk-renderer-url="))?.slice("--pmk-renderer-url=".length);
+const page = globalThis as typeof globalThis & { location: { href: string } };
+const trusted = expectedUrl && isTrustedDocument(page.location.href, decodeURIComponent(expectedUrl));
+if (trusted && process.contextIsolated) {
   try {
     contextBridge.exposeInMainWorld("electron", electronAPI);
     contextBridge.exposeInMainWorld("pmk", api);
   } catch (error) {
     console.error("[pmk-preload] expose failed:", error);
   }
-} else {
+} else if (trusted) {
   const g = globalThis as unknown as Record<string, unknown>;
   g.electron = electronAPI;
   g.pmk = api;

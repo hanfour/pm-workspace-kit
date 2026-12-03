@@ -14,6 +14,7 @@
   },
   "include": [
     "src/main/**/*.ts",
+    "src/security.ts",
     "src/preload/**/*.ts",
     "electron.vite.config.ts"
   ]

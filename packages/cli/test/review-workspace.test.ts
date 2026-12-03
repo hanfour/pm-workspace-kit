@@ -43,6 +43,27 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe("prepareReviewClone", () => {
+  for (const entry of [".mra", ".mra/pkb"]) {
+    it(`rejects a PR-controlled ${entry} symlink without touching the host PKB`, async () => {
+      const seed = path.join(root, "seed");
+      const link = path.join(seed, entry);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.join(mainClone, entry), link);
+      // A user's global excludes may ignore PKB metadata. This fixture must
+      // model a malicious PR that deliberately tracks the symlink anyway.
+      g(seed, "add", "--force", "--", entry);
+      assert.match(g(seed, "ls-files", "--stage", "--", entry), /^120000 /);
+      g(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "symlink");
+      const sha = g(seed, "rev-parse", "HEAD");
+      g(seed, "push", "-q", "--force", "origin", "HEAD:refs/pull/1/head");
+      ensureReviewWorkspaceMeta(mainWs, reviewWs);
+      const result = await prepareReviewClone({ mainClone, reviewWorkspace: reviewWs,
+        project: "proj", slug: "o/r", pr: 1, expectedHeadSha: sha, baseRef: "main" });
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.match(result.reason, /unsafe PR metadata/);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(mainClone, ".mra/pkb/meta.json"), "utf8")).project, "proj");
+    });
+  }
   it("clones, fetches PR head, copies PKB, asserts head + non-empty diff", async () => {
     ensureReviewWorkspaceMeta(mainWs, reviewWs);
     assert.ok(fs.existsSync(path.join(reviewWs, ".collab", "dep-graph.json")));

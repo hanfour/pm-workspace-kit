@@ -56,6 +56,10 @@ describe("🎫 issue flow", () => {
     await h.adapter.start();
     await react("200.3");
     assert.ok(fs.existsSync(issueCandidatePath("C1", "200.3") + ".claiming"));
+    const notice = h.web.lastPostText() ?? "";
+    assert.match(notice, /開 issue 失敗/);
+    assert.match(notice, /host/);
+    assert.doesNotMatch(notice, /稍後重試/, "a second 🎫 is a no-op, so the notice must not advise retrying");
     await react("200.3");
     assert.equal(calls, 1);
   });

@@ -16,6 +16,7 @@ import {
   newCase,
   renderCaseMarkdown,
   saveCase,
+  withCaseLock,
 } from "../../case";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -197,11 +198,32 @@ export class SlashCommandHandler {
         }
         if (!caseExists(name, dir))
           return void (await reply(`找不到 case \`${name}\`。`));
-        const c = loadCase(name, dir);
-        c.status = "closed";
-        if (reasonParts.length) c.resolution = reasonParts.join(" ");
-        saveCase(c, dir);
-        await reply(`case \`${name}\` 已結案。`);
+        // Take the case lock: an in-flight turn holds a copy it loaded earlier
+        // and would otherwise save it back as open after this write.
+        await withCaseLock(name, dir, async () => {
+          const c = loadCase(name, dir);
+          saveCase(
+            {
+              ...c,
+              status: "closed",
+              ...(reasonParts.length ? { resolution: reasonParts.join(" ") } : {}),
+            },
+            dir,
+          );
+        });
+        // A closed case must not stay the channel's active case: case mode has
+        // no other exit, and it rejects attachments and audio.
+        let leftCaseMode = false;
+        if (scope.kind === "channel") {
+          const { activeCase, ...meta } = loadChannelMeta(scope.channelId);
+          if (activeCase === name) {
+            saveChannelMeta(meta);
+            leftCaseMode = true;
+          }
+        }
+        await reply(
+          `case \`${name}\` 已結案。${leftCaseMode ? "這個頻道已回到一般對話。" : ""}`,
+        );
         return;
       }
 

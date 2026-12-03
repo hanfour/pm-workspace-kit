@@ -25,6 +25,7 @@ MAX_AGE_DAYS="${PKB_REFRESH_ACTIVE_DAYS:-30}"
 # 2 repos = 8 concurrent claude calls, which can trip API rate limits and make
 # generators cut off. Raise via env only if your limits are comfortable.
 CONCURRENCY="${PKB_REFRESH_CONCURRENCY:-1}"
+[[ "$CONCURRENCY" =~ ^[1-9][0-9]*$ ]] || { echo "pkb-refresh: concurrency must be a positive integer" >&2; exit 1; }
 DRY_RUN=false
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=true
 
@@ -111,7 +112,10 @@ build_reason() {
     fi
   fi
   local pkb_mtime src_mtime
-  pkb_mtime=$(stat -f %m "$pkb/meta.json" 2>/dev/null || stat -c %Y "$pkb/meta.json" 2>/dev/null || echo 0)
+  # GNU form first: GNU `stat -f` means "filesystem status", prints that to
+  # stdout and only then fails, which would corrupt the value. BSD `stat -c`
+  # fails cleanly with nothing on stdout.
+  pkb_mtime=$(stat -c %Y "$pkb/meta.json" 2>/dev/null || stat -f %m "$pkb/meta.json" 2>/dev/null || echo 0)
   src_mtime=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
   if [[ "$src_mtime" -gt "$pkb_mtime" ]]; then
     if [[ -n "$local_note" ]]; then echo "stale ($local_note; local commit newer)"; else echo "stale"; fi
@@ -154,6 +158,7 @@ $DRY_RUN && { echo "[dry-run] not building"; exit 0; }
 
 # Bounded-concurrency batches (portable; no `wait -n` dependency).
 i=0
+failed=0
 while [[ $i -lt ${#targets[@]} ]]; do
   pids=()
   for (( j=0; j<CONCURRENCY && i<${#targets[@]}; j++, i++ )); do
@@ -165,9 +170,12 @@ while [[ $i -lt ${#targets[@]} ]]; do
           MRA_WORKSPACE="$WORKSPACE" bash "$MRA" analyze "$proj" > "/tmp/pkb-refresh-$proj.log" 2>&1; \
         fi \
         && echo "[done] $proj" \
-        || echo "[FAIL] $proj — see /tmp/pkb-refresh-$proj.log" ) &
+        || { echo "[FAIL] $proj — see /tmp/pkb-refresh-$proj.log" >&2; exit 1; } ) &
     pids+=("$!")
   done
-  for p in "${pids[@]}"; do wait "$p"; done
+  for p in "${pids[@]}"; do
+    if ! wait "$p"; then failed=$((failed + 1)); fi
+  done
 done
-echo "[refresh] complete"
+echo "[refresh] complete: $((${#targets[@]} - failed)) succeeded, $failed failed"
+[[ "$failed" -eq 0 ]]

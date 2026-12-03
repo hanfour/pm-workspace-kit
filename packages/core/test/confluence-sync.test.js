@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const matter = require("gray-matter");
 
 const {
+  cmdSync,
   authHeader,
   apiGet,
   fetchLabels,
@@ -89,7 +90,7 @@ describe("appendComments", () => {
     assert.equal(res.changed, true);
     assert.match(res.content, /## Confluence 意見彙總/);
     assert.match(res.content, /\*\*\[inline\]\*\*/);
-    assert.match(res.content, /author `u123`/);
+    assert.match(res.content, /author u123/);
     assert.match(res.content, /> looks good/);
   });
 
@@ -254,7 +255,7 @@ describe("Confluence API (mocked fetch)", () => {
     assert.equal(footer.resolved, false);
   });
 
-  it("fetchComments tolerates an endpoint that rejects (returns the other kind)", async () => {
+  it("fetchComments rejects incomplete results without discarding the failed endpoint", async () => {
     global.fetch = async (url) => {
       if (url.includes("inline-comments")) throw new Error("network");
       return {
@@ -262,9 +263,64 @@ describe("Confluence API (mocked fetch)", () => {
         json: async () => ({ results: [{ id: 9, body: null }] }),
       };
     };
-    const comments = await fetchComments("42");
-    assert.equal(comments.length, 1);
-    assert.equal(comments[0].kind, "footer");
-    assert.equal(comments[0].text, ""); // null body → empty text
+    await assert.rejects(() => fetchComments("42"), /network/);
   });
+  it("follows subsequent pages and refuses a foreign next link before sending credentials", async () => {
+    const calls = [];
+    global.fetch = async (url) => {
+      calls.push(url);
+      return { ok: true, json: async () => url.includes("cursor=next")
+        ? { results: [{ name: "status-approved" }] }
+        : { results: [{ name: "first" }], _links: { next: "/wiki/api/v2/pages/42/labels?cursor=next" } } };
+    };
+    assert.deepEqual(await fetchLabels("42"), ["first", "status-approved"]);
+    assert.equal(calls.length, 2);
+    calls.length = 0;
+    global.fetch = async (url) => { calls.push(url); return { ok: true, json: async () => ({ results: [], _links: { next: "https://evil.invalid/steal" } }) }; };
+    await assert.rejects(() => fetchLabels("42"), /configured origin/);
+    assert.equal(calls.length, 1);
+  });
+
+  it("keeps page content and seen IDs unchanged on failure, then recovers without duplicates", async () => {
+    const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-confluence-contract-"));
+    try {
+      fs.mkdirSync(path.join(root, "docs/prds"), { recursive: true });
+      const file = path.join(root, "docs/prds/fixture.md");
+      const raw = matter.stringify("# Fixture\n\nold comment\n", { related: { confluence_page_id: "42" }, status: "Draft" });
+      fs.writeFileSync(file, raw);
+      const state = path.join(root, ".confluence-sync-state.json");
+      fs.writeFileSync(state, JSON.stringify({ pages: { "42": { seenCommentIds: ["1"] } } }));
+      let failed = true;
+      global.fetch = async (url) => {
+        if (url.includes("inline-comments") && failed) throw new Error("503 unavailable");
+        return { ok: true, json: async () => ({ results: url.includes("footer-comments") ? [{ id: "1", body: null }] : [] }) };
+      };
+      await assert.rejects(() => cmdSync({ root, dryRun: false }), /incomplete/);
+      assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")).pages["42"].seenCommentIds, ["1"]);
+      assert.equal(fs.readFileSync(file, "utf8"), raw);
+      failed = false;
+      await cmdSync({ root, dryRun: false });
+      assert.equal(fs.readFileSync(file, "utf8"), raw);
+      assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")).pages["42"].seenCommentIds, ["1"]);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+});
+
+
+it("Confluence text remains inert when compiled and rendered as MDX", async () => {
+  const { evaluate } = await import("@mdx-js/mdx");
+  const runtime = require("react/jsx-runtime");
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const text = appendComments("# Fixture", [{
+    kind: "footer", createdAt: "now", author: "attacker\nimport Evil from 'evil'",
+    text: '{(globalThis.__pmkInjected = true, "injected")}\rimport Evil from "not-a-package"\n<script>alert(1)</script>\n```',
+  }]).content;
+  const compiled = await evaluate(text, runtime);
+  const html = renderToStaticMarkup(React.createElement(compiled.default));
+  assert.equal(globalThis.__pmkInjected, undefined);
+  assert.ok(html.includes("__pmkInjected"));
+  assert.equal(html.includes("<script>"), false);
 });

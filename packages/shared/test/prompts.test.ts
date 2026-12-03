@@ -84,6 +84,17 @@ describe("audience prompts", () => {
     });
   }
 
+  for (const [name, prompt] of audiencePrompts) {
+    it(`${name} preserves UI targets, checks entity lifecycle and keeps query evidence separate`, () => {
+      assert.match(prompt, /exact URL \(including hash route\)/);
+      assert.match(prompt, /first verify the lifecycle/);
+      assert.match(prompt, /Never import filters, cardinality or status rules/);
+      assert.match(prompt, /explicitly correct that earlier claim/);
+      assert.match(prompt, /every predicate AND any extra inclusion/);
+      assert.match(prompt, /Removing one verified mismatch does not guarantee/);
+    });
+  }
+
   it("tech prompt mentions PKB / file paths (engineering tier markers)", () => {
     assert.match(PROMPT_GATEWAY_DM_TECH, /PKB|file path|module|api|API/);
   });

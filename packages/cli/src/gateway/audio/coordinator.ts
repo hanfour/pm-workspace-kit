@@ -20,7 +20,7 @@ import type { GatewayConfig } from "../config";
 import { resolveAudioConfig, resolveOpenAiKey } from "../config";
 import type { LlmProvider } from "../../llm/provider";
 import { appendGatewayEvent } from "../events";
-import { appendAttachment } from "../attachments/store";
+import { upsertAttachment } from "../attachments/store";
 import { categoryFor } from "../attachments/registry";
 import {
   type SlackFile,
@@ -209,6 +209,10 @@ export class AudioCoordinator {
     const files = await this.fetchRootFiles(args.channelId, args.threadTs);
     if (!isAudioMessage(files)) return false;
     const audioFiles = files.filter((f) => categoryFor(f) === "audio");
+    if (audioFiles.some((file) => [...this.inFlight].some((job) => job.fileId === file.id))) {
+      await this.reply(args.channelId, args.threadTs, "音訊仍在處理中，請等待完成後再重試。");
+      return true;
+    }
     for (const a of audioFiles) releaseAudio(a.id);
     const threadKey: ThreadKey = args.channelId.startsWith("D")
       ? { kind: "dm", userId: args.userId, threadTs: args.threadTs }
@@ -277,15 +281,9 @@ export class AudioCoordinator {
       return;
     }
 
-    const ack = await this.reply(
-      args.channelId,
-      args.threadTs,
-      ":headphones: 轉錄中…（長錄音可能要幾分鐘,完成會在本 thread 通知,你可以先離開）",
-    );
-    const ackTs = ack.ts;
-
+    let ackTs: string | undefined;
     const controller = new AbortController();
-    const tempDir = makeTempDir(file.id);
+    let tempDir = "";
     const job: InFlightJob = {
       controller,
       fileId: file.id,
@@ -315,6 +313,14 @@ export class AudioCoordinator {
     };
 
     try {
+      tempDir = makeTempDir(file.id);
+      job.tempDir = tempDir;
+      const ack = await this.reply(
+        args.channelId,
+        args.threadTs,
+        ":headphones: 轉錄中…（長錄音可能要幾分鐘,完成會在本 thread 通知,你可以先離開）",
+      );
+      ackTs = ack.ts;
       const dest = path.join(tempDir, "input");
       await streamToTemp(file, args.botToken, dest);
 
@@ -386,7 +392,7 @@ export class AudioCoordinator {
         } else if (result.partialTranscript) {
           // Partial output was produced; real API cost incurred — do not refund quota.
           transcribeSucceeded = true;
-          appendAttachment(args.threadKey, {
+          upsertAttachment(args.threadKey, {
             fileId: file.id,
             name: file.name ?? file.id,
             mimetype: file.mimetype ?? "audio",
@@ -422,7 +428,7 @@ export class AudioCoordinator {
       transcribeSucceeded = true;
 
       // Store raw transcript (no frame header — that is added at inference time).
-      appendAttachment(args.threadKey, {
+      upsertAttachment(args.threadKey, {
         fileId: file.id,
         name: file.name ?? file.id,
         mimetype: file.mimetype ?? "audio",
@@ -492,7 +498,7 @@ export class AudioCoordinator {
     } finally {
       this.inFlight.delete(job);
       try {
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
       } catch {
         /* noop */
       }

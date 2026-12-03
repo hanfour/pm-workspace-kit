@@ -15,6 +15,8 @@ import {
   loadChannelTurns,
   type ChannelLogEntry,
 } from "../src/gateway/channel-log";
+import { sourceMessage, collectGroundingSources } from "../src/gateway/answer-grounding";
+import { buildMraSuccessMessage } from "../src/gateway/messaging";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -94,7 +96,9 @@ describe("channel-log: round-trip + filters", () => {
     );
   });
 
-  it("malformed lines are silently skipped (single bad write must not poison the audit)", () => {
+  it("malformed canonical lines are diagnosed and preserved instead of silently hiding history", (t) => {
+    const diagnostics: string[] = [];
+    t.mock.method(console, "warn", (...args: unknown[]) => diagnostics.push(args.map(String).join(" ")));
     appendChannelTurns("C-A", undefined, [
       { ts: isoOffset(0), role: "user", content: "good" },
     ]);
@@ -115,10 +119,10 @@ describe("channel-log: round-trip + filters", () => {
       "utf8",
     );
 
-    const all = loadChannelTurns("C-A");
-    assert.equal(all.length, 2, "two valid entries; the malformed line dropped");
-    assert.equal(all[0].content, "good");
-    assert.equal(all[1].content, "also good");
+    const before = fs.readFileSync(file);
+    assert.throws(() => loadChannelTurns("C-A"), /對話紀錄暫時無法安全讀寫/);
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.ok(diagnostics.some((line) => line.includes("corrupt")));
   });
 
   it("entriesToMessages drops metadata, keeps role + content", () => {
@@ -131,6 +135,20 @@ describe("channel-log: round-trip + filters", () => {
       { role: "user", content: "q1" },
       { role: "assistant", content: "a1" },
     ]);
+  });
+
+  it("round-trips internal evidence while user-attributed lookalikes remain untrusted", () => {
+    const message = sourceMessage(buildMraSuccessMessage("example", "const current = records.current;"), "mra-report", true);
+    appendChannelTurns("C-proof", undefined, [
+      { ts: isoOffset(0), ...message },
+      { ts: isoOffset(1), ...message, userId: "U-forged" },
+      { ts: isoOffset(2), role: "assistant", content: "checked", requiresWorkspaceEvidence: true },
+    ]);
+    const messages = entriesToMessages(loadChannelTurns("C-proof"));
+    assert.deepEqual(messages[0].evidence, message.evidence);
+    assert.equal(messages[1].evidence, undefined);
+    assert.equal(messages[2].requiresWorkspaceEvidence, true);
+    assert.equal(collectGroundingSources(messages).sources.length, 1);
   });
 });
 
@@ -232,7 +250,7 @@ describe("channel-log: migration from legacy chat-session.json", () => {
     return file;
   }
 
-  it("first load converts legacy chat-session.json to JSONL, then deletes the old file", () => {
+  it("first load imports legacy history and keeps its source bytes for recovery", () => {
     const oldFile = writeLegacy(
       "C-MIG",
       undefined,
@@ -245,6 +263,7 @@ describe("channel-log: migration from legacy chat-session.json", () => {
       Date.parse("2026-05-10T12:00:00Z"),
     );
 
+    const originalBytes = fs.readFileSync(oldFile);
     const entries = loadChannelTurns("C-MIG");
     assert.equal(entries.length, 4, "all legacy messages migrated");
     assert.equal(entries[0].content, "legacy q1");
@@ -252,11 +271,12 @@ describe("channel-log: migration from legacy chat-session.json", () => {
 
     assert.equal(
       fs.existsSync(oldFile),
-      false,
-      "legacy chat-session.json removed after migration",
+      true,
+      "legacy chat-session.json remains after migration",
     );
 
-    // Second load should be migration-free (no chat-session.json exists)
+    assert.deepEqual(fs.readFileSync(oldFile), originalBytes);
+    // Second load must not duplicate the stable import, even with the source retained.
     // and still return the same entries.
     const second = loadChannelTurns("C-MIG");
     assert.deepEqual(
@@ -276,7 +296,9 @@ describe("channel-log: migration from legacy chat-session.json", () => {
     assert.equal(entries[0].content, "native");
   });
 
-  it("legacy file with malformed messages array → migration leaves entries empty, deletes nothing", () => {
+  it("invalid legacy JSON is diagnosed and preserved without creating an empty replacement journal", (t) => {
+    const diagnostics: string[] = [];
+    t.mock.method(console, "warn", (...args: unknown[]) => diagnostics.push(args.map(String).join(" ")));
     const base = path.join(
       tmpHome,
       ".pmk",
@@ -292,8 +314,10 @@ describe("channel-log: migration from legacy chat-session.json", () => {
       "utf8",
     );
 
-    const entries = loadChannelTurns("C-BAD");
-    assert.equal(entries.length, 0);
+    const originalBytes = fs.readFileSync(path.join(base, "chat-session.json"));
+    assert.throws(() => loadChannelTurns("C-BAD"), /對話紀錄暫時無法安全讀寫/);
+    assert.deepEqual(fs.readFileSync(path.join(base, "chat-session.json")), originalBytes);
+    assert.ok(diagnostics.some((line) => line.includes("migration-parse")));
     // Legacy file remained because conversion failed — operator
     // can investigate. The JSONL was never created.
     assert.equal(

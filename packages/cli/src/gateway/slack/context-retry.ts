@@ -44,6 +44,7 @@ export interface ContextRetryArgs {
    * now that it knows the session has been pruned.
    */
   onBeforeRetry?: () => void;
+  onEvent?: typeof appendGatewayEvent;
 }
 
 export type ContextRetryResult =
@@ -83,6 +84,7 @@ export async function chatWithContextRetry(
     phase,
     chatOptions,
     onBeforeRetry,
+    onEvent = appendGatewayEvent,
   } = args;
   // v0.12.0: forward actor through to llm.chat() so AnthropicApiKeyProvider
   // can attribute the token.usage audit event without the helper having
@@ -99,7 +101,7 @@ export async function chatWithContextRetry(
     if (!(err instanceof PmkContextTooLongError)) {
       return { ok: false, kind: "other", error: err };
     }
-    appendGatewayEvent({
+    onEvent({
       type: "context.exceeded",
       actor,
       sessionTokensBefore: session.approxTokens,
@@ -107,7 +109,7 @@ export async function chatWithContextRetry(
       phase,
     });
     const dropped = forcePruneToMinimum(session);
-    appendGatewayEvent({
+    onEvent({
       type: "context.force-pruned",
       actor,
       droppedPairs: dropped,

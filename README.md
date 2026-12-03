@@ -1,21 +1,18 @@
 # PM Workspace Kit
 
-> Write traceable PM / SA documents, investigate projects through the `pmk` CLI and Slack gateway, and edit Markdown in the desktop app.
+> Write traceable PM / SA documents, investigate projects through the `pmk` CLI and Slack gateway, and chat or edit Markdown in the desktop app.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Docs](https://img.shields.io/badge/docs-live-blue)](https://hanfour.github.io/pm-workspace-kit/) [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](#prerequisites)
 
-## Source and deployment status
+## Current capabilities (v0.46.2)
 
-As of **2026-11-03**, the package version in this repository's `main` source is **v0.46.1**. The quick start below describes that checked-in source.
+- **Slack conversation continuity:** each free-chat thread has a persistent journal and a bounded task card for its original goal, corrections, constraints and unknowns. Replies and code investigations share that context.
+- **Answer verification:** generated answers are checked against available evidence. Missing or failed required code acquisition produces an unavailable response; earlier summaries do not establish a new verified conclusion.
+- **Human handoff:** escalation carries attributed user goals and corrections into the pending question and subsequent knowledge extraction.
+- **PRD saving:** the CLI uses the shared PRD save service, stamps document IDs, and preserves earlier documents when titles collide.
+- **Offline verification:** archived continuity responses can be replayed against an explicitly selected compiled runtime, with strict comparison and no live-model fallback.
 
-A separate operator workspace has validated and deployed **v0.46.2** gateway updates:
-
-- Persistent free-chat journals and bounded task cards retain goals, corrections, constraints and unknowns across follow-ups and restarts.
-- Answer checks keep failed code acquisition separate from earlier PKB summaries. Source-first generation from code excerpts is opt-in.
-- Human escalation carries attributed user context into knowledge extraction. Available Anthropic API usage is recorded even when a structured result is rejected.
-- PRD saves use host-assigned IDs and collision-safe filenames. A portable offline continuity replay compares archived responses against a selected compiled runtime without new inference.
-
-Those updates are **not included in the `main` source by this README-only publication**. They do not establish a new GitHub release or a live-model quality score. Their source, integration guides and private validation records are not linked here until separately published. Installing this repository currently installs the v0.46.1 source capabilities described below.
+See the dated [review fixes](./docs/reviews/2026-11-03-pmk-review-fixes.md) and [gateway deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) for scope and validation. Host deployment records identify the installed Git SHA; the package version alone does not identify a running build.
 
 ## Why this exists
 
@@ -25,13 +22,13 @@ This kit is what we used to plan a monolith → TypeScript migration of an 11-mo
 
 ## What's in here
 
-The repo has three interfaces backed by shared templates and traceability tools. CLI and Slack provide the main workflows; the checked-in desktop remains an early interface.
+The repo has three interfaces backed by shared templates and traceability tools. CLI and Slack expose the PM workflows; the desktop provides local chat and document editing. Desktop chat does not yet execute CLI workflows automatically.
 
 | Interface | What it does |
 |---|---|
 | **Local doc/code workflow** (`pmk` CLI + templates + traceability core) | PM verbs as named conversations (`propose`, `ingest`, `apply`, `ask`, `case`, …) on top of a markdown front-matter schema, Mermaid dependency graph, Strangler Fig migration playbook, MADR ADR template, and a 5-doc handoff kit. Source: [`packages/cli/`](./packages/cli/), [`packages/core/`](./packages/core/), [`apps/docs/docs/`](./apps/docs/docs/). |
 | **Slack gateway** | The host runs the bridge; team members DM or `@`-mention the bot. Closed knowledge loop: retrieval → auto `mra-ask` → human escalation → absorb → approval → future hit. Source: [`packages/cli/src/gateway/`](./packages/cli/src/gateway/). |
-| **Desktop app** _(secondary)_ | Electron GUI over the same CLI surface. Still an early shell pending [Desktop PRD](https://hanfour.github.io/pm-workspace-kit/docs/prds/2026-04-24-desktop-app-prd) parity; CLI + gateway carry the core experience today. Source: [`apps/desktop/`](./apps/desktop/). |
+| **Desktop app** _(secondary)_ | Electron chat with five animated OneAD characters, separate Bot histories, search, validated conversation backups, and a Markdown document workspace. Chat uses the model provider directly; PRD generation, RAG and traceability remain separate CLI/core workflows. Source: [`apps/desktop/`](./apps/desktop/). |
 
 Docs ship as a Docusaurus site (EN + zh-TW): [hanfour.github.io/pm-workspace-kit](https://hanfour.github.io/pm-workspace-kit/). A worked AcmeAds example lives in [`examples/acme-ads/`](./examples/acme-ads/).
 
@@ -42,13 +39,13 @@ PMK does two distinct things depending on whether [`multi-repo-agent`](https://g
 - **Base value** (no mra): traceable PM docs, PRD authoring with `pmk propose`, RAG over your `docs/`, Slack gateway answering from your markdown + PKB.
 - **mra-enhanced value** (with mra): the above, plus answers grounded in real module / endpoint names from your repos, and the gateway can auto-`mra-ask` before tagging a human contact.
 
-mra is optional for documentation and knowledge retrieval. Configure an mra workspace before relying on repository code investigation; PKB coverage alone does not prove an unseen code path.
+Without mra, the gateway can answer questions covered by its loaded documentation and approved knowledge. If a question requires code evidence that cannot be acquired or validated, it reports the gap rather than treating stale PKB as a successful code lookup.
 
 ## Quick start
 
 ### Prerequisites
 
-- Node.js ≥ 20
+- Node.js ≥ 20; use Node.js 22 for the offline continuity replay tool
 - Git
 
 ### Clone + install
@@ -79,15 +76,15 @@ npm start
 ### B. CLI (`pmk`)
 
 ```bash
-npm run build --workspace=@pmk/shared
-npm run build --workspace=@pmk/rag
-npm run build --workspace=@pmk/llm
-npm run cli:build                  # builds packages/cli after its dependencies
+npm run cli:build                  # builds shared → rag → llm → cli
 npx pmk --help                     # or: npm run pmk -- --help
 
+# Configure a model provider using the Getting Started guide before LLM calls.
 # Doc-authoring + investigation verbs
-npx pmk propose "weekly digest"              # PRD interview under configured docsRoot/prds/
-npx pmk index                               # build the docs index first
+npx pmk propose "weekly digest"              # PRD interview → apps/docs/docs/prds/*.md
+npx pmk propose --from requirements.md       # draft once from a file
+npx pmk propose --interview "weekly digest" # force an interview, even with piped input
+npx pmk index                               # build the local docs index before asking
 npx pmk ask "how does our auth flow work?"   # RAG over your indexed docs
 npx pmk case open prod-checkout-503          # long-lived bug investigation file
 
@@ -109,6 +106,8 @@ npx pmk gateway atoms approve <id-prefix>     # promote a pending atom to retrie
 # After bootstrap: in Slack DM with the bot, run `/pmk admin help` for the in-Slack surface (v0.9).
 ```
 
+PRDs are saved under the configured `docsRoot`, in its `prds/` directory. This repository defaults to `apps/docs/docs/prds/`. In an interview, `/save` requests a draft from the conversation so far; incomplete drafts remain unsaved so you can continue or retry. Saved filenames include the date, title slug and host-assigned document ID, for example `2026-11-03-weekly-digest-prd-2026-0001.md`. A later save with the same title creates a separate document.
+
 **Slack in-DM / @-mention review commands** (requires `review.enabled: true` in `gateway.json`; default provider is Codex):
 
 - `:cr: <PR url>` — asks MRA protocol v1 for a SHA-bound analysis artifact, then PMK posts the inline GitHub review. New installs default to `codex` + `standard`; pre-provider configs retain Claude/debate until an admin migrates them. `:cr:` never submits GitHub APPROVE by itself. When automatic approval is enabled and the artifact is complete and blocker-free, it creates a one-time thread offer.
@@ -117,7 +116,7 @@ npx pmk gateway atoms approve <id-prefix>     # promote a pending atom to retrie
 - A PMK admin may react with `:a:` on a user's PR-link message to start review plus approval intent.
 - Slack admins can switch the backend live with `/pmk admin review provider codex|claude|fallback|dual`. Automatic approval has a separate default-off kill switch: `/pmk admin review approval enable|disable`.
 - Provider switching applies to review. Only Codex protocol-v1 artifacts are sanitized approval evidence; Claude/fallback/dual runs stay review-only and never create an approve offer.
-- GitHub APPROVE publication currently has a release veto: admins cannot enable it until cross-process policy locking is shipped. `:cr:` and `:a:` analysis remain available and never approve on their own.
+- GitHub APPROVE requires the enabled approval policy, an explicit PMK admin confirmation and a current commit-bound offer. Publication checks GitHub identity, head/base freshness, branch protection and live policy under the cross-process authorization lock. `:cr:` and `:a:` analysis never approve on their own.
 
 The CLI delegates code-intelligence work to [**multi-repo-agent (mra)**](https://github.com/hanfour/multi-repo-agent) when present. The gateway specifically uses three integrated mechanisms:
 
@@ -125,16 +124,34 @@ The CLI delegates code-intelligence work to [**multi-repo-agent (mra)**](https:/
 - **Auto-mra-ask** — when PKB isn't enough, the model emits a fenced `mra-ask` block; pmk runs `mra ask <repo>` and feeds the result back for synthesis.
 - **Escalate → absorb → retrieval** — when neither PKB nor mra-ask suffices, the model emits an `escalate` block; pmk @-mentions a registered IT contact in the thread, absorbs their reply as a `KnowledgeAtom`, and retrieves it (after a 24h pending TTL or explicit `pmk gateway atoms approve`) for future similar questions.
 
-mra is optional for the base workflows. Code investigation depends on the available workspace, PKB and mra result.
+mra is optional for documentation and knowledge retrieval. A failed code investigation remains unavailable until usable new evidence is obtained.
+
+### Gateway conversation continuity
+
+Keep follow-ups in the same Slack thread. DM history is isolated by user and thread; channel history is isolated by channel and thread, with each contributor attributed. Channel replies still need to `@`-mention the bot. A new thread starts separate context.
+
+Free-chat inputs, tool results, drafts and final answers are recorded in a host-side `messages.jsonl`. An answer being produced and Slack confirming its delivery are separate states. `session.json` and `task-card.json` are rebuildable views; context pruning does not delete the canonical journal. Warm operations update an incremental projection, while changed files trigger a validated cold rebuild.
+
+Model context and task cards are bounded. They preserve selected quotes and mark omissions; they do not perform arbitrary semantic merging or prove that a business task is complete. After restart, persisted history can be loaded again, but the in-memory queue is not a durable job queue. Automatic cross-thread resume and recovery of history already discarded by older versions are not implemented. Full output journaling currently covers free-chat, not every case, audio or absorption path.
+
+Answer auditing is distinct from the opt-in `answerGrounding.sourceFirst` path for generation from code excerpts. The default PKB / MRA-report path remains available when that option is off. PR-review provider settings control the review workflow, not this answer-generation option. The Anthropic API audit schema uses supported constraints, and available usage is recorded even when a structured result is rejected.
+
+For host backups, preserve the whole conversation directory, including `messages.jsonl.established` and legacy backups. The marker prevents a missing established journal from silently becoming an empty conversation. Code rollback does not restore conversation data or retain every newer safety policy; preserve data and reconcile changes before moving forward again.
 
 ### C. Desktop app
 
 ```bash
-npm run build --workspace=@pmk/shared
-npm run build --workspace=@pmk/llm
 npm run desktop:dev                # Electron + Vite dev mode
-npm run desktop:build              # packaged app bundles
+npm run desktop:build              # production main/preload/renderer bundles
 ```
+
+`desktop:build` produces the main/preload/renderer bundles, not an installer. Start the production bundles with `npm run start --workspace=@pmk/desktop`. Installer targets are available in `apps/desktop/electron-builder.yml`; installer distribution, signing and notarization have not been validated in this work.
+
+Create or edit a Bot by choosing its name, OneAD character and instructions. Facial expressions follow the chat state automatically; only Cora uses a hand gesture. Turn animation off in Settings, or use the operating system's reduced-motion preference. The mouth movement is simulated and is not synchronized with audio.
+
+Conversations and preferences stay in this desktop's local storage. Settings provides conversation backup export/import; model credentials and workspace files are not included. The document workspace can open and save local files, including a Save shortcut; failed writes preserve the edited content and show an error. This desktop does not provide a LAN/VPN web service or synchronize data between devices.
+
+Desktop chat and document editing remain separate from automatic CLI workflow execution. The CLI PRD save service and bridge contract are described in the [GSP PRD integration guide](./docs/integrations/gsp-prd.md); GSP Bot UI wiring is a separate integration. See the [desktop closeout record](./docs/reviews/2026-10-22-pmk-closeout.md) for its capability boundaries.
 
 ## Adopting the kit for your project
 
@@ -155,36 +172,49 @@ Read [Getting Started](https://hanfour.github.io/pm-workspace-kit/docs/getting-s
 
 ## Build and verify
 
-Build the shared, RAG, LLM and CLI workspaces in the order shown above before running workspace tests:
+Build the library dependencies before workspace tests:
 
 ```bash
+npm run cli:build
 npm test --workspace=@pmk/shared
 npm test --workspace=@pmk/llm
 npm test --workspace=@pmk/rag
 npm test --workspace=@pmk/cli
 npm test --workspace=@pmk/core
+npm run desktop:build
+npm run typecheck --workspace=@pmk/desktop
 npm test --workspace=@pmk/desktop
+bash scripts/test-pkb-refresh.sh
 ```
 
-See the [test workflow](./.github/workflows/test.yml) for the checked-in CI commands. Software tests, scripted scenarios, deployed-host health and model-quality evaluations measure different things; a passing fixture is not a live Slack quality score.
+The [CI workflow](./.github/workflows/test.yml) also builds the docs and runs the production Electron smoke test. The dated review-fix record reports 1,604 passing software tests. Unit tests, scripted Slack scenarios, deployment health and model-quality evaluations are separate evidence; a passing fixture is not a live Slack or model-quality score.
 
-## Gateway deployment
+For a historical continuity recording, use Node 22 and an already-built runtime:
+
+```bash
+node scripts/replay-continuity.mjs RECORDING_ROOT RUNTIME_ROOT NEW_OUTPUT_ROOT
+node --test scripts/lib/continuity-recording.test.mjs
+```
+
+The output directory must be new. Strict replay requires the runtime that produced the recording: changed prompts, message roles/content, schemas or answers fail comparison. It uses archived responses and performs no new inference. See [offline continuity replay](./scripts/replay-continuity.md) for required files, isolation and output details.
+
+## Deploy the gateway from a reviewed Git ref
 
 ```bash
 npx pmk gateway deploy <ref> --repo <repository-path> --no-activate
 npx pmk gateway activate <release-name>
 npx pmk gateway status
-# To return to the previous code release:
+# To return to the previous release:
 npx pmk gateway rollback
 ```
 
-Deployment builds the selected Git commit, not uncommitted working-tree changes. Inspect the candidate before activation. On macOS, the LaunchAgent must use `releases/current` for activation to restart the service; otherwise it only updates links. The activator checks for a different ready PID and attempts code rollback if startup fails.
+Deployment exports the selected Git commit, not uncommitted working-tree changes. Build and inspect the candidate before activation. On a managed macOS host, the LaunchAgent must point to `releases/current` for activation to restart the service; otherwise activation only updates links. The activator checks for a different ready PID and attempts to restore the prior code release if startup fails.
 
-Back up host data and review in-flight work before restarting. Code rollback does not restore conversation data. Keep private settings, tokens, conversation backups and raw evaluation captures outside published documentation.
+Restart behavior and conversation-data recovery need separate attention. Review in-flight work and back up the host data before activation. The November deployment used a reviewed SIGTERM-and-wait wrapper; that host procedure is not a promise that the default `gateway activate` command drains every pending turn. Keep private operator backups outside the repository and release tree. The [deployment record](./docs/reviews/2026-11-03-pmk-review-fixes-deployment.md) documents that rollout and its rollback boundaries.
 
 ## Release history
 
-The [changelog](./apps/docs/docs/changelog.md) records the repository's release history. The separately deployed v0.46.2 operator updates are summarized at the top of this README; this publication does not synchronize that workspace's code or claim a new release tag.
+The current workspace package version is **v0.46.2**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Recent continuity and evidence-policy changes are detailed in the [review-fix record](./docs/reviews/2026-11-03-pmk-review-fixes.md). Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
 
 ## Design principles
 

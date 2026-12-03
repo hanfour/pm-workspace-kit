@@ -417,7 +417,11 @@ export class IssueCoordinator {
       });
     } catch (err) {
       onLog(`issue: createIssue failed (claim left for doctor): ${(err as Error).message}`);
-      await this.reply(channelId, candidate.threadTs, "開 issue 失敗，請稍後重試或由 host 檢查");
+      await this.reply(
+        channelId,
+        candidate.threadTs,
+        "開 issue 失敗。為避免重複開單，這則訊息的 🎫 已鎖定，再按一次不會重試；請 host 執行 `pmk gateway doctor` 檢查。",
+      );
       failAudit("gh-create-failed", slug);
       return; // NOTE: no release()
     }

@@ -8,7 +8,7 @@ const PROMPT =
 export async function extractImage(
   buf: Buffer,
   mimetype: string,
-  ctx: { llm: LlmProvider },
+  ctx: { llm: LlmProvider; actor?: string },
 ): Promise<ExtractResult> {
   // Anthropic's 5 MB limit is on the base64-encoded payload (~1.33× decoded).
   // Compare against the encoded size so images just under 5 MB decoded but
@@ -22,7 +22,7 @@ export async function extractImage(
   }
   let text: string;
   try {
-    text = await ctx.llm.describeImage({ data: buf, mimetype }, PROMPT);
+    text = await ctx.llm.describeImage({ data: buf, mimetype }, PROMPT, { actor: ctx.actor });
   } catch {
     return { ok: false, reason: "vision call failed" };
   }
