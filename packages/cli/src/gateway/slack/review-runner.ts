@@ -75,6 +75,8 @@ interface WaitingTrigger {
   key: string;
   channelId: string;
   threadTs: string;
+  label: string;
+  url: string;
   request: AdmissionRequest;
 }
 /** Beyond this many waiting threads a refusal simply stays a refusal. */
@@ -133,7 +135,7 @@ export class ReviewRunner {
 
   /**
    * Tell threads that were refused for lack of a slot that one is free now.
-   * A nudge, not a queue: the review starts only when the person replies, so
+   * A nudge, not a queue: the review starts only when the person asks again, so
    * nothing is promised that a restart could silently drop.
    */
   private announceFreeSlots(): void {
@@ -143,7 +145,10 @@ export class ReviewRunner {
         stillWaiting.push(w);
         continue;
       }
-      void this.deps.reply(w.channelId, w.threadTs, ":white_check_mark: 現在可以開始 review 了，在這個 thread 回覆 `retry` 即可。");
+      // Names the PR and asks for the original command again: a bare `retry`
+      // has to read the thread root back, which fails in a channel the bot
+      // cannot read history in.
+      void this.deps.reply(w.channelId, w.threadTs, `:white_check_mark: 現在可以開始 review ${w.label} 了，請再發送一次原本的指令：${w.url}`);
     }
     this.waiting = stillWaiting;
   }
@@ -282,6 +287,8 @@ export class ReviewRunner {
           key: waitingKey,
           channelId: ctx.channelId,
           threadTs: ctx.threadTs,
+          label: `${slug}#${ref.number}`,
+          url: ref.url,
           request: {
             actorUserId: ctx.reactorUserId,
             projectKey,

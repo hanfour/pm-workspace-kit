@@ -2387,7 +2387,8 @@ describe("ReviewCoordinator tells a refused trigger when it can run", () => {
     await new Promise((resolve) => setImmediate(resolve));
     const nudges = inThread().filter((t) => /現在可以開始/.test(t));
     assert.equal(nudges.length, 1, inThread().join("\n"));
-    assert.match(nudges[0] ?? "", /retry/);
+    assert.match(nudges[0] ?? "", /onead\/erp#5001/);
+    assert.match(nudges[0] ?? "", /https:\/\/github\.com\/onead\/erp\/pull\/5001/);
     assert.equal(calls, 1, "the waiting review is announced, not started on the user's behalf");
   });
 });
