@@ -289,6 +289,16 @@ export function listPendingApprovalReconciliations(channelId: string, threadTs: 
   return out;
 }
 
+/**
+ * When this reservation was made, read from its file name. The approve POST,
+ * if any, was sent within moments of it. Undefined when the name carries no
+ * timestamp, which callers must treat as "too recent to judge".
+ */
+export function approvalReservedAt(reservation: ApprovalReservation): number | undefined {
+  const stamp = /\.reserved\.(?:v2\.)?(\d{13})\./.exec(path.basename(reservation.reservedPath))?.[1];
+  return stamp ? Number(stamp) : undefined;
+}
+
 export function resolveApprovalReconciliation(reservation: ApprovalReservation, outcome: "consumed" | "absent"): void {
   if (outcome === "consumed") {
     fs.renameSync(reservation.reservedPath, `${reservation.reservedPath}.consumed`);
