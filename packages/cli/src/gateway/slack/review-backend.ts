@@ -105,6 +105,37 @@ export async function runMraReviewWithRetry(
   return { res, retried };
 }
 
+type Finding = NonNullable<MraReviewResult["findings"]>[number];
+const MAX_UNPLACED_LISTED = 20;
+const MAX_UNPLACED_BODY_CHARS = 600;
+
+/**
+ * Split findings into those GitHub will accept as inline comments and those it
+ * will not. GitHub rejects the WHOLE review when a single comment points at a
+ * line outside the diff, which would throw away a finished analysis. A finding
+ * that cannot be placed is kept as text in the review body instead.
+ *
+ * Without hunks (the diff could not be read) every finding stays inline, which
+ * is the behaviour from before this check existed.
+ */
+export function placeFindings(
+  findings: Finding[],
+  hunks: Array<{ file: string; start: number; end: number }> | undefined,
+): { inline: Finding[]; bodyAppendix: string } {
+  if (!hunks) return { inline: findings, bodyAppendix: "" };
+  const inDiff = (f: Finding) => hunks.some((h) => h.file === f.path && f.line >= h.start && f.line <= h.end);
+  const inline = findings.filter(inDiff);
+  const unplaced = findings.filter((f) => !inDiff(f));
+  if (unplaced.length === 0) return { inline, bodyAppendix: "" };
+  const listed = unplaced.slice(0, MAX_UNPLACED_LISTED).map((f) =>
+    `- \`${f.path}:${f.line}\`${f.severity ? ` [${f.severity}]` : ""} ${f.body.slice(0, MAX_UNPLACED_BODY_CHARS)}`);
+  const more = unplaced.length > listed.length ? [`- …and ${unplaced.length - listed.length} more`] : [];
+  return {
+    inline,
+    bodyAppendix: `\n\nFindings on lines outside the diff (GitHub cannot attach these to the code):\n${[...listed, ...more].join("\n")}`,
+  };
+}
+
 /** Skip verdict from {@link postProtocolV1Review} — carries the runner's skip args. */
 export type ProtocolV1PostResult =
   /** `recovered`: our POST call failed, but GitHub turned out to hold the review. */
@@ -118,7 +149,7 @@ export type ProtocolV1PostResult =
  * an { ok: false } skip verdict the runner routes through its own skip().
  */
 export async function postProtocolV1Review(
-  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview" | "findPostedReview">,
+  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview" | "findPostedReview" | "getPrDiffHunks">,
   params: {
     config: GatewayConfig; // live snapshot at post time
     slug: string;
@@ -145,6 +176,14 @@ export async function postProtocolV1Review(
   if (!liveHead || liveHead.sha !== headSha) {
     return { ok: false, reason: "review-head-changed", message: `:warning: PR #${ref.number} 在分析期間已有新 commit；未貼過期 review。` };
   }
+  const placed = placeFindings(
+    res.findings ?? [],
+    // Via then(): a lookup that throws, even synchronously, must degrade to
+    // "unknown" and never stop the post.
+    await Promise.resolve()
+      .then(() => gateway.getPrDiffHunks({ slug, pr: ref.number, token: liveToken }))
+      .catch(() => undefined),
+  );
   try {
     const postedReview = await gateway.createPullRequestReview({
       slug,
@@ -152,8 +191,8 @@ export async function postProtocolV1Review(
       commitId: headSha,
       token: liveToken,
       event: res.status === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : "COMMENT",
-      body: `${res.summary ?? "MRA review completed"}\n\nMRA artifact: ${res.artifactSha256}`,
-      comments: res.findings ?? [],
+      body: `${res.summary ?? "MRA review completed"}${placed.bodyAppendix}\n\nMRA artifact: ${res.artifactSha256}`,
+      comments: placed.inline,
     });
     return { ok: true, status: postedReview.state };
   } catch (err) {
@@ -162,8 +201,8 @@ export async function postProtocolV1Review(
     // the retry would put a second review on the PR. Ask GitHub; only a
     // positive answer changes the outcome, anything else keeps the failure.
     const existing = res.artifactSha256
-      ? await gateway
-          .findPostedReview({ slug, pr: ref.number, commitId: headSha, artifactSha256: res.artifactSha256, actor: liveActor, token: liveToken })
+      ? await Promise.resolve()
+          .then(() => gateway.findPostedReview({ slug, pr: ref.number, commitId: headSha, artifactSha256: res.artifactSha256!, actor: liveActor, token: liveToken }))
           .catch(() => undefined)
       : undefined;
     if (existing) return { ok: true, status: existing.state, recovered: true };

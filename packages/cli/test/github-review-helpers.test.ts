@@ -1,6 +1,7 @@
 // packages/cli/test/github-review-helpers.test.ts
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   approvalProtectionReady,
   buildGhArgs_createPullRequestApproval,
@@ -242,5 +243,64 @@ describe("findPostedReview", () => {
     assert.match(jq, /COMMENTED/);
     assert.match(jq, /CHANGES_REQUESTED/);
     assert.doesNotMatch(jq, /APPROVED/);
+  });
+});
+
+describe("getPrDiffHunks", () => {
+  it("parses one range per hunk on the new-file side", async () => {
+    const { getPrDiffHunks } = await import("../src/adapters/github");
+    const stdout = [
+      JSON.stringify({ file: "a.ts", start: 10, end: 20 }),
+      JSON.stringify({ file: "b.ts", start: 1, end: 1 }),
+    ].join("\n");
+    const hunks = await getPrDiffHunks({ slug: "o/r", pr: 3 }, { findBinary: () => "/usr/bin/gh", exec: async () => ({ stdout }) });
+    assert.deepEqual(hunks, [{ file: "a.ts", start: 10, end: 20 }, { file: "b.ts", start: 1, end: 1 }]);
+  });
+
+  it("answers undefined, never an empty list, when the diff cannot be read", async () => {
+    const { getPrDiffHunks } = await import("../src/adapters/github");
+    const failing = { findBinary: () => "/usr/bin/gh", exec: async () => { throw new Error("gh down"); } };
+    assert.equal(await getPrDiffHunks({ slug: "o/r", pr: 3 }, failing), undefined);
+    assert.equal(await getPrDiffHunks({ slug: "o/r", pr: 3 }, { findBinary: () => "/usr/bin/gh", exec: async () => ({ stdout: "not json" }) }), undefined);
+  });
+});
+
+// The filters above are jq programs built inside TypeScript strings, where one
+// wrong backslash yields a program that does not compile. A fake `exec` cannot
+// see that, so these run the real program through the real jq.
+describe("jq filters compile and select what they claim (real jq)", () => {
+  const jqAvailable = (() => {
+    try { execFileSync("jq", ["--version"], { stdio: "ignore" }); return true; } catch { return false; }
+  })();
+  const viaJq = (input: unknown) => async (_file: string, args: string[]) =>
+    ({ stdout: execFileSync("jq", ["-r", args.at(-1) ?? ""], { input: JSON.stringify(input), encoding: "utf8" }) });
+
+  it("getPrDiffHunks", { skip: !jqAvailable }, async () => {
+    const { getPrDiffHunks } = await import("../src/adapters/github");
+    const files = [
+      { filename: "a.ts", patch: "@@ -1,3 +10,11 @@ ctx\n line\n+add\n@@ -40 +55 @@\n+one" },
+      { filename: "bin.png" },
+      { filename: "c.ts", patch: "@@ -0,0 +1,2 @@\n+x\n+y" },
+    ];
+    assert.deepEqual(
+      await getPrDiffHunks({ slug: "o/r", pr: 1 }, { findBinary: () => "gh", exec: viaJq(files) as never }),
+      [{ file: "a.ts", start: 10, end: 20 }, { file: "a.ts", start: 55, end: 55 }, { file: "c.ts", start: 1, end: 2 }],
+    );
+  });
+
+  it("findPostedReview", { skip: !jqAvailable }, async () => {
+    const { findPostedReview } = await import("../src/adapters/github");
+    const a = "a".repeat(40), b = "b".repeat(64);
+    const reviews = [
+      { id: 1, state: "APPROVED", commit_id: a, user: { login: "pmk-bot" }, body: `PMK approval for MRA artifact ${b}` },
+      { id: 2, state: "COMMENTED", commit_id: a, user: { login: "someone" }, body: b },
+      { id: 3, state: "COMMENTED", commit_id: "c".repeat(40), user: { login: "pmk-bot" }, body: b },
+      { id: 4, state: "CHANGES_REQUESTED", commit_id: a, user: { login: "pmk-bot" }, body: `x\n\nMRA artifact: ${b}` },
+      { id: 5, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: null },
+    ];
+    assert.deepEqual(
+      await findPostedReview({ slug: "o/r", pr: 1, commitId: a, artifactSha256: b, actor: "pmk-bot" }, { findBinary: () => "gh", exec: viaJq(reviews) as never }),
+      { reviewId: 4, state: "CHANGES_REQUESTED" },
+    );
   });
 });
