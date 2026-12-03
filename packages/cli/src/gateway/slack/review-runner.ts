@@ -12,7 +12,8 @@
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
-import { appendGatewayEvent } from "../events";
+import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
+import { scrubForAudit } from "../crash-guard";
 import type { PrRef } from "../pr-ref";
 import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
 import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review-approval";
@@ -36,6 +37,11 @@ import {
   postProtocolV1Review,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
+
+const SHUTDOWN_INTERRUPTED_TEXT =
+  ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
+/** Enough for one error line; keeps a runaway stderr out of the event log. */
+const MAX_SKIP_DETAIL_CHARS = 300;
 
 export interface ReviewRunnerDeps {
   gateway: ReviewGateway;
@@ -91,13 +97,22 @@ export class ReviewRunner {
       log(
         `review: interrupted ${e.label} by shutdown — mra killed, claim released (re-send to retry)`,
       );
+      // Recorded here, synchronously: the run's own failure path may never get
+      // to execute before the process exits.
+      appendGatewayEvent({
+        type: "review.skipped",
+        actor: e.actorUserId,
+        repo: `${e.claimRef.owner}/${e.claimRef.repo}`,
+        pr: e.claimRef.pr,
+        reason: "shutdown",
+      });
       // B: tell the thread its review was cut short + how to re-run. Fire-and-forget
       // (void) — drainOnShutdown is sync; stop()'s 90s queue drain that follows gives
       // these posts time to land. reply() is best-effort (swallows its own errors).
       void this.deps.reply(
         e.channelId,
         e.threadTs,
-        ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。",
+        SHUTDOWN_INTERRUPTED_TEXT,
       );
     }
     this.inFlight.clear();
@@ -160,14 +175,24 @@ export class ReviewRunner {
     const slugDisplay = `${ref.owner}/${ref.repo}`;
 
     let progress: ReviewProgress | undefined = undefined;
+    // Created up front so `skip` can tell a shutdown abort from a real failure.
+    const controller = new AbortController();
 
-    const skip = async (reason: string, msg: string): Promise<void> => {
+    const skip = async (reason: string, msg: string, detail?: string): Promise<void> => {
+      if (controller.signal.aborted) {
+        // drainOnShutdown already recorded this run and told the thread how to
+        // retry. The abort then surfaces here as a failed mra run; reporting it
+        // again would add a second event and a "失敗" line under that notice.
+        if (progress) await progress.finish(SHUTDOWN_INTERRUPTED_TEXT);
+        return;
+      }
       appendGatewayEvent({
         type: "review.skipped",
         actor: ctx.reactorUserId,
         repo: slugDisplay,
         pr: ref.number,
         reason,
+        ...(detail ? { detail: scrubForAudit(detail).slice(0, MAX_SKIP_DETAIL_CHARS) } : {}),
       });
       if (progress) await progress.finish(msg);
       else await this.deps.reply(ctx.channelId, ctx.threadTs, msg);
@@ -213,6 +238,16 @@ export class ReviewRunner {
       await skip("busy", admissionRefusalMessage(refusal));
       return;
     }
+    const recordDeduped = (state: ReviewDedupedEvent["state"]): void =>
+      appendGatewayEvent({
+        type: "review.deduped",
+        actor: ctx.reactorUserId,
+        repo: slug,
+        pr: ref.number,
+        headSha: head.sha,
+        state,
+        ...(ctx.forceRerun ? { forced: true } : {}),
+      });
     const claimed = ctx.forceRerun ? forceClaimReview(claimRef) : claimReview(claimRef);
     if (!claimed) {
       const claimState = readReviewClaimState(claimRef);
@@ -220,6 +255,7 @@ export class ReviewRunner {
         const phase =
           claimState.kind === "running" ? "running" : claimState.forceable ? "interrupted" : "settling";
         onLog(`review: ${phase} ${slug}#${ref.number}@${head.sha.slice(0, 8)}`);
+        recordDeduped(phase);
         await this.deps.reply(
           ctx.channelId,
           ctx.threadTs,
@@ -238,6 +274,7 @@ export class ReviewRunner {
       // ack, so tell them why no result follows. (Benign; no review.skipped
       // event so it doesn't read as a failure.)
       onLog(`review: already done ${slug}#${ref.number}@${head.sha.slice(0, 8)}`);
+      recordDeduped("already-reviewed");
       // An offer for THIS commit means the work the user is re-triggering is
       // not just done, it is waiting on one word from them. Match on headSha:
       // an offer left over from an earlier commit is not a way forward for this
@@ -266,7 +303,6 @@ export class ReviewRunner {
 
     // A: register this review so a shutdown can abort it (SIGTERM the mra
     // child) and release its claim, instead of orphaning it.
-    const controller = new AbortController();
     const inflight: InFlightReview = {
       claimRef,
       controller,
@@ -405,6 +441,7 @@ export class ReviewRunner {
         await skip(
           "mra-failed",
           `:warning: PR #${ref.number} ${verb} 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
+          [res.reason ?? "unknown", detail].filter(Boolean).join(" | "),
         );
         return;
       }
@@ -478,6 +515,7 @@ export class ReviewRunner {
       await skip(
         "error",
         `:warning: PR #${ref.number} ${verb} 例外：${(err as Error).message}`,
+        (err as Error).message,
       );
     } finally {
       progress?.dispose();
