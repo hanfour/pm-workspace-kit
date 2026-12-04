@@ -112,6 +112,29 @@ test('reports interpolated percentiles, the CHANGES_REQUESTED share, and every r
   assert.equal(july.deduped, 1);
 });
 
+test('counts an :a: request that the gateway hands to the :cr: path as one trigger', () => {
+  const dir = tmp();
+  const trigger = (at, intent, actor, channelId) => ({ at, type: 'review.triggered', actor, channelId, prCount: 1, intent });
+  writeLines(path.join(dir, 'events-2026-07.log'), [
+    trigger('2026-07-01T01:00:00.000Z', 'approve', 'U1', 'D1'),
+    trigger('2026-07-01T01:00:00.040Z', 'review', 'U1', 'D1'),
+    trigger('2026-07-02T01:00:00.000Z', 'approve', 'U2', 'D2'),
+    trigger('2026-07-03T01:00:00.000Z', 'review', 'U1', 'D1'),
+    trigger('2026-07-04T01:00:00.000Z', 'approve', 'U1', 'D1'),
+    trigger('2026-07-04T01:00:00.040Z', 'review', 'U1', 'D9'),
+  ]);
+  assert.equal(monthOf(scorecard({ events: dir, out: tmp(), date: '2026-08-10' }).snapshot, '2026-07').triggered, 5);
+});
+
+test('a snapshot dated in the future still treats the current month as unfinished', () => {
+  const dir = tmp();
+  const now = new Date();
+  writeLines(path.join(dir, `events-${now.toISOString().slice(0, 7)}.log`), [posted(now.toISOString(), 1000, 0)]);
+  const { snapshot } = scorecard({ events: dir, out: tmp(), date: '2099-12-31' });
+  assert.ok(Date.parse(snapshot.cutoff) <= Date.now(), snapshot.cutoff);
+  assert.equal(snapshot.process.months.at(-1).complete, false);
+});
+
 test('sorts skip reasons into failure, capacity, and other', () => {
   const july = monthOf(scorecard({ events: eventsFixture(), out: tmp(), date: '2026-08-10' }).snapshot, '2026-07');
   assert.deepEqual(july.skipped, {

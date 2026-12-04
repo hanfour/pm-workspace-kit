@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 
 const SCHEMA = 'pmk.review-scorecard/v1';
 const DAY_MS = 86_400_000;
+const HANDOVER_WINDOW_MS = 5_000;
 const EVENT_FILE_RE = /^events(-\d{4}-\d{2})?\.log$/;
 const SNAPSHOT_FILE_RE = /^\d{4}-\d{2}-\d{2}\.json$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -98,6 +99,19 @@ function categorize(skips) {
   }, { failure: empty(), capacity: empty(), other: empty() });
 }
 
+/**
+ * `:a:` without an approve offer logs an approve trigger and then hands the same request to
+ * the `:cr:` path, which logs a review trigger for it milliseconds later. Count that pair once.
+ */
+function countRequests(triggers) {
+  const handedOver = (a) => triggers.some((r) => {
+    const gap = Date.parse(r.at) - Date.parse(a.at);
+    return r.intent === 'review' && r.actor === a.actor && r.channelId === a.channelId
+      && gap >= 0 && gap <= HANDOVER_WINDOW_MS;
+  });
+  return triggers.filter((e) => !(e.intent === 'approve' && handedOver(e))).length;
+}
+
 function monthMetrics(month, events, cutoffMs) {
   const of = (type) => events.filter((e) => e.type === type);
   const posted = of('review.posted');
@@ -107,7 +121,7 @@ function monthMetrics(month, events, cutoffMs) {
   return {
     month,
     complete: cutoffMs >= Date.UTC(y, m, 1),
-    triggered: of('review.triggered').length,
+    triggered: countRequests(of('review.triggered')),
     posted: posted.length,
     durationMs: { n: durations.length, p50: roundInt(percentile(durations, 0.5)), p90: roundInt(percentile(durations, 0.9)) },
     comments: {
@@ -313,7 +327,7 @@ function render(snapshot, history, min) {
 
 function main() {
   const args = cli(process.argv.slice(2));
-  const cutoffMs = Date.parse(`${args.date}T00:00:00Z`) + DAY_MS;
+  const cutoffMs = Math.min(Date.parse(`${args.date}T00:00:00Z`) + DAY_MS, Date.now());
   const { files, events, malformedLines } = readEvents(args.events);
   const snapshot = {
     schema: SCHEMA,
