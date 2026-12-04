@@ -22,6 +22,7 @@ import {
   markApprovalPosting,
   releaseApprovalReservation,
   reserveApprovalOffer,
+  approvalReservedAt,
   resolveApprovalReconciliation,
 } from "../review-approval";
 import { parsePrRefs, type PrRef } from "../pr-ref";
@@ -41,6 +42,13 @@ export interface ApproveFlowDeps {
   fetchMessageText: (ch: string, ts: string) => Promise<string | undefined>;
   reply: (ch: string, threadTs: string, text: string) => Promise<void>;
 }
+
+/**
+ * How long a "GitHub lists no such approval" answer must hold before a
+ * timed-out approve POST is taken as never having landed. GitHub's review list
+ * catches up in seconds; ten minutes leaves a wide margin.
+ */
+const RECONCILE_ABSENT_AFTER_MS = 10 * 60 * 1000;
 
 export class ApproveFlow {
   constructor(private readonly deps: ApproveFlowDeps) {}
@@ -246,11 +254,21 @@ export class ApproveFlow {
           await this.deps.reply(args.channelId, args.threadTs, ":information_source: 已由 GitHub review ledger 確認先前 approve 成功，不會重送。");
           return;
         }
-        // A negative list result is not proof that a timed-out POST will never
-        // become visible. Keep pending until an operator explicitly resolves it.
+        // A negative list result right after a timed-out POST is not proof the
+        // approval will never appear, so a fresh one keeps waiting. Once GitHub
+        // has had RECONCILE_ABSENT_AFTER_MS and still lists nothing, the POST did
+        // not land: the offer goes back and this same `approve` carries on
+        // through the normal preflight. Without this the thread stayed locked
+        // until someone renamed the file by hand.
         if (matches.every((v) => v === false)) {
-          await this.deps.reply(args.channelId, args.threadTs, ":warning: GitHub 尚未找到先前 approve，但為避免 eventual-consistency 重複送出，維持 pending reconcile，需由 operator 處理。");
-          return;
+          const reservedAt = approvalReservedAt(item);
+          if (reservedAt === undefined || Date.now() - reservedAt < RECONCILE_ABSENT_AFTER_MS) {
+            await this.deps.reply(args.channelId, args.threadTs, ":warning: GitHub 尚未找到先前 approve。為避免重複送出，先維持 pending reconcile；約 10 分鐘後再回覆一次 `approve`，屆時仍查不到就會重新送出。");
+            return;
+          }
+          resolveApprovalReconciliation(item, "absent");
+          await this.deps.reply(args.channelId, args.threadTs, ":information_source: 已向 GitHub 確認先前的 approve 沒有送達，重新進行核准前檢查。");
+          continue;
         }
         await this.deps.reply(args.channelId, args.threadTs, ":warning: pending approve 對帳結果不完整，維持 pending reconcile，不會自動重送。");
         return;

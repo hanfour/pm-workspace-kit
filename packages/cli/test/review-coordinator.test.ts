@@ -2435,3 +2435,67 @@ describe("ReviewCoordinator when the PR moves during the analysis", () => {
   });
 });
 
+describe("ReviewCoordinator approve whose POST outcome is unknown", () => {
+  const offersDir = () => path.join(tmp, ".pmk", "gateway", "review-approval-offers");
+  /** Make the pending reservation look as if it was reserved `ms` ago. */
+  const age = (ms: number) => {
+    for (const name of fs.readdirSync(offersDir())) {
+      if (!name.endsWith(".pending-reconcile")) continue;
+      const older = name.replace(/\.reserved\.v2\.\d+\./, `.reserved.v2.${Date.now() - ms}.`);
+      fs.renameSync(path.join(offersDir(), name), path.join(offersDir(), older));
+    }
+  };
+  const setup = async (ledger: () => boolean | undefined) => {
+    const web = new FakeWebClient();
+    const state = { posts: 0, failNext: true };
+    const gateway = gw({
+      runMraReview: async () => eligibleReviewResult(),
+      hasPullRequestApproval: async () => ledger(),
+      createPullRequestApproval: async (a: { commitId: string }) => {
+        state.posts++;
+        if (state.failNext) { state.failNext = false; throw new Error("GitHub approval post failed (timeout)"); }
+        return { reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" };
+      },
+    } as unknown as Partial<ReviewGateway>);
+    const c = coord(web, gateway);
+    const rootText = ":cr: https://github.com/onead/OnePixel/pull/12";
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: rootText }] };
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: rootText });
+    const approve = () => c.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    await approve(); // POST throws → pending reconcile
+    const texts = () => [...web.posted, ...web.updated].map((m) => m.text ?? "");
+    return { state, approve, texts };
+  };
+
+  it("stays pending while GitHub might still surface the approval", async () => {
+    const { state, approve, texts } = await setup(() => false);
+    await approve();
+    assert.equal(state.posts, 1, "no second POST this soon");
+    assert.ok(texts().some((t) => /尚未找到/.test(t)));
+  });
+
+  it("is released once GitHub has had time and still shows no approval, and the approve goes through", async () => {
+    const { state, approve, texts } = await setup(() => false);
+    age(30 * 60 * 1000);
+    await approve();
+    assert.equal(state.posts, 2, "the approve is sent again, once");
+    assert.ok(texts().some((t) => /沒有送達/.test(t)), texts().join("\n"));
+    assert.ok(texts().some((t) => /已真實 approve/.test(t)));
+  });
+
+  it("is closed without a second POST when GitHub shows the approval", async () => {
+    const { state, approve, texts } = await setup(() => true);
+    age(30 * 60 * 1000);
+    await approve();
+    assert.equal(state.posts, 1);
+    assert.ok(texts().some((t) => /確認先前 approve 成功/.test(t)));
+  });
+
+  it("stays pending, however old, when GitHub cannot be asked", async () => {
+    const { state, approve } = await setup(() => undefined);
+    age(30 * 60 * 1000);
+    await approve();
+    assert.equal(state.posts, 1);
+  });
+});
+
