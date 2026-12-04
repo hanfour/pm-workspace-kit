@@ -89,9 +89,15 @@ build_reason() {
   local d f
   for d in conventions architecture sitemap api-surface; do
     f="$pkb/$d.md"
-    if [[ -f "$f" ]] && head -c 60 "$f" | grep -qiE "Error:|Reached max turns"; then
+    # meta.json is written when a build starts, so it alone does not mean the
+    # documents exist (awesome-dsp-ui had meta and no documents for months).
+    [[ -f "$f" ]] || { echo "incomplete ($d missing)"; return; }
+    if head -c 60 "$f" | grep -qiE "Error:|Reached max turns"; then
       echo "error-polluted ($d)"; return
     fi
+    # Same rule as mra's _pkb_valid_doc: a document has a markdown heading.
+    # Text without one is the model talking about something else.
+    grep -q '^#' "$f" || { echo "invalid ($d: no heading)"; return; }
   done
   local source_ref source_sha branch origin_url remote_url remote_sha local_note=""
   source_ref=$(jq -r '.sourceRef // empty' "$pkb/meta.json" 2>/dev/null || true)
@@ -132,11 +138,15 @@ for dir in "$WORKSPACE"/*/; do
   dir="${dir%/}"
   [[ -d "$dir/.git" ]] || continue
   proj=$(basename "$dir")
-  case " $EXCLUDE " in *" $proj "*) echo "[excl]  $proj — excluded"; continue ;; esac
+  # Case-insensitive: the list names repos the way people write them
+  # ("OneToken"), the directory is lowercase ("onetoken").
+  case " $(printf '%s' "$EXCLUDE" | tr '[:upper:]' '[:lower:]') " in
+    *" $(printf '%s' "$proj" | tr '[:upper:]' '[:lower:]') "*) echo "[excl]  $proj — excluded"; continue ;;
+  esac
   reason=$(build_reason "$dir")
   last=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
   days=$(( ( $(date +%s) - last ) / 86400 ))
-  if [[ "$reason" == error-polluted* || "$reason" == stale* ]]; then
+  if [[ "$reason" == error-polluted* || "$reason" == invalid* || "$reason" == incomplete* || "$reason" == stale* ]]; then
     # An existing PKB means this repo has been analyzed → it is reviewed; a bad
     # one must be rebuilt regardless of how quiet its main branch is (a repo can
     # have a quiet main but active PRs — e.g. finance-system-ui).
