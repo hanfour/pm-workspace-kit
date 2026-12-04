@@ -61,9 +61,11 @@ describe("resolveSecret", () => {
     assert.throws(() => resolveSecret({ cmd: "true" }, "s"), SecretResolutionError);
   });
   it("{cmd} that hangs → throws (timeout)", () => {
-    // resolveSecret caps cmd at 10s; a 30s sleep must be killed and throw,
-    // not hang. (execSync's timeout kills the child.)
-    assert.throws(() => resolveSecret({ cmd: "sleep 30" }, "s"), SecretResolutionError);
+    // A hung command must be killed and throw, not hang. The production cap is
+    // 10 s; the test shortens it so the suite does not wait 10 s to see the kill.
+    const started = Date.now();
+    assert.throws(() => resolveSecret({ cmd: "sleep 30" }, "s", { cmdTimeoutMs: 200 }), SecretResolutionError);
+    assert.ok(Date.now() - started < 5_000, "the command was killed at the timeout, not left to finish");
   });
   it("error never leaks stdout OR stderr", () => {
     const cmd = "echo SECRET_ON_STDOUT; echo SECRET_ON_STDERR 1>&2; exit 1";

@@ -72,9 +72,13 @@ export function validateSecretSource(
  * A literal value (including an empty string) is returned verbatim; only
  * `{env}` and `{cmd}` references enforce non-empty output.
  */
+/** How long a `{cmd}` secret may run before it is killed. */
+const SECRET_CMD_TIMEOUT_MS = 10_000;
+
 export function resolveSecret(
   src: SecretSource | undefined,
   secretName: string,
+  opts: { cmdTimeoutMs?: number } = {},
 ): string | undefined {
   if (src === undefined) return undefined;
   if (typeof src === "string") return src;
@@ -91,7 +95,7 @@ export function resolveSecret(
   try {
     out = execSync(src.cmd, {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: opts.cmdTimeoutMs ?? SECRET_CMD_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {

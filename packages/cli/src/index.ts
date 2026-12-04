@@ -2,22 +2,10 @@
 import { Command } from "commander";
 import * as dotenv from "dotenv";
 import pkg from "../package.json";
-import { proposeCommand } from "./commands/propose";
-import { ingestCommand } from "./commands/ingest";
-import { applyCommand } from "./commands/apply";
-import { discussCommand } from "./commands/discuss";
-import { askCommand } from "./commands/ask";
-import { debugCommand } from "./commands/debug";
-import { indexCommand } from "./commands/index-cmd";
-import { resumeCommand } from "./commands/resume";
-import { worktreeCommand } from "./commands/worktree";
-import { tddCommand } from "./commands/tdd";
-import { exploreCommand } from "./commands/explore";
-import { caseCommand } from "./commands/case";
-import { gatewayCommand } from "./commands/gateway";
-import { adoptionCommand } from "./commands/adoption";
-import { demoCommand } from "./commands/demo";
 import { recordFirstRun } from "./run-markers";
+// Each command's module is loaded when that command runs, not at startup:
+// importing all of them (the Claude Agent SDK among them) made every `pmk`
+// invocation, `--help` included, pay for code it would never execute.
 
 dotenv.config({ quiet: true });
 // P4: stamp the first-ever pmk run (write-if-absent, failure-isolated).
@@ -56,7 +44,7 @@ program
       topic: string | undefined,
       opts: { from?: string; paste?: boolean; interview?: boolean },
     ) => {
-      await proposeCommand(topic, opts);
+      (await import("./commands/propose")).proposeCommand(topic, opts);
     },
   );
 
@@ -66,7 +54,7 @@ program
     "Load context: a file path, OR `mra:<repo>` / `mra:repo1,repo2` / `mra:--all` to pull PKB from a multi-repo-agent workspace.",
   )
   .action(async (target: string) => {
-    await ingestCommand(target);
+    (await import("./commands/ingest")).ingestCommand(target);
   });
 
 program
@@ -75,7 +63,7 @@ program
     "Delegate deep code exploration to mra (multi-repo-agent). Spawns `mra <repo> --with-deps`; auto-parks on exit.",
   )
   .action(async (repo: string) => {
-    await exploreCommand(repo);
+    (await import("./commands/explore")).exploreCommand(repo);
   });
 
 program
@@ -91,7 +79,7 @@ program
   .allowUnknownOption()
   .passThroughOptions()
   .action(async (action: string, rest: string[]) => {
-    await gatewayCommand(action, rest);
+    (await import("./commands/gateway")).gatewayCommand(action, rest);
   });
 
 program
@@ -114,7 +102,7 @@ program
         resolution?: string;
       },
     ) => {
-      await caseCommand(action, rest, opts);
+      (await import("./commands/case")).caseCommand(action, rest, opts);
     },
   );
 
@@ -134,7 +122,7 @@ program
       plan: string | undefined,
       opts: { parallel?: boolean; concurrency?: number },
     ) => {
-      await applyCommand(plan, opts);
+      (await import("./commands/apply")).applyCommand(plan, opts);
     },
   );
 
@@ -142,7 +130,7 @@ program
   .command("discuss [topic]")
   .description("Open-ended brainstorm / discussion REPL. /park <name> to save.")
   .action(async (topic?: string) => {
-    await discussCommand(topic);
+    (await import("./commands/discuss")).discussCommand(topic);
   });
 
 program
@@ -151,7 +139,7 @@ program
     "RAG query over your indexed docs corpus. Requires `pmk index` first.",
   )
   .action(async (words?: string[]) => {
-    await askCommand(words?.join(" "));
+    (await import("./commands/ask")).askCommand(words?.join(" "));
   });
 
 program
@@ -160,7 +148,7 @@ program
     "Systematic debugging flow (symptom → hypotheses → test one → iterate).",
   )
   .action(async (words?: string[]) => {
-    await debugCommand(words?.join(" "));
+    (await import("./commands/debug")).debugCommand(words?.join(" "));
   });
 
 program
@@ -168,7 +156,7 @@ program
   .description("Build a local TF-IDF index over tracked docs (for `pmk ask`).")
   .option("--root <dir>", "override the repo root to index")
   .action(async (opts: { root?: string }) => {
-    await indexCommand(opts);
+    (await import("./commands/index-cmd")).indexCommand(opts);
   });
 
 program
@@ -177,7 +165,7 @@ program
     "Reopen a parked session. Without a name, lists available parks.",
   )
   .action(async (name?: string) => {
-    await resumeCommand(name);
+    (await import("./commands/resume")).resumeCommand(name);
   });
 
 program
@@ -186,7 +174,7 @@ program
     "Thin wrapper over `git worktree add|list|remove` for parallel pmk sessions.",
   )
   .action(async (action: string, rest: string[]) => {
-    await worktreeCommand(action, rest);
+    (await import("./commands/worktree")).worktreeCommand(action, rest);
   });
 
 program
@@ -195,7 +183,7 @@ program
     "Red → Green → Refactor TDD session with phase discipline enforced.",
   )
   .action(async (words?: string[]) => {
-    await tddCommand(words?.join(" "));
+    (await import("./commands/tdd")).tddCommand(words?.join(" "));
   });
 
 program
@@ -206,7 +194,7 @@ program
   .option("--dry-run", "preview what `run` would post, without posting")
   .option("--timeout <sec>", "per-question reply timeout (default 120)")
   .action(async (subcommand: string | undefined, opts: { channel?: string; dm?: boolean; dryRun?: boolean; timeout?: string }) => {
-    await demoCommand(subcommand, opts);
+    (await import("./commands/demo")).demoCommand(subcommand, opts);
   });
 
 program
@@ -214,8 +202,8 @@ program
   .description("adoption metrics — is anyone using this?")
   .option("--days <n>", "lookback window in days (default 7)")
   .option("--json", "emit the structured AdoptionReport")
-  .action((opts: { days?: string; json?: boolean }) => {
-    adoptionCommand(opts);
+  .action(async (opts: { days?: string; json?: boolean }) => {
+    (await import("./commands/adoption")).adoptionCommand(opts);
   });
 
 program.parseAsync(process.argv).catch((err) => {
