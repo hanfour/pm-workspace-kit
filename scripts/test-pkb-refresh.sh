@@ -1,276 +1,175 @@
 #!/usr/bin/env bash
+# What a PKB's state IS belongs to `mra pkb-status` and is tested in
+# multi-repo-agent (tests/test_pkb_status.sh). This tests what the nightly
+# script DOES with each state, how it hands mra the fetch token, and how it
+# reports failures.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKB_REFRESH="$SCRIPT_DIR/pkb-refresh.sh"
-REAL_PATH="$PATH"
-REAL_GIT="$(command -v git)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/pkb-refresh-test.XXXXXX")"
 PROJECT="example-ui-$$"
 WORKSPACE="$TMP/workspace"
-PROJECT_DIR="$WORKSPACE/$PROJECT"
-PKB_DIR="$PROJECT_DIR/.mra/pkb"
-ORIGIN="$TMP/origin.git"
-SEED="$TMP/seed"
 BIN="$TMP/bin"
 FAKE_TOKEN="test-fetch-token"
 RUN_STDOUT=""
 RUN_STDERR=""
+RUN_RC=0
 
 cleanup() {
-  rm -f "/tmp/pkb-refresh-$PROJECT.log"
-  rm -f "/tmp/pkb-refresh-$PROJECT-second.log"
+  rm -f "/tmp/pkb-refresh-$PROJECT.log" "/tmp/pkb-refresh-$PROJECT-second.log"
   rm -rf "$TMP"
 }
 trap cleanup EXIT
 
-fail() {
-  printf 'FAIL: %s\n' "$1" >&2
-  exit 1
-}
+fail() { printf 'FAIL: %s\n' "$1" >&2; printf '%s\n%s\n' "$RUN_STDOUT" "$RUN_STDERR" >&2; exit 1; }
+assert_contains() { [[ "$1" == *"$2"* ]] || fail "expected output to contain: $2"; }
+assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "output unexpectedly contained: $2"; }
 
-assert_contains() {
-  [[ "$1" == *"$2"* ]] || fail "expected output to contain: $2"
-}
-
-assert_not_contains() {
-  [[ "$1" != *"$2"* ]] || fail "output unexpectedly contained a secret"
-}
-
-assert_file_value() {
-  local actual
-  actual="$(<"$1")"
-  [[ "$actual" == "$2" ]] || fail "unexpected value in $1: $actual"
-}
-
-write_meta() {
-  local sha="$1" ref="${2:-origin/main}" d
-  mkdir -p "$PKB_DIR"
-  printf '{"sourceRef":"%s","sourceSha":"%s"}\n' "$ref" "$sha" > "$PKB_DIR/meta.json"
-  for d in conventions architecture sitemap api-surface; do
-    printf '# %s\n\nGenerated document body.\n' "$d" > "$PKB_DIR/$d.md"
-  done
+# State mra reports for a project: state + reason, or a raw body via $3.
+set_state() {
+  local proj="$1" state="$2"
+  printf '{"schema":"io.mra.pkb-status/v1","project":"%s","state":"%s","reason":"reason for %s"}\n' \
+    "$proj" "$state" "$state" > "$MRA_STATUS_DIR/$proj.json"
 }
 
 run_refresh() {
-  local mode="${1:-}" rc=0
-  if [[ -n "$mode" ]]; then
-    env bash "$PKB_REFRESH" "$mode" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
-  else
-    env bash "$PKB_REFRESH" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
-  fi
-  [[ "$rc" -eq 0 ]] || {
-    cat "$TMP/stdout" >&2
-    cat "$TMP/stderr" >&2
-    fail "pkb-refresh exited with status $rc"
-  }
+  RUN_RC=0
+  bash "$PKB_REFRESH" "$@" > "$TMP/stdout" 2> "$TMP/stderr" || RUN_RC=$?
   RUN_STDOUT="$(<"$TMP/stdout")"
   RUN_STDERR="$(<"$TMP/stderr")"
 }
+analyze_calls() { grep -c '^analyze ' "$MRA_CALLS" 2>/dev/null || true; }
 
-mkdir -p "$BIN" "$WORKSPACE" "$TMP/home"
+mkdir -p "$BIN" "$WORKSPACE" "$TMP/home" "$TMP/status"
 export HOME="$TMP/home"
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
-export GIT_CONFIG_NOSYSTEM=1
-export PATH="$BIN:$REAL_PATH"
-export REAL_GIT
+export PATH="$BIN:$PATH"
 export MRA_WORKSPACE="$WORKSPACE"
 export MRA_BIN="$BIN/mra"
 export MRA_CALLS="$TMP/mra-calls"
+export MRA_STATUS_DIR="$TMP/status"
 export MRA_TOKEN_CAPTURE="$TMP/mra-token-capture"
 export GH_CALLS="$TMP/gh-calls"
 export GH_FAIL=0
-export MRA_FAIL=0
 export GH_FAKE_TOKEN="$FAKE_TOKEN"
 export PKB_REFRESH_GH_USER="example-user"
 export PKB_REFRESH_CONCURRENCY=1
-export GIT_LS_REMOTE_FAIL=0
-export GIT_LS_REMOTE_TRACE="$TMP/git-ls-remote-trace"
-unset MRA_GIT_FETCH_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-
-cat > "$BIN/git" <<'GIT_STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-is_ls_remote=false
-for arg in "$@"; do
-  [[ "$arg" == "ls-remote" ]] && is_ls_remote=true
-done
-if [[ "$is_ls_remote" == true ]]; then
-  [[ "${GIT_LS_REMOTE_FAIL:-0}" != 1 ]] || exit 72
-  if [[ -n "${GIT_LS_REMOTE_TRACE:-}" ]]; then
-    printf '%s|%s|%s|%s\n' "${GIT_CONFIG_COUNT-}" "${GIT_CONFIG_KEY_0-}" \
-      "${GIT_CONFIG_VALUE_0-}" "$*" >> "$GIT_LS_REMOTE_TRACE"
-  fi
-fi
-exec "$REAL_GIT" "$@"
-GIT_STUB
-chmod +x "$BIN/git"
+unset MRA_GIT_FETCH_TOKEN PKB_REFRESH_EXCLUDE
+: > "$MRA_CALLS"
 
 cat > "$BIN/mra" <<'MRA_STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$MRA_CALLS"
-printf '%s\n' "${MRA_GIT_FETCH_TOKEN-<unset>}" > "$MRA_TOKEN_CAPTURE"
-[[ "${MRA_FAIL_PROJECT:-}" != "$2" ]] || exit 1
-exit "${MRA_FAIL:-0}"
+case "${1:-}" in
+  --help)
+    [[ "${MRA_OLD:-0}" == 1 ]] && { echo "usage: mra analyze <project>"; exit 0; }
+    echo "usage: mra analyze <project> | mra pkb-status <project> [--json]" ;;
+  pkb-status)
+    printf '%s %s\n' "$2" "${MRA_GIT_FETCH_TOKEN-<unset>}" >> "$MRA_TOKEN_CAPTURE"
+    [[ "${MRA_STATUS_FAIL:-}" != "$2" ]] || exit 1
+    cat "$MRA_STATUS_DIR/$2.json" ;;
+  analyze)
+    [[ "${MRA_FAIL_PROJECT:-}" != "$2" ]] || exit 1
+    exit "${MRA_FAIL:-0}" ;;
+esac
 MRA_STUB
 chmod +x "$BIN/mra"
 
 cat > "$BIN/gh" <<'GH_STUB'
 #!/usr/bin/env bash
-set -euo pipefail
 printf '%s\n' "$*" >> "$GH_CALLS"
-if [[ "${GH_FAIL:-0}" == 1 ]]; then
-  printf '%s\n' "$GH_FAKE_TOKEN" >&2
-  exit 1
-fi
+[[ "${GH_FAIL:-0}" == 1 ]] && { printf '%s\n' "$GH_FAKE_TOKEN" >&2; exit 1; }
 printf '%s\n' "$GH_FAKE_TOKEN"
 GH_STUB
 chmod +x "$BIN/gh"
 
-"$REAL_GIT" init -q --bare --initial-branch=main "$ORIGIN"
-"$REAL_GIT" init -q "$SEED"
-"$REAL_GIT" -C "$SEED" config user.name "Test User"
-"$REAL_GIT" -C "$SEED" config user.email "test@example.invalid"
-printf 'base\n' > "$SEED/source.txt"
-"$REAL_GIT" -C "$SEED" add source.txt
-"$REAL_GIT" -C "$SEED" commit -qm base
-"$REAL_GIT" -C "$SEED" branch -M main
-"$REAL_GIT" -C "$SEED" remote add origin "$ORIGIN"
-"$REAL_GIT" -C "$SEED" push -q -u origin main
-"$REAL_GIT" clone -q "$ORIGIN" "$PROJECT_DIR"
-"$REAL_GIT" -C "$PROJECT_DIR" remote set-url origin git@github.com:acme/example-ui.git
-"$REAL_GIT" config --global url."file://$ORIGIN".insteadOf https://github.com/acme/example-ui.git
-BASE_SHA="$("$REAL_GIT" -C "$SEED" rev-parse HEAD)"
+new_repo() {
+  local dir="$WORKSPACE/$1"
+  git init -q "$dir"
+  git -C "$dir" -c user.name=t -c user.email=t@e commit -q --allow-empty -m base
+  [[ -z "${2:-}" ]] || GIT_COMMITTER_DATE="$2" git -C "$dir" -c user.name=t -c user.email=t@e commit -q --allow-empty --amend -m base
+}
+new_repo "$PROJECT"
 
-# A token resolved through gh is passed to the mra child but never printed.
+# --- each state mra reports leads to the right decision ---
+for state in incomplete invalid stale; do
+  set_state "$PROJECT" "$state"
+  run_refresh --dry-run
+  assert_contains "$RUN_STDOUT" "[build] $PROJECT — $state (reason for $state)"
+done
+for state in fresh unknown; do
+  set_state "$PROJECT" "$state"
+  run_refresh --dry-run
+  assert_contains "$RUN_STDOUT" "[skip]  $PROJECT — $state (reason for $state)"
+done
+set_state "$PROJECT" missing
+run_refresh --dry-run
+assert_contains "$RUN_STDOUT" "[build] $PROJECT — missing (active 0d)"
+[[ "$(analyze_calls)" == 0 ]] || fail "dry-run invoked mra analyze"
+
+# A missing PKB on a quiet repo waits for activity.
+new_repo "$PROJECT-quiet" "2000-01-01T00:00:00Z"
+set_state "$PROJECT-quiet" missing
+run_refresh --dry-run
+assert_contains "$RUN_STDOUT" "[skip]  $PROJECT-quiet — missing, main quiet"
+rm -rf "$WORKSPACE/$PROJECT-quiet"
+
+# --- the fetch token reaches mra through the environment, never the output ---
+set_state "$PROJECT" stale
+: > "$MRA_TOKEN_CAPTURE"
 run_refresh
-assert_file_value "$GH_CALLS" "auth token --user example-user"
-assert_file_value "$MRA_TOKEN_CAPTURE" "$FAKE_TOKEN"
-assert_not_contains "$RUN_STDOUT$RUN_STDERR" "$FAKE_TOKEN"
+[[ "$RUN_RC" == 0 ]] || fail "refresh failed"
+grep -qx "auth token --user example-user" "$GH_CALLS" || fail "gh was not asked for the token"
+grep -qx "$PROJECT $FAKE_TOKEN" "$MRA_TOKEN_CAPTURE" || fail "pkb-status did not get the token"
+assert_not_contains "$RUN_STDOUT$RUN_STDERR$(<"$MRA_CALLS")" "$FAKE_TOKEN"
+assert_contains "$RUN_STDOUT" "[done] $PROJECT"
 
-# An explicitly supplied token takes precedence over gh auth.
-before_gh="$(wc -l < "$GH_CALLS" | tr -d ' ')"
-rm -rf "$PKB_DIR"
-export MRA_GIT_FETCH_TOKEN="$FAKE_TOKEN"
-run_refresh
-after_gh="$(wc -l < "$GH_CALLS" | tr -d ' ')"
-[[ "$before_gh" == "$after_gh" ]] || fail "gh ran despite an existing fetch token"
-assert_file_value "$MRA_TOKEN_CAPTURE" "$FAKE_TOKEN"
-assert_not_contains "$RUN_STDOUT$RUN_STDERR" "$FAKE_TOKEN"
-unset MRA_GIT_FETCH_TOKEN
-
-# Failed gh auth warns once and still runs mra without a token.
+# A failed gh lookup warns and still runs, without a token.
 export GH_FAIL=1
-rm -rf "$PKB_DIR"
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-run_refresh
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$after_mra" -eq $((before_mra + 1)) ]] || fail "mra did not run after gh auth failed"
-assert_file_value "$MRA_TOKEN_CAPTURE" "<unset>"
+: > "$MRA_TOKEN_CAPTURE"
+run_refresh --dry-run
 assert_contains "$RUN_STDERR" "could not get a GitHub fetch token"
+grep -qx "$PROJECT <unset>" "$MRA_TOKEN_CAPTURE" || fail "pkb-status got a token after gh failed"
 assert_not_contains "$RUN_STDOUT$RUN_STDERR" "$FAKE_TOKEN"
-export GH_FAIL=0 PKB_REFRESH_GH_USER=""
+export GH_FAIL=0
 
-# A moved remote ref is stale even while the local clone has not fetched it.
-printf 'remote update\n' >> "$SEED/source.txt"
-"$REAL_GIT" -C "$SEED" add source.txt
-"$REAL_GIT" -C "$SEED" commit -qm update
-"$REAL_GIT" -C "$SEED" push -q origin main
-REMOTE_SHA="$("$REAL_GIT" -C "$SEED" rev-parse HEAD)"
-write_meta "$BASE_SHA"
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-run_refresh
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$after_mra" -eq $((before_mra + 1)) ]] || fail "moved remote ref did not trigger a rebuild"
-assert_contains "$RUN_STDOUT" "stale (origin/main moved)"
-
-# The matching remote sha skips analysis and authenticates ls-remote by header.
-write_meta "$REMOTE_SHA"
-touch -t 200001010000 "$PKB_DIR/meta.json"
-export MRA_GIT_FETCH_TOKEN="$FAKE_TOKEN"
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-run_refresh
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$before_mra" == "$after_mra" ]] || fail "unchanged remote ref triggered a rebuild"
-assert_contains "$RUN_STDOUT" "PKB fresh + valid"
-auth_value="$(printf 'x-access-token:%s' "$FAKE_TOKEN" | base64 | tr -d '\n')"
-assert_contains "$(<"$GIT_LS_REMOTE_TRACE")" "http.https://github.com/.extraheader"
-assert_contains "$(<"$GIT_LS_REMOTE_TRACE")" "$auth_value"
-assert_not_contains "$(<"$GIT_LS_REMOTE_TRACE")" "$FAKE_TOKEN"
-unset MRA_GIT_FETCH_TOKEN
-
-# ls-remote failure falls back to the old local commit-time rule.
-write_meta "$REMOTE_SHA"
-touch -t 200001010000 "$PKB_DIR/meta.json"
-export GIT_LS_REMOTE_FAIL=1
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-run_refresh
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$after_mra" -eq $((before_mra + 1)) ]] || fail "local-time fallback did not rebuild stale PKB"
-assert_contains "$RUN_STDOUT" "stale (origin/main ls-remote failed; local commit newer)"
-export GIT_LS_REMOTE_FAIL=0
-
-# Legacy metadata without sourceRef continues to use the old time rule.
-printf '{"project":"example-ui"}\n' > "$PKB_DIR/meta.json"
-touch -t 200001010000 "$PKB_DIR/meta.json"
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-run_refresh
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$after_mra" -eq $((before_mra + 1)) ]] || fail "legacy metadata did not use the local-time rule"
-assert_contains "$RUN_STDOUT" "[build] $PROJECT"
-assert_contains "$RUN_STDOUT" "stale"
-
-# Dry-run reports source-ref staleness and never invokes mra.
-write_meta "$BASE_SHA"
-before_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
+# --- a repo whose state cannot be read fails the run, loudly ---
+export MRA_STATUS_FAIL="$PROJECT"
 run_refresh --dry-run
-after_mra="$(wc -l < "$MRA_CALLS" | tr -d ' ')"
-[[ "$before_mra" == "$after_mra" ]] || fail "dry-run invoked mra"
-assert_contains "$RUN_STDOUT" "stale (origin/main moved)"
-assert_contains "$RUN_STDOUT" "[dry-run] not building"
+[[ "$RUN_RC" != 0 ]] || fail "an unreadable state was treated as success"
+assert_contains "$RUN_STDERR" "[warn]  $PROJECT — mra pkb-status failed"
+unset MRA_STATUS_FAIL
 
-# A failure does not stop later repositories, but still makes the batch fail.
-"$REAL_GIT" clone -q "$ORIGIN" "$WORKSPACE/$PROJECT-second"
-export MRA_FAIL_PROJECT="$PROJECT"
-rc=0
-bash "$PKB_REFRESH" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
-[[ "$rc" -ne 0 ]] || fail "partially failed analyze incorrectly returned success"
-assert_contains "$(<"$TMP/stdout")" "1 succeeded, 1 failed"
-assert_contains "$(<"$TMP/stdout")" "[done] $PROJECT-second"
-unset MRA_FAIL_PROJECT
-
-# Failed analysis is visible in both the final summary and process status.
-export MRA_FAIL=1
-rc=0
-bash "$PKB_REFRESH" > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
-[[ "$rc" -ne 0 ]] || fail "failed analyze incorrectly returned success"
-assert_contains "$(<"$TMP/stdout")" "0 succeeded, 2 failed"
-assert_contains "$(<"$TMP/stderr")" "[FAIL] $PROJECT"
-assert_not_contains "$(<"$TMP/stdout")$(<"$TMP/stderr")" "$FAKE_TOKEN"
-export MRA_FAIL=0
-
-# A core document that is not a document is rebuilt, however fresh the ref.
-# 2026-10: super-dsp-2.0's four core docs were a reply to a failing repo hook,
-# with no heading, and this script called them "fresh + valid" ten nights running.
-write_meta "$REMOTE_SHA"
-printf 'Stop hook 失敗是環境問題，跟這次的產出無關。文件本身已經寫好。\n' > "$PKB_DIR/sitemap.md"
+# --- an mra without pkb-status is refused before anything runs ---
+# Older mra reads an unknown command as project names and launches sessions.
+export MRA_OLD=1
+: > "$MRA_CALLS"
 run_refresh --dry-run
-assert_contains "$RUN_STDOUT" "invalid (sitemap: no heading)"
-assert_contains "$RUN_STDOUT" "[build] $PROJECT"
+[[ "$RUN_RC" != 0 ]] || fail "an mra without pkb-status was accepted"
+assert_contains "$RUN_STDERR" "has no pkb-status command"
+[[ "$(grep -c -v '^--help' "$MRA_CALLS")" == 0 ]] || fail "an old mra was called with pkb-status"
+unset MRA_OLD
 
-# Meta written but core documents never produced (a build that died midway).
-write_meta "$REMOTE_SHA"
-rm -f "$PKB_DIR/architecture.md"
-run_refresh --dry-run
-assert_contains "$RUN_STDOUT" "incomplete (architecture missing)"
-assert_contains "$RUN_STDOUT" "[build] $PROJECT"
-
-# The exclusion list names repositories the way people write them; the
-# directory is lowercase. "OneToken" never matched "onetoken".
-write_meta "$REMOTE_SHA"
+# --- exclusions are case-insensitive ---
 upper=$(printf '%s' "$PROJECT" | tr '[:lower:]' '[:upper:]')
 PKB_REFRESH_EXCLUDE="$upper" run_refresh --dry-run
 assert_contains "$RUN_STDOUT" "[excl]  $PROJECT"
 
-printf 'PASS: pkb-refresh token, source-ref staleness, fallback, legacy, dry-run, document validity and exclusions\n'
+# --- build failures are counted and fail the run ---
+new_repo "$PROJECT-second"
+set_state "$PROJECT-second" stale
+export MRA_FAIL_PROJECT="$PROJECT"
+run_refresh
+[[ "$RUN_RC" != 0 ]] || fail "partially failed analyze returned success"
+assert_contains "$RUN_STDOUT" "1 succeeded, 1 failed"
+assert_contains "$RUN_STDOUT" "[done] $PROJECT-second"
+unset MRA_FAIL_PROJECT
+export MRA_FAIL=1
+run_refresh
+[[ "$RUN_RC" != 0 ]] || fail "failed analyze returned success"
+assert_contains "$RUN_STDOUT" "0 succeeded, 2 failed"
+assert_contains "$RUN_STDERR" "[FAIL] $PROJECT"
+export MRA_FAIL=0
+
+printf 'PASS: pkb-refresh decisions per mra state, token handling, unreadable state, old mra, exclusions and failures\n'

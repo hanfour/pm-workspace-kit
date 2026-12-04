@@ -16,7 +16,8 @@
  */
 
 import type { PrDiscussionItem } from "./github";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import * as os from "node:os";
@@ -136,6 +137,57 @@ export function mraSupportsReviewProvider(binary: string): boolean {
   }
   reviewProviderCapability.set(binary, supported);
   return supported;
+}
+
+/** mra's own verdict on a PKB (`mra pkb-status`, io.mra.pkb-status/v1). */
+export type PkbState = "missing" | "incomplete" | "invalid" | "stale" | "fresh" | "unknown";
+export interface PkbStatus {
+  state: PkbState;
+  reason: string;
+}
+const PKB_STATES: ReadonlySet<string> = new Set<PkbState>(["missing", "incomplete", "invalid", "stale", "fresh", "unknown"]);
+const pkbStatusCapability = new Map<string, boolean>();
+
+/**
+ * Ask mra what state a project's PKB is in. mra is the only judge: the gateway,
+ * the nightly refresh and mra each used to have their own check, and they
+ * disagreed about PKBs that were empty or not documentation at all.
+ *
+ * Undefined when mra cannot answer. An mra without the command is never called
+ * with it: older versions read an unknown command as project names to launch.
+ */
+export async function readMraPkbStatus(args: {
+  project: string;
+  cwd: string;
+  token?: string;
+  binary?: string;
+  timeoutMs?: number;
+}): Promise<PkbStatus | undefined> {
+  const binary = args.binary ?? findMraBinary();
+  if (!binary) return undefined;
+  let supported = pkbStatusCapability.get(binary);
+  if (supported === undefined) {
+    try {
+      supported = /\bpkb-status\b/.test(execFileSync(binary, ["--help"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"] }));
+    } catch {
+      supported = false;
+    }
+    pkbStatusCapability.set(binary, supported);
+  }
+  if (!supported) return undefined;
+  const env = strippedChildEnv();
+  env.MRA_WORKSPACE = args.cwd;
+  if (args.token !== undefined) env.MRA_GIT_FETCH_TOKEN = args.token;
+  try {
+    const { stdout } = await promisify(execFile)(binary, ["pkb-status", args.project, "--json"], {
+      cwd: args.cwd, env, timeout: args.timeoutMs ?? 30_000, encoding: "utf8",
+    });
+    const parsed = JSON.parse(stdout) as { state?: unknown; reason?: unknown };
+    if (typeof parsed.state !== "string" || !PKB_STATES.has(parsed.state)) return undefined;
+    return { state: parsed.state as PkbState, reason: typeof parsed.reason === "string" ? parsed.reason : "" };
+  } catch {
+    return undefined;
+  }
 }
 
 export interface MraDoctorReport {

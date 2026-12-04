@@ -358,3 +358,43 @@ describe("evaluateProtocolArtifact", () => {
     assert.match(account.reason ?? "", /INSUFFICIENT_BALANCE/);
   });
 });
+
+describe("readMraPkbStatus", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-pkb-status-"));
+  const stub = (name: string, body: string) => {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return p;
+  };
+
+  it("returns mra's verdict and passes the workspace and token through the environment", async () => {
+    const { readMraPkbStatus } = await import("../src/adapters/mra");
+    const seen = path.join(dir, "seen");
+    const bin = stub("mra-new", `case "$1" in
+  --help) echo "mra pkb-status <project> [--json]" ;;
+  pkb-status) printf '%s|%s|%s' "$2" "$MRA_WORKSPACE" "$MRA_GIT_FETCH_TOKEN" > "${seen}"; echo '{"schema":"io.mra.pkb-status/v1","project":"p","state":"invalid","reason":"core documents invalid: sitemap (no markdown heading)"}' ;;
+esac`);
+    const res = await readMraPkbStatus({ project: "p", cwd: dir, token: "tok", binary: bin });
+    assert.deepEqual(res, { state: "invalid", reason: "core documents invalid: sitemap (no markdown heading)" });
+    assert.equal(fs.readFileSync(seen, "utf8"), `p|${dir}|tok`);
+  });
+
+  it("never calls an mra that does not know the command", async () => {
+    // An older mra reads an unknown command as project names and launches them.
+    const { readMraPkbStatus } = await import("../src/adapters/mra");
+    const launched = path.join(dir, "launched");
+    const bin = stub("mra-old", `case "$1" in --help) echo "mra analyze <project>" ;; *) touch "${launched}" ;; esac`);
+    assert.equal(await readMraPkbStatus({ project: "p", cwd: dir, binary: bin }), undefined);
+    assert.equal(fs.existsSync(launched), false);
+  });
+
+  it("answers undefined when mra fails or prints something else", async () => {
+    const { readMraPkbStatus } = await import("../src/adapters/mra");
+    const failing = stub("mra-fail", `case "$1" in --help) echo "pkb-status" ;; *) exit 3 ;; esac`);
+    assert.equal(await readMraPkbStatus({ project: "p", cwd: dir, binary: failing }), undefined);
+    const garbled = stub("mra-garbled", `case "$1" in --help) echo "pkb-status" ;; *) echo "not json" ;; esac`);
+    assert.equal(await readMraPkbStatus({ project: "p", cwd: dir, binary: garbled }), undefined);
+    const unknownState = stub("mra-odd", `case "$1" in --help) echo "pkb-status" ;; *) echo '{"state":"weird","reason":"x"}' ;; esac`);
+    assert.equal(await readMraPkbStatus({ project: "p", cwd: dir, binary: unknownState }), undefined);
+  });
+});

@@ -31,6 +31,7 @@ import {
   resolveProjectByRemote as resolveProjectByRemoteImpl,
   runMraReview as runMraReviewImpl,
   runMraAnalyze as runMraAnalyzeImpl,
+  readMraPkbStatus as readMraPkbStatusImpl,
 } from "../../adapters/mra";
 import { effectiveMraReviewStrategy } from "../review-policy";
 export { effectiveMraReviewStrategy } from "../review-policy";
@@ -56,7 +57,6 @@ import {
   prepareReviewClone as prepareReviewCloneImpl,
   teardownReviewClone as teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta as ensureReviewWorkspaceMetaImpl,
-  pkbNeedsBuild as pkbNeedsBuildImpl,
 } from "../review-workspace";
 import { ApproveFlow } from "./review-approve-flow";
 import { ReviewRunner } from "./review-runner";
@@ -112,7 +112,7 @@ export interface ReviewGateway {
   prepareReviewClone: typeof prepareReviewCloneImpl;
   teardownReviewClone: typeof teardownReviewCloneImpl;
   ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
-  pkbNeedsBuild: typeof pkbNeedsBuildImpl;
+  readMraPkbStatus: typeof readMraPkbStatusImpl;
 }
 
 export const realReviewGateway: ReviewGateway = {
@@ -134,7 +134,7 @@ export const realReviewGateway: ReviewGateway = {
   prepareReviewClone: prepareReviewCloneImpl,
   teardownReviewClone: teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,
-  pkbNeedsBuild: pkbNeedsBuildImpl,
+  readMraPkbStatus: readMraPkbStatusImpl,
 };
 
 export interface ReviewCoordinatorOptions {
