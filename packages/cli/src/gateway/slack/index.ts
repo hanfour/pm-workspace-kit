@@ -195,6 +195,8 @@ export class SlackAdapter {
   private readonly realTransport: boolean;
   /** Self-heal watchdog; started in start(), stopped in stop(). */
   private watchdog?: SocketWatchdog;
+  /** Hourly: reminds on day 3 and closes on day 14 (EscalationCoordinator.sweepStale). */
+  private escalationSweep?: ReturnType<typeof setInterval>;
   /** Set once stop() begins draining. A turn that finishes while this is true
    *  posts a "服務重新啟動" notice to its thread so the user knows the next
    *  follow-up may wait for the restart. */
@@ -438,6 +440,7 @@ export class SlackAdapter {
     }
     await this.socket.start();
     this.watchdog?.start();
+    this.startEscalationSweep();
 
     // #44: always invoke presence.backOnline so the audit captures
     // every online transition (suppressed or sent). The presence
@@ -468,11 +471,27 @@ export class SlackAdapter {
    * problem (PR #55 review: queued turns get abandoned without
    * posting/saving reply if we don't await here).
    */
+  /**
+   * Run the escalation sweep now and then hourly. Hourly is enough: the day-14
+   * notice is posted within an hour of the deadline, well inside the one-day
+   * window after which an overdue escalation closes silently.
+   */
+  private startEscalationSweep(): void {
+    const sweep = (): void => {
+      if (this.shuttingDown) return;
+      this.escalation.sweepStale().catch((err) => this.onLog(`escalation sweep failed: ${(err as Error).message}`));
+    };
+    sweep();
+    this.escalationSweep = setInterval(sweep, 60 * 60 * 1000);
+    this.escalationSweep.unref?.();
+  }
+
   async stop(opts: { drainTimeoutMs?: number } = {}): Promise<void> {
     // Flag first: any turn that finishes during the drain below should post the
     // restart notice to its thread (see notifyShutdownRestart + the work closures).
     this.shuttingDown = true;
     this.watchdog?.stop();
+    if (this.escalationSweep) clearInterval(this.escalationSweep);
     // A (graceful drain): detached `:cr:` reviews and audio jobs run OUTSIDE
     // the turn queue, so `queue.waitForAll()` below never waits for them — a
     // restart would orphan them. Abort + release them here. Synchronous + fast,

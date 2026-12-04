@@ -305,6 +305,10 @@ export interface ThreadEscalation {
    * follow-up answer once IT replies). Optional for back-compat with
    * markers written by older builds. */
   askerUserId?: string;
+  /** When the one reminder to the tagged people was posted. */
+  remindedAt?: number;
+  /** On a closed escalation: a late reply from a tagged person was acknowledged. */
+  lateReplyAckedAt?: number;
 }
 
 function escalationsDir(): string {
@@ -391,6 +395,32 @@ export function claimThreadEscalation(
       /* best-effort cleanup */
     }
   }
+}
+
+/**
+ * Close a pending escalation nobody answered: the marker moves aside as
+ * `.expired`, so the thread is no longer waiting but a late reply can still
+ * be recognised and acknowledged. Atomic rename, so a reply that is being
+ * absorbed at the same moment wins or loses cleanly. Returns the marker, or
+ * undefined if it was no longer pending.
+ */
+export function expireThreadEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {
+  const file = escalationFile(channelId, threadTs);
+  const expired = `${file}.expired`;
+  try {
+    fs.renameSync(file, expired);
+  } catch {
+    return undefined;
+  }
+  return readJsonFile(expired, isStoredThreadEscalation);
+}
+
+export function loadExpiredEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {
+  return readJsonFile(`${escalationFile(channelId, threadTs)}.expired`, isStoredThreadEscalation);
+}
+
+export function saveExpiredEscalation(esc: ThreadEscalation): void {
+  writeJsonFile(`${escalationFile(esc.channelId, esc.threadTs)}.expired`, esc);
 }
 
 /**
