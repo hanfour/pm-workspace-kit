@@ -257,7 +257,8 @@ test('shows the day the quality numbers were measured beside their period', () =
     events: eventsFixture(), out: tmp(), date: '2026-08-10',
     feedback: feedbackFixture({ acme__api: summary('acme/api', {}, { window }) }),
   });
-  const measured = snapshot.generatedAt.slice(0, 10);
+  // The script runs at UTC+8 (see run()), so the day is the local one, not the UTC one.
+  const measured = new Date(Date.parse(snapshot.generatedAt) + 8 * 3_600_000).toISOString().slice(0, 10);
   assert.match(stdout, new RegExp(`^\\| 2026-08-10 \\| 2026-07-01 至 2026-07-31（${measured} 量測） \\|`, 'm'));
 });
 

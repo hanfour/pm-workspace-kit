@@ -42,7 +42,7 @@ function cli(argv) {
       events: { type: 'string', default: path.join(os.homedir(), '.pmk', 'gateway') },
       feedback: { type: 'string' },
       out: { type: 'string', default: path.join(os.homedir(), '.pmk', 'review-scorecards') },
-      date: { type: 'string', default: localToday() },
+      date: { type: 'string', default: localDay(new Date()) },
       'min-sample': { type: 'string', default: '20' },
     },
   });
@@ -58,8 +58,7 @@ function cli(argv) {
   return { events: values.events, feedback: values.feedback, out: values.out, date, minSample };
 }
 
-function localToday() {
-  const d = new Date();
+function localDay(d) {
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 }
 
@@ -256,7 +255,7 @@ function period(windows, generatedAt) {
   if (!windows?.length || (windows.length === 1 && windows[0] === null)) return '—';
   if (windows.length > 1) return '各 repo 不同';
   const { since, until } = windows[0];
-  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}（${generatedAt.slice(0, 10)} 量測）`;
+  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}（${localDay(new Date(generatedAt))} 量測）`;
 }
 
 const modelName = (m) => m ?? 'CLI 預設（未固定）';
