@@ -209,6 +209,16 @@ describe("postProtocolV1Review", () => {
     assert.equal(posted?.event, "COMMENT");
   });
 
+  it("adds no label legend to a review that has no findings", async () => {
+    let posted: { body: string } | undefined;
+    await postProtocolV1Review(
+      gw({ createPullRequestReview: async (a: { body: string }) => { posted = a; return { reviewId: 1, state: "COMMENTED", commitId: "HEAD", actor: "bot" }; } }),
+      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes({ status: "COMMENT", summary: "Clean.", findings: [] }) },
+    );
+    assert.match(posted!.body, /^Clean\./);
+    assert.doesNotMatch(posted!.body, /non-blocking/);
+  });
+
   it("maps a CHANGES_REQUESTED result to a REQUEST_CHANGES event", async () => {
     let posted: { event: string } | undefined;
     const r = await postProtocolV1Review(
@@ -281,9 +291,14 @@ describe("postProtocolV1Review", () => {
       assert.equal(r.ok, true);
       assert.deepEqual(sent.comments.map((c) => `${c.path}:${c.line}`), ["a.ts:12"]);
       assert.match(sent.body, /^Summary\./);
-      assert.match(sent.body, /a\.ts:90.*outside the hunk/s);
-      assert.match(sent.body, /gone\.ts:3.*file not in the diff/s);
+      assert.match(sent.body, /`a\.ts:90` \[MEDIUM\] suggestion \(non-blocking\): outside the hunk/);
+      assert.match(sent.body, /`gone\.ts:3` \[LOW\] nitpick \(non-blocking\): file not in the diff/);
       assert.match(sent.body, new RegExp(`MRA artifact: ${"b".repeat(64)}`), "the artifact digest must stay findable");
+    });
+
+    it("explain the labels once in the review body", async () => {
+      const { sent } = await post({ getPrDiffHunks: async () => [{ file: "a.ts", start: 10, end: 20 }] });
+      assert.equal(sent.body.match(/blocking 必須處理；non-blocking 由作者決定/g)?.length, 1);
     });
 
     it("are posted unchanged when the diff cannot be read", async () => {

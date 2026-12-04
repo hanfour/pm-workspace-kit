@@ -12,6 +12,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { formatFindingBody } from "./mra-review-protocol";
 
 const execFileAsync = promisify(execFile);
 
@@ -573,7 +574,7 @@ export async function createPullRequestReview(
     commit_id: args.commitId,
     event: args.event,
     body: args.body,
-    comments: args.comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.severity ? `[${c.severity}] ${c.body}` : c.body })),
+    comments: args.comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: formatFindingBody(c) })),
   }), { mode: 0o600 });
   try {
     const env = args.token ? { ...process.env, GH_TOKEN: args.token } : process.env;

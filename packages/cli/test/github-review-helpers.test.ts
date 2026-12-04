@@ -127,7 +127,7 @@ describe("github review helper argv", () => {
         const payload = JSON.parse((await import("node:fs")).readFileSync(input, "utf8"));
         assert.equal(payload.commit_id, "abc");
         assert.equal(payload.event, "REQUEST_CHANGES");
-        assert.deepEqual(payload.comments, [{ path: "src/a.ts", line: 7, side: "RIGHT", body: "[HIGH] fix it" }]);
+        assert.deepEqual(payload.comments, [{ path: "src/a.ts", line: 7, side: "RIGHT", body: "[HIGH] issue (blocking): fix it" }]);
         return { stdout: JSON.stringify({ id: 10, state: "CHANGES_REQUESTED", commit_id: "abc" }) };
       },
     });

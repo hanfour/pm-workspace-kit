@@ -25,6 +25,7 @@ import {
 } from "../config";
 import type { PrRef } from "../pr-ref";
 import type { PrDiscussionItem } from "../../adapters/github";
+import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-review-protocol";
 
 /** Backoff before a single transient-failure retry of the mra review call. */
 export const MRA_RETRY_BACKOFF_MS = 4000;
@@ -135,7 +136,7 @@ export function placeFindings(
   const unplaced = findings.filter((f) => !inDiff(f));
   if (unplaced.length === 0) return { inline, bodyAppendix: "" };
   const listed = unplaced.slice(0, MAX_UNPLACED_LISTED).map((f) =>
-    `- \`${f.path}:${f.line}\`${f.severity ? ` [${f.severity}]` : ""} ${f.body.slice(0, MAX_UNPLACED_BODY_CHARS)}`);
+    `- \`${f.path}:${f.line}\` ${formatFindingBody({ severity: f.severity, body: f.body.slice(0, MAX_UNPLACED_BODY_CHARS) })}`);
   const more = unplaced.length > listed.length ? [`- …and ${unplaced.length - listed.length} more`] : [];
   return {
     inline,
@@ -183,8 +184,10 @@ export async function postProtocolV1Review(
   if (!liveHead || liveHead.sha !== headSha) {
     return { ok: false, reason: "review-head-changed", message: `:warning: PR #${ref.number} 在分析期間已有新 commit；未貼過期 review。` };
   }
+  const findings = res.findings ?? [];
+  const legend = findings.length > 0 ? `\n\n${FINDING_LABEL_LEGEND}` : "";
   const placed = placeFindings(
-    res.findings ?? [],
+    findings,
     // Via then(): a lookup that throws, even synchronously, must degrade to
     // "unknown" and never stop the post.
     await Promise.resolve()
@@ -198,7 +201,7 @@ export async function postProtocolV1Review(
       commitId: headSha,
       token: liveToken,
       event: res.status === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : "COMMENT",
-      body: `${res.summary ?? "MRA review completed"}${placed.bodyAppendix}\n\nMRA artifact: ${res.artifactSha256}`,
+      body: `${res.summary ?? "MRA review completed"}${placed.bodyAppendix}${legend}\n\nMRA artifact: ${res.artifactSha256}`,
       comments: placed.inline,
     });
     return { ok: true, status: postedReview.state };

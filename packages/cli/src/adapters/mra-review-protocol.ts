@@ -168,6 +168,41 @@ export function legacyReviewResult(
 type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 type ProtocolFinding = { path: string; line: number; body: string; severity: Severity };
 
+/**
+ * What each severity asks of the author, as a Conventional Comments label. This
+ * one table decides both which findings are blockers and what the posted comment
+ * says about blocking, so the two cannot disagree.
+ */
+const SEVERITY_INTENT: Record<Severity, { label: string; blocking: boolean }> = {
+  CRITICAL: { label: "issue", blocking: true },
+  HIGH: { label: "issue", blocking: true },
+  MEDIUM: { label: "suggestion", blocking: false },
+  LOW: { label: "nitpick", blocking: false },
+};
+
+const CONVENTIONAL_LABEL_RE = /^(praise|nitpick|nit|suggestion|issue|todo|chore|question|thought|note|typo|polish|quibble)\s*(?:\([^)]*\))?\s*:\s*/i;
+
+/** One line for the review body that says what the comment labels mean. */
+export const FINDING_LABEL_LEGEND = "標籤說明：blocking 必須處理；non-blocking 由作者決定要不要改。";
+
+/**
+ * A finding as posted on GitHub: `[SEVERITY] label (blocking|non-blocking): body`.
+ * The severity stays first: mra's feedback measurement and
+ * markPriorReviewComments both read it with `^\[(CRITICAL|HIGH|MEDIUM|LOW)\]`.
+ * A label the model already wrote is kept, and its decoration is restated from
+ * the severity.
+ */
+export function formatFindingBody(finding: { severity?: string; body: string }): string {
+  const { severity, body } = finding;
+  if (!severity) return body;
+  if (!Object.hasOwn(SEVERITY_INTENT, severity)) return `[${severity}] ${body}`;
+  const intent = SEVERITY_INTENT[severity as Severity];
+  const own = CONVENTIONAL_LABEL_RE.exec(body);
+  const label = own ? own[1]!.toLowerCase() : intent.label;
+  const text = own ? body.slice(own[0].length) : body;
+  return `[${severity}] ${label} (${intent.blocking ? "blocking" : "non-blocking"}): ${text}`;
+}
+
 export interface ProtocolArtifact {
   schema?: string; protocolVersion?: string; requestId?: string; requestSha256?: string; artifactSha256?: string;
   subject?: { headSha?: string; baseSha?: string }; producer?: { product?: string };
@@ -191,7 +226,7 @@ const findingIsValid = (f: unknown): f is ProtocolFinding => {
   if (!f || typeof f !== "object") return false;
   const v = f as Record<string, unknown>;
   return typeof v.path === "string" && v.path.length > 0 && Number.isInteger(v.line) &&
-    typeof v.body === "string" && v.body.length > 0 && ["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(String(v.severity));
+    typeof v.body === "string" && v.body.length > 0 && Object.hasOwn(SEVERITY_INTENT, String(v.severity));
 };
 
 /**
@@ -215,7 +250,7 @@ export function evaluateProtocolArtifact(
   const { artifactSha256, ...unsigned } = artifact;
   const findings = artifact.findings ?? [];
   const validFindings = Array.isArray(findings) && findings.every(findingIsValid);
-  const blockers = validFindings ? (findings as ProtocolFinding[]).filter((f) => f.severity === "CRITICAL" || f.severity === "HIGH") : [];
+  const blockers = validFindings ? (findings as ProtocolFinding[]).filter((f) => SEVERITY_INTENT[f.severity].blocking) : [];
   const integrity: Array<[string, boolean]> = [
     ["schema", artifact.schema === "io.mra.integration.review-result/v1" && artifact.protocolVersion === "1.0"],
     ["requestId", artifact.requestId === expected.requestId],
