@@ -1,0 +1,197 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('./review-scorecard.mjs', import.meta.url));
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'review-scorecard-test-'));
+}
+
+function writeLines(file, items) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, items.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n') + '\n');
+}
+
+const posted = (at, durationMs, commentCount, status = 'COMMENTED') =>
+  ({ at, type: 'review.posted', actor: 'U1', repo: 'acme/api', pr: 1, status, commentCount, durationMs });
+const skipped = (at, reason) => ({ at, type: 'review.skipped', actor: 'U1', repo: 'acme/api', pr: 1, reason });
+
+function eventsFixture() {
+  const dir = tmp();
+  writeLines(path.join(dir, 'events.log'), [posted('2026-06-15T00:00:00.000Z', 5000, 1)]);
+  writeLines(path.join(dir, 'events-2026-07.log'), [
+    { at: '2026-07-01T01:00:00.000Z', type: 'review.triggered', actor: 'U1', channelId: 'D1', prCount: 1 },
+    { at: '2026-07-02T01:00:00.000Z', type: 'review.triggered', actor: 'U1', channelId: 'D1', prCount: 2 },
+    { at: '2026-07-03T01:00:00.000Z', type: 'review.triggered', actor: 'U1', channelId: 'D1', prCount: 1 },
+    posted('2026-07-04T01:00:00.000Z', 10_000, 0, 'CHANGES_REQUESTED'),
+    posted('2026-07-05T01:00:00.000Z', 20_000, 2, 'COMMENTED'),
+    posted('2026-07-06T01:00:00.000Z', 30_000, 4, 'COMMENT'),
+    // 08:59 on Aug 1 in UTC+8, still July in the partition's own UTC month.
+    posted('2026-07-31T23:59:59.000Z', 40_000, 10, 'COMMENTED'),
+    skipped('2026-07-07T01:00:00.000Z', 'mra-failed'),
+    skipped('2026-07-07T02:00:00.000Z', 'error'),
+    skipped('2026-07-07T03:00:00.000Z', 'review-incomplete'),
+    skipped('2026-07-07T04:00:00.000Z', 'busy'),
+    skipped('2026-07-07T05:00:00.000Z', 'busy'),
+    skipped('2026-07-07T06:00:00.000Z', 'prepare-failed'),
+    { at: '2026-07-08T01:00:00.000Z', type: 'review.approved', actor: 'U1', repo: 'acme/api', pr: 1, commit: 'c', reviewId: 1, approvalBasis: 'protected' },
+    { at: '2026-07-08T02:00:00.000Z', type: 'review.deduped', actor: 'U1', repo: 'acme/api', pr: 1, headSha: 'c', state: 'already-reviewed' },
+    { at: '2026-07-08T03:00:00.000Z', type: 'turn.processed', actor: 'U1', audience: 'tech', hadMraAsk: false, atomsInjected: 0 },
+    '{"at":"2026-07-09T00:00:00.000Z","type":"review.posted",',
+  ]);
+  writeLines(path.join(dir, 'events-2026-08.log'), [
+    posted('2026-08-02T00:00:00.000Z', 60_000, 3, 'CHANGES_REQUESTED'),
+    posted('2026-08-20T00:00:00.000Z', 99_000, 9, 'CHANGES_REQUESTED'),
+  ]);
+  writeLines(path.join(dir, 'dryrun-events-2026-07.log'), [posted('2026-07-10T00:00:00.000Z', 1, 1)]);
+  return dir;
+}
+
+function summary(repo, labels, extra = {}) {
+  const accepted = labels.accepted ?? 0;
+  const denominator = accepted + (labels.rejected ?? 0);
+  const full = { accepted: 0, rejected: 0, 'disputed-scope': 0, other: 0, unanswered: 0, ...labels };
+  return {
+    repo,
+    total_comments: Object.values(full).reduce((a, b) => a + b, 0),
+    classifier_failed: 0,
+    labels: full,
+    precision: { accepted, denominator, value: denominator ? accepted / denominator : null },
+    by_severity: {},
+    rejected_comments: [],
+    ...extra,
+  };
+}
+
+function feedbackFixture(repos) {
+  const dir = tmp();
+  for (const [name, body] of Object.entries(repos)) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, 'summary.json'), JSON.stringify(body));
+  }
+  fs.writeFileSync(path.join(dir, 'acme-api.log'), 'run log, not a repo\n');
+  return dir;
+}
+
+function run(args) {
+  // A UTC+8 clock, so bucketing by local time instead of UTC would show.
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, TZ: 'Asia/Taipei' } });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+function scorecard({ events, feedback, out, date }) {
+  const r = run(['--events', events, ...(feedback ? ['--feedback', feedback] : []), '--out', out, '--date', date]);
+  assert.equal(r.code, 0, r.stderr);
+  return { ...r, snapshot: JSON.parse(fs.readFileSync(path.join(out, `${date}.json`), 'utf8')) };
+}
+
+const monthOf = (snapshot, month) => snapshot.process.months.find((m) => m.month === month);
+
+test('groups review events by the UTC month of their timestamp, up to the end of the snapshot date', () => {
+  const { snapshot } = scorecard({ events: eventsFixture(), out: tmp(), date: '2026-08-10' });
+  assert.deepEqual(snapshot.process.months.map((m) => [m.month, m.posted, m.complete]), [
+    ['2026-06', 1, true],
+    ['2026-07', 4, true],
+    ['2026-08', 1, false],
+  ]);
+  assert.equal(snapshot.process.malformedLines, 1);
+});
+
+test('reports interpolated percentiles, the CHANGES_REQUESTED share, and every review event count', () => {
+  const july = monthOf(scorecard({ events: eventsFixture(), out: tmp(), date: '2026-08-10' }).snapshot, '2026-07');
+  assert.equal(july.triggered, 3);
+  assert.deepEqual(july.durationMs, { n: 4, p50: 25_000, p90: 37_000 });
+  assert.deepEqual(july.comments, { n: 4, p50: 3, p90: 8.2, max: 10 });
+  assert.deepEqual(july.changesRequested, { count: 1, n: 4 });
+  assert.equal(july.approved, 1);
+  assert.equal(july.deduped, 1);
+});
+
+test('sorts skip reasons into failure, capacity, and other', () => {
+  const july = monthOf(scorecard({ events: eventsFixture(), out: tmp(), date: '2026-08-10' }).snapshot, '2026-07');
+  assert.deepEqual(july.skipped, {
+    failure: { total: 3, reasons: { error: 1, 'mra-failed': 1, 'review-incomplete': 1 } },
+    capacity: { total: 2, reasons: { busy: 2 } },
+    other: { total: 1, reasons: { 'prepare-failed': 1 } },
+  });
+});
+
+const codeChanged = (changed, unchanged, unknown) => ({
+  comments: changed + unchanged + unknown, changed, unchanged, unknown,
+  rate: changed + unchanged ? changed / (changed + unchanged) : null,
+  unknown_reasons: {}, by_severity: { HIGH: { comments: 1, changed: 1, unchanged: 0, unknown: 0, rate: 1 } }, by_label: {},
+});
+
+test('pools precision across repos and lists code_changed only where mra wrote it', () => {
+  const feedback = feedbackFixture({
+    acme__api: summary('acme/api', { accepted: 12, rejected: 3, unanswered: 5 }, { code_changed: codeChanged(4, 2, 1) }),
+    acme__web: summary('acme/web', { accepted: 4, rejected: 1, other: 1 }),
+    acme__cli: summary('acme/cli', { accepted: 1 }, { code_changed: codeChanged(2, 2, 0) }),
+  });
+  const { snapshot, stdout } = scorecard({ events: eventsFixture(), feedback, out: tmp(), date: '2026-08-10' });
+  assert.deepEqual(snapshot.quality.repos.map((r) => [r.repo, r.codeChanged?.changed]), [
+    ['acme/api', 4],
+    ['acme/cli', 2],
+    ['acme/web', undefined],
+  ]);
+  assert.deepEqual(snapshot.quality.total.precision, { accepted: 17, denominator: 21, value: 17 / 21 });
+  assert.equal(snapshot.quality.total.answered, 22);
+  assert.deepEqual(snapshot.quality.total.codeChanged, { comments: 11, changed: 6, unchanged: 4, unknown: 1, rate: 0.6 });
+  assert.match(stdout, /acme\/api：changed 4、unchanged 2、unknown 1，0\.67（4\/6，樣本不足，只看方向）/);
+  assert.doesNotMatch(stdout, /acme\/web：/);
+  assert.doesNotMatch(stdout, /by_severity/, 'only the headline counts are listed');
+});
+
+test('the trend table lists every snapshot by date and flags a ratio whose sample is under the threshold', () => {
+  const events = eventsFixture();
+  const out = tmp();
+  scorecard({
+    events, out, date: '2026-08-31',
+    feedback: feedbackFixture({ acme__api: summary('acme/api', { accepted: 8, rejected: 2 }) }),
+  });
+  const { stdout } = scorecard({
+    events, out, date: '2026-08-10',
+    feedback: feedbackFixture({ acme__api: summary('acme/api', { accepted: 20, rejected: 5 }, { code_changed: codeChanged(15, 5, 2) }) }),
+  });
+  const trend = stdout.slice(stdout.indexOf('趨勢'));
+  const rows = trend.split('\n').filter((l) => /^\| 2026-/.test(l));
+  assert.deepEqual(rows.map((r) => r.split('|')[1].trim()), ['2026-08-10', '2026-08-31']);
+  assert.match(rows[0], /0\.80（20\/25）/);
+  assert.doesNotMatch(rows[0], /0\.80（20\/25，樣本不足/);
+  assert.match(rows[1], /0\.80（8\/10，樣本不足，只看方向）/);
+  assert.match(rows[0], /\| 0\.75（15\/20） \|/, 'code_changed rate where the snapshot has it');
+  assert.match(rows[1], /\| — \|$/, 'and a dash where it does not');
+  assert.match(rows[0], /\| 2026-07 \|/, 'the comparison month is the last complete one');
+  assert.match(rows[0], /25s（n=4，樣本不足，只看方向）/);
+  assert.match(rows[0], /25%（1\/4，樣本不足，只看方向）/);
+});
+
+test('rerunning a date replaces that snapshot instead of adding a second row', () => {
+  const events = eventsFixture();
+  const out = tmp();
+  scorecard({ events, out, date: '2026-08-10' });
+  const { stdout } = scorecard({ events, out, date: '2026-08-10' });
+  assert.deepEqual(fs.readdirSync(out), ['2026-08-10.json']);
+  assert.equal(stdout.slice(stdout.indexOf('趨勢')).split('\n').filter((l) => /^\| 2026-/.test(l)).length, 1);
+});
+
+test('runs without a feedback directory and says the quality half is missing', () => {
+  const { snapshot, stdout } = scorecard({ events: eventsFixture(), out: tmp(), date: '2026-08-10' });
+  assert.equal(snapshot.quality, null);
+  assert.match(stdout, /未提供 review-feedback 目錄/);
+});
+
+test('refuses a malformed date or a summary that is not mra review-feedback output', () => {
+  const bad = run(['--events', eventsFixture(), '--out', tmp(), '--date', '2026-13-01']);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.stderr, /--date/);
+  const feedback = feedbackFixture({ acme__api: { hello: 'world' } });
+  const wrong = run(['--events', eventsFixture(), '--feedback', feedback, '--out', tmp(), '--date', '2026-08-10']);
+  assert.notEqual(wrong.code, 0);
+  assert.match(wrong.stderr, /acme__api/);
+});
