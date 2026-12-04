@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Monthly review scorecard for the Slack code-review gateway.
+  Runs scripts/review-scorecard-run.mjs on the 8th of each month. It covers the
+  previous UTC month: mra review-feedback for each repo the gateway posted a
+  review to, then a dated snapshot plus Markdown in ~/.pmk/review-scorecards.
+  The week of delay lets engineers reply to late-month comments and lets those
+  PRs merge; comments on PRs still open count as unknown.
+
+  Install:
+    cp scripts/review-scorecard.plist ~/Library/LaunchAgents/com.example.review-scorecard.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.review-scorecard.plist
+    launchctl kickstart gui/$(id -u)/com.example.review-scorecard   # optional: run once now
+  Inspect: tail ~/.pmk/logs/review-scorecard.err.log
+  Set the placeholder paths below for this machine. PATH needs `claude`
+  (review-feedback classifies replies with it), `gh`, `jq` and bash.
+  Record dated changes to compare against in ~/.pmk/review-scorecards/changes.tsv.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.review-scorecard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/node</string>
+    <string>/path/to/pm-workspace-kit/scripts/review-scorecard-run.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- The GitHub login the gateway posts its reviews as. -->
+    <key>REVIEW_SCORECARD_BOT_LOGIN</key><string>your-review-bot-login</string>
+    <!-- The gh account whose token can read those repos. -->
+    <key>REVIEW_SCORECARD_GH_USER</key><string>your-github-user</string>
+    <key>MRA_HOME</key><string>/path/to/multi-repo-agent</string>
+    <!-- Replace /path/to/claude/bin with the directory containing `claude`. -->
+    <key>PATH</key>
+    <string>/path/to/claude/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>/path/to/home</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Day</key><integer>8</integer><key>Hour</key><integer>5</integer><key>Minute</key><integer>17</integer></dict>
+  <key>StandardOutPath</key><string>/path/to/home/.pmk/logs/review-scorecard.out.log</string>
+  <key>StandardErrorPath</key><string>/path/to/home/.pmk/logs/review-scorecard.err.log</string>
+  <key>RunAtLoad</key><false/>
+</dict>
+</plist>

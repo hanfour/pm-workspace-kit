@@ -135,4 +135,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: node --test scripts/review-scorecard.test.mjs
+      - run: node --test scripts/review-scorecard.test.mjs scripts/review-scorecard-run.test.mjs

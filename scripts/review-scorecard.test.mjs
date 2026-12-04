@@ -194,6 +194,49 @@ test('the trend table lists every snapshot by date and flags a ratio whose sampl
   assert.match(rows[0], /25%（1\/4，樣本不足，只看方向）/);
 });
 
+test('shows the period each snapshot covers and lists the dated changes in changes.tsv', () => {
+  const out = tmp();
+  fs.writeFileSync(path.join(out, 'changes.tsv'), '# date\tchange\n2026-07-15\tteam review rules in the prompt\n\n');
+  const window = { since: '2026-07-01', until: '2026-08-01' };
+  const { stdout, snapshot } = scorecard({
+    events: eventsFixture(), out, date: '2026-08-10',
+    feedback: feedbackFixture({
+      acme__api: summary('acme/api', { accepted: 1 }, { window }),
+      acme__web: summary('acme/web', { accepted: 1 }, { window }),
+    }),
+  });
+  assert.deepEqual(snapshot.quality.windows, [window]);
+  assert.match(stdout, /留言期間：2026-07-01 至 2026-07-31/);
+  assert.match(stdout.split('\n').find((l) => l.startsWith('| 2026-08-10 |')), /^\| 2026-08-10 \| 2026-07-01 至 2026-07-31 \|/);
+  assert.match(stdout.slice(stdout.indexOf('### 改動紀錄')), /^- 2026-07-15：team review rules in the prompt$/m);
+});
+
+test('says the repos cover different periods instead of picking one, and shows a dash for no period', () => {
+  const out = tmp();
+  scorecard({ events: eventsFixture(), out, date: '2026-08-01', feedback: feedbackFixture({ acme__api: summary('acme/api', {}) }) });
+  const { stdout } = scorecard({
+    events: eventsFixture(), out, date: '2026-08-10',
+    feedback: feedbackFixture({
+      acme__api: summary('acme/api', {}, { window: { since: '2026-07-01', until: null } }),
+      acme__web: summary('acme/web', {}, { window: { since: '2026-07-02', until: '2026-08-01' } }),
+    }),
+  });
+  assert.match(stdout, /留言期間：各 repo 不同/);
+  const rows = stdout.slice(stdout.indexOf('趨勢')).split('\n').filter((l) => /^\| 2026-/.test(l));
+  assert.match(rows[0], /^\| 2026-08-01 \| — \|/);
+  assert.match(rows[1], /^\| 2026-08-10 \| 各 repo 不同 \|/);
+  assert.doesNotMatch(stdout, /### 改動紀錄/);
+});
+
+test('refuses a changes.tsv line that is not a date, a tab, and a description, before writing anything', () => {
+  const out = tmp();
+  fs.writeFileSync(path.join(out, 'changes.tsv'), '2026-07-15 no tab here\n');
+  const r = run(['--events', eventsFixture(), '--out', out, '--date', '2026-08-10']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /changes\.tsv line 1/);
+  assert.deepEqual(fs.readdirSync(out), ['changes.tsv']);
+});
+
 test('rerunning a date replaces that snapshot instead of adding a second row', () => {
   const events = eventsFixture();
   const out = tmp();

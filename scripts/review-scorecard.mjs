@@ -5,6 +5,10 @@
 //
 // Usage: review-scorecard.mjs [--events DIR] [--feedback DIR] [--out DIR]
 //                             [--date YYYY-MM-DD] [--min-sample N]
+//
+// An optional <out>/changes.tsv ("YYYY-MM-DD<TAB>change" per line, # for
+// comments) lists dated changes, so a reader can tell which snapshots come
+// before and after each one.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -164,6 +168,7 @@ function readSummary(dir, name) {
   const labels = Object.fromEntries(LABELS.map((l) => [l, s.labels[l] ?? 0]));
   return {
     repo: s.repo,
+    window: windowOf(s.window),
     totalComments: s.total_comments,
     answered: s.total_comments - labels.unanswered,
     classifierFailed: s.classifier_failed ?? 0,
@@ -172,6 +177,15 @@ function readSummary(dir, name) {
     ...(s.code_changed === undefined ? {} : { codeChanged: s.code_changed }),
   };
 }
+
+/** The comment period mra recorded (since inclusive, until exclusive); summaries older than that field have none. */
+function windowOf(raw) {
+  const day = (x) => (typeof x === 'string' && DATE_RE.test(x) ? x : null);
+  return raw && typeof raw === 'object' ? { since: day(raw.since), until: day(raw.until) } : null;
+}
+
+const distinctWindows = (repos) =>
+  [...new Map(repos.map((r) => [JSON.stringify(r.window), r.window])).values()];
 
 function summarizeQuality(dir) {
   const names = fs.readdirSync(dir, { withFileTypes: true })
@@ -182,6 +196,7 @@ function summarizeQuality(dir) {
   const headlines = repos.map((r) => codeChangedHeadline(r.codeChanged)).filter(Boolean);
   return {
     repos,
+    windows: distinctWindows(repos),
     total: {
       totalComments: sum(repos, (r) => r.totalComments),
       answered: sum(repos, (r) => r.answered),
@@ -204,6 +219,17 @@ function codeChangedHeadline(raw) {
 
 const withRate = (h) => ({ ...h, rate: h.changed + h.unchanged ? h.changed / (h.changed + h.unchanged) : null });
 
+function readChanges(out) {
+  const file = path.join(out, 'changes.tsv');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').flatMap((line, i) => {
+    if (!line.trim() || line.startsWith('#')) return [];
+    const m = /^(\d{4}-\d{2}-\d{2})\t(.*\S.*)$/.exec(line);
+    if (!m) throw new InputError(`${file} line ${i + 1} is not "YYYY-MM-DD<TAB>change": ${line}`);
+    return [{ date: m[1], change: m[2].trim() }];
+  }).sort((a, b) => a.date.localeCompare(b.date));
+}
+
 function readHistory(out) {
   return fs.readdirSync(out).filter((f) => SNAPSHOT_FILE_RE.test(f)).sort()
     .map((f) => readJson(path.join(out, f)))
@@ -216,6 +242,14 @@ const share = (count, n, min) => (n ? `${Math.round((100 * count) / n)}%（${cou
 const withN = (text, n, min) => (n ? `${text}（n=${n}${small(n, min)}）` : '—');
 const reasons = (b) => (b.total ? `${b.total}：${Object.entries(b.reasons).map(([r, c]) => `${r} ${c}`).join('、')}` : '0');
 const num = (x) => (x === null ? '—' : String(x));
+const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
+
+function period(windows) {
+  if (!windows?.length || (windows.length === 1 && windows[0] === null)) return '—';
+  if (windows.length > 1) return '各 repo 不同';
+  const { since, until } = windows[0];
+  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}`;
+}
 
 /**
  * 95% Wilson score interval for part/n. Two snapshots whose intervals overlap
@@ -269,7 +303,7 @@ function processSection(snapshot, min) {
 function qualitySection(quality, min) {
   if (!quality) return '未提供 review-feedback 目錄，這份快照沒有品質指標。';
   const row = (name, r) => [name, r.totalComments, r.answered, ...LABELS.map((l) => r.labels[l]), precisionCell(r.precision, min)];
-  const lines = [table(['repo', '留言', '已回覆', ...LABELS, 'precision'],
+  const lines = [`留言期間：${period(quality.windows)}`, '', table(['repo', '留言', '已回覆', ...LABELS, 'precision'],
     [...quality.repos.map((r) => row(r.repo, r)), row('合計', quality.total)])];
   const changed = quality.repos.filter((r) => r.codeChanged !== undefined);
   if (changed.length) {
@@ -287,6 +321,7 @@ function trendSection(history, min) {
     const q = s.quality?.total;
     return [
       s.date,
+      period(s.quality?.windows),
       m?.month ?? '—',
       m ? withN(sec(m.durationMs.p50), m.durationMs.n, min) : '—',
       m ? share(m.changesRequested.count, m.changesRequested.n, min) : '—',
@@ -297,11 +332,17 @@ function trendSection(history, min) {
       q?.codeChanged ? codeChangedCell(q.codeChanged, min) : '—',
     ];
   });
-  return table(['快照', '比較月份', '耗時 p50', 'CHANGES_REQUESTED', '失敗 / 貼出', '留言', '已回覆', 'precision',
+  return table(['快照', '留言期間', '比較月份', '耗時 p50', 'CHANGES_REQUESTED', '失敗 / 貼出', '留言', '已回覆', 'precision',
     '留言後改了程式碼'], rows);
 }
 
-function render(snapshot, history, min) {
+function changesSection(changes) {
+  if (!changes.length) return [];
+  return ['### 改動紀錄', '', ...changes.map((c) => `- ${c.date}：${c.change}`), '',
+    '要比較某項改動前後，只看留言期間整段落在改動日之前或之後的快照；跨過改動日的快照兩邊都有。', ''];
+}
+
+function render(snapshot, history, min, changes) {
   const s = snapshot.sources;
   return [
     `## Review 成績單 ${snapshot.date}`,
@@ -321,6 +362,7 @@ function render(snapshot, history, min) {
     '',
     trendSection(history, min),
     '',
+    ...changesSection(changes),
     `百分位數用線性內插（同 Excel PERCENTILE.INC）。比較月份是快照日期之前最後一個完整的 UTC 月份。precision 的 n 是 accepted + rejected。n 低於 ${min} 的數字標「${SMALL}」，不當結論。比例旁的 95% 區間（Wilson）若與另一次快照的區間重疊，代表兩者分不出差別，不能說是進步或退步。`,
   ].join('\n');
 }
@@ -329,6 +371,7 @@ function main() {
   const args = cli(process.argv.slice(2));
   const cutoffMs = Math.min(Date.parse(`${args.date}T00:00:00Z`) + DAY_MS, Date.now());
   const { files, events, malformedLines } = readEvents(args.events);
+  const changes = readChanges(args.out);
   const snapshot = {
     schema: SCHEMA,
     date: args.date,
@@ -342,7 +385,7 @@ function main() {
   const target = path.join(args.out, `${args.date}.json`);
   fs.writeFileSync(`${target}.tmp`, `${JSON.stringify(snapshot, null, 2)}\n`);
   fs.renameSync(`${target}.tmp`, target);
-  process.stdout.write(`${render(snapshot, readHistory(args.out), args.minSample)}\n`);
+  process.stdout.write(`${render(snapshot, readHistory(args.out), args.minSample, changes)}\n`);
 }
 
 try {
