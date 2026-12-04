@@ -23,15 +23,21 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 - **A posted approval is always audited.** A push landing right after the approve no longer turns it into an "unknown outcome" without a `review.approved` event; it is recorded and the reply warns that the approval covers the earlier commit only.
 - **No second review after a POST that landed.** When the review POST fails on the gateway's side, GitHub is asked whether it already holds that exact review before the run is reported as failed.
 - **One message when a restart interrupts a review**, instead of an interruption notice followed by a failure line.
+- **A review already on GitHub is never reported as failed.** A later bookkeeping error says the review was posted and that follow-up failed, instead of inviting a retry that would post a second one. When the progress message cannot be edited, the result is posted as a new message.
+- **Findings on lines outside the diff no longer sink the review.** GitHub rejects a whole review over one such inline comment. Those findings are now listed in the review body.
+- **A timed-out review is not run a second time.**
+- **An approve whose POST never landed frees itself.** Ten minutes after a timed-out approve, if GitHub still lists no approval, the next `approve` reply restores the offer and continues through the normal preflight. Before, the thread stayed locked until a file was renamed by hand.
 
 ### Added
 
 - **`review.skipped` carries a `detail`** (scrubbed, at most 300 characters), and a failed GitHub review post names the exit code, a timeout and the HTTP status.
+- **The new head is reviewed automatically, once,** when the PR gets a commit during the analysis. A branch that keeps moving is not chased.
+- **A trigger refused for lack of a slot is told when one is free,** in its own thread, with the PR named. It is a notice, not a queue: the review starts when the person asks again.
 - **`review.deduped` event** for a trigger answered with "already reviewed", "in progress" or "interrupted", and a `review.skipped` with reason `shutdown` for a review cut off by a restart. Before, a fifth of all triggers left no outcome in the event log.
 
 ### Tests
 
-cli 1424 → 1463 (+39).
+cli 1424 → 1480 (+56). The jq programs in `github.ts` are also run through the real `jq`.
 
 ### Operator note
 
