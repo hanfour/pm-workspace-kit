@@ -46,6 +46,7 @@ export function parseEscalate(response: string): EscalateRequest | undefined {
   if (!fence) return undefined;
   const body = fence[1];
   let repo: string | undefined;
+  let repoCandidates: string | undefined;
   let question: string | undefined;
   let reason: string | undefined;
   for (const rawLine of body.split("\n")) {
@@ -54,12 +55,24 @@ export function parseEscalate(response: string): EscalateRequest | undefined {
     const m = /^([a-z-]+)\s*:\s*(.+)$/.exec(line);
     if (!m) continue;
     const [, key, value] = m;
-    if (key === "repo" && repo === undefined) repo = safeRepoHint(value.trim());
-    else if (key === "question" && question === undefined) {
+    if (key === "repo" && repo === undefined) {
+      // One repo or none. Several names squeezed through safeRepoHint used to
+      // become one id that exists nowhere ("erposs-ui-v2superdsp-ui"), which
+      // then routed the escalation and broke the 🎫 issue path.
+      const candidates = value.split(/[\s,，、;；]+/).filter(Boolean);
+      if (candidates.length > 1) repoCandidates = candidates.join(", ");
+      else repo = safeRepoHint(value.trim());
+    } else if (key === "question" && question === undefined) {
       question = value.trim();
     } else if (key === "reason" && reason === undefined) reason = value.trim();
   }
   if (!question) return undefined;
+  // Kept for the people being tagged; safe to show because it is the model's
+  // own guess, never resolved or used as a path.
+  if (repoCandidates) {
+    const note = `可能相關的 repo：${repoCandidates.slice(0, 120)}`;
+    reason = reason ? `${reason}（${note}）` : note;
+  }
   return { repo, question, reason };
 }
 

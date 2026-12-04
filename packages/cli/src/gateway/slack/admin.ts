@@ -43,7 +43,8 @@ import { reviewStrategySummary } from "../review-policy";
 import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";
-import { readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
+import { appendGatewayEvent, readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
+import { claimThreadEscalation, listPendingEscalations } from "../session-store";
 import {
   logAdmin,
   extractUserId,
@@ -133,6 +134,7 @@ function helpText(): string {
     "• `/pmk admin audience example remove <biz|pm> <techForm>`",
     "• `/pmk admin audience example list [biz|pm]`",
     "• `/pmk admin escalation add <repo|default> @user`",
+    "• `/pmk admin escalation pending` / `close <channel:ts>` — 列出、關閉沒人回答的 escalation",
     "• `/pmk admin escalation remove <repo|default> @user`",
     "• `/pmk admin review provider <codex|claude|fallback|dual>`",
     "• `/pmk admin review strategy <standard|debate|personas>`",
@@ -243,9 +245,55 @@ function adminEscalation(
       }
       return { text: lines.join("\n") };
     }
+    case "pending":
+      return { text: pendingEscalationsText() };
+    case "close":
+      return closeEscalation(actor, scopeRaw);
     default:
-      return { text: ":x: usage: `/pmk admin escalation add|remove|list`" };
+      return { text: ":x: usage: `/pmk admin escalation add|remove|list|pending|close <channel:ts>`" };
   }
+}
+
+const DAY_MS = 86_400_000;
+const ESCALATION_ID_RE = /^([A-Z0-9]+):(\d+\.\d+)$/;
+
+/**
+ * Escalations still waiting for an answer, oldest first. Shown by id, age
+ * and repo only: the question may come from a private DM, and this reply can
+ * be read in another channel.
+ */
+function pendingEscalationsText(now: number = Date.now()): string {
+  const pending = [...listPendingEscalations()].sort((a, b) => a.pendingSince - b.pendingSince);
+  if (pending.length === 0) return "目前沒有等待回覆的 escalation。";
+  const lines = pending.map((esc) => {
+    const days = Math.floor((now - esc.pendingSince) / DAY_MS);
+    return `• \`${esc.channelId}:${esc.threadTs}\` 已等待 ${days} 天，repo：${esc.scope ?? "未指定"}`;
+  });
+  return [
+    `*等待回覆的 escalation（${pending.length}）*`,
+    ...lines,
+    "不會再有人回答的，用 `/pmk admin escalation close <id>` 關閉；關閉後該 thread 的回覆不會再被收進知識庫。",
+  ].join("\n");
+}
+
+/**
+ * Close an escalation nobody will answer. Without this an unanswered marker
+ * waited forever: nothing ever cleared it, and the audit's advice to "reject"
+ * it had no command behind it.
+ */
+function closeEscalation(actor: string, id: string | undefined): AdminSlashResult {
+  const m = id ? ESCALATION_ID_RE.exec(id) : null;
+  if (!m) return { text: ":x: usage: `/pmk admin escalation close <channel:ts>`（id 格式見 `pending`）" };
+  const [, channelId, threadTs] = m;
+  const esc = claimThreadEscalation(channelId, threadTs);
+  if (!esc) {
+    logAdmin(actor, "escalation.close", false, id, "not found");
+    return { text: `:x: 找不到等待中的 escalation \`${id}\`（可能已被回覆或已關閉）。` };
+  }
+  const ageDays = Math.floor((Date.now() - esc.pendingSince) / DAY_MS);
+  appendGatewayEvent({ type: "escalate.closed", actor, channelId, threadTs, scope: esc.scope, ageDays });
+  logAdmin(actor, "escalation.close", true, id);
+  return { text: `:white_check_mark: 已關閉 escalation \`${id}\`（等待了 ${ageDays} 天）。` };
 }
 
 // ────────────────── atoms ──────────────────

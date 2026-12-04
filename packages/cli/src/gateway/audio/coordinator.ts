@@ -550,7 +550,12 @@ export class AudioCoordinator {
     const ent = countHighEntropyTokens(answer);
     if (ent > 0) this.opts.onLog(`audio atom: ${ent} high-entropy token(s) — possible secret in summary`);
 
-    const firstLine = answer.split("\n").map((l) => l.trim()).find((l) => l.length > 0)?.slice(0, 200);
+    // The first line that says something: summaries open with a "## 重點"
+    // style heading, which as an atom summary told retrieval nothing.
+    const firstLine = answer.split("\n")
+      .map((l) => l.trim().replace(/^[-*]\s+/, ""))
+      .find((l) => l.length > 0 && !l.startsWith("#"))
+      ?.slice(0, 200);
     const atom: KnowledgeAtom = {
       id: generateAtomId(marker.title), createdAt: now(), scope: marker.scope,
       question, answer, summary: firstLine, tags: marker.tags,

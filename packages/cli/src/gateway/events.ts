@@ -80,6 +80,17 @@ export interface EscalateTriggeredEvent {
   scope?: string;
 }
 
+/** An admin closed an escalation that will not be answered. */
+export interface EscalateClosedEvent {
+  type: "escalate.closed";
+  actor: string;
+  channelId: string;
+  threadTs: string;
+  scope?: string;
+  /** How long it had been waiting, in days. */
+  ageDays: number;
+}
+
 /**
  * Emitted when an IT contributor reply lands and the absorber writes a
  * pending atom. `atomId` is omitted if absorption failed to land an
@@ -389,6 +400,7 @@ export type GatewayEvent =
   | MraAskEndEvent
   | TurnProcessedEvent
   | EscalateTriggeredEvent
+  | EscalateClosedEvent
   | EscalateAbsorbedEvent
   | GatewayPresenceEvent
   | GatewayDeployEvent
@@ -429,6 +441,7 @@ const EVENT_TYPE_TABLE: Record<GatewayEvent["type"], true> = {
   "mra-ask.end": true,
   "turn.processed": true,
   "escalate.triggered": true,
+  "escalate.closed": true,
   "escalate.absorbed": true,
   "gateway.online": true,
   "gateway.offline": true,
