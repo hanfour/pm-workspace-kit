@@ -80,6 +80,24 @@ export interface EscalateTriggeredEvent {
   scope?: string;
 }
 
+/** The one reminder posted to the tagged people of a waiting escalation. */
+export interface EscalateRemindedEvent {
+  type: "escalate.reminded";
+  channelId: string;
+  threadTs: string;
+  ageDays: number;
+}
+
+/** An escalation closed for want of an answer. `silent`: no notice was posted. */
+export interface EscalateExpiredEvent {
+  type: "escalate.expired";
+  channelId: string;
+  threadTs: string;
+  scope?: string;
+  ageDays: number;
+  silent: boolean;
+}
+
 /** An admin closed an escalation that will not be answered. */
 export interface EscalateClosedEvent {
   type: "escalate.closed";
@@ -401,6 +419,8 @@ export type GatewayEvent =
   | TurnProcessedEvent
   | EscalateTriggeredEvent
   | EscalateClosedEvent
+  | EscalateRemindedEvent
+  | EscalateExpiredEvent
   | EscalateAbsorbedEvent
   | GatewayPresenceEvent
   | GatewayDeployEvent
@@ -442,6 +462,8 @@ const EVENT_TYPE_TABLE: Record<GatewayEvent["type"], true> = {
   "turn.processed": true,
   "escalate.triggered": true,
   "escalate.closed": true,
+  "escalate.reminded": true,
+  "escalate.expired": true,
   "escalate.absorbed": true,
   "gateway.online": true,
   "gateway.offline": true,

@@ -290,3 +290,84 @@ describe("EscalationCoordinator.maybeAbsorbReply failure keeps the escalation re
     assert.ok(posts.some((p) => /再回覆一次/.test(p.text ?? "")));
   });
 });
+
+describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", () => {
+  const DAY = 86_400_000;
+  const NOW = Date.UTC(2026, 11, 4, 2, 0, 0);
+  beforeEach(() => {
+    process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-esc-sweep-"));
+  });
+  const seed = (threadTs: string, ageDays: number, extra: Record<string, unknown> = {}) =>
+    saveThreadEscalation({
+      channelId: "C-eng", threadTs, question: "where is the budget enforced?",
+      pendingSince: NOW - ageDays * DAY, mentionedUserIds: ["U-it"], askerUserId: "U-asker", ...extra,
+    });
+  const events = (type: string) => readGatewayEvents().filter((e) => e.type === type);
+
+  it("reminds the tagged people once, on day 3, in the thread", async () => {
+    seed("ts-r", 3.2);
+    const posts: Array<{ text?: string; thread_ts?: string }> = [];
+    const coord = makeCoordinator(posts);
+    await coord.sweepStale(NOW);
+    await coord.sweepStale(NOW + DAY);
+    const reminders = posts.filter((p) => /提醒/.test(p.text ?? ""));
+    assert.equal(reminders.length, 1, "one reminder, never a second");
+    assert.match(reminders[0]?.text ?? "", /<@U-it>/);
+    assert.equal(reminders[0]?.thread_ts, "ts-r");
+    assert.ok(loadThreadEscalation("C-eng", "ts-r"), "still pending after a reminder");
+    assert.equal(events("escalate.reminded").length, 1);
+  });
+
+  it("does nothing before day 3", async () => {
+    seed("ts-young", 2.5);
+    const posts: Array<{ text?: string }> = [];
+    await makeCoordinator(posts).sweepStale(NOW);
+    assert.equal(posts.length, 0);
+  });
+
+  it("closes on day 14 and tells the asker, without tagging the people who did not answer", async () => {
+    seed("ts-x", 14.1, { remindedAt: NOW - 10 * DAY });
+    const posts: Array<{ text?: string; thread_ts?: string }> = [];
+    await makeCoordinator(posts).sweepStale(NOW);
+    assert.equal(loadThreadEscalation("C-eng", "ts-x"), undefined);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0]?.text ?? "", /<@U-asker>/);
+    assert.match(posts[0]?.text ?? "", /14 天/);
+    assert.doesNotMatch(posts[0]?.text ?? "", /<@U-it>/);
+    const expired = events("escalate.expired");
+    assert.equal(expired.length, 1);
+    assert.equal((expired[0] as { silent?: boolean }).silent, false);
+  });
+
+  it("closes long-overdue ones silently: a notice months later would only confuse", async () => {
+    seed("ts-old", 40);
+    const posts: Array<{ text?: string }> = [];
+    await makeCoordinator(posts).sweepStale(NOW);
+    assert.equal(loadThreadEscalation("C-eng", "ts-old"), undefined);
+    assert.equal(posts.length, 0);
+    assert.equal((events("escalate.expired")[0] as { silent?: boolean }).silent, true);
+  });
+
+  it("a tagged person's reply after closing is acknowledged once and not absorbed", async () => {
+    seed("ts-late", 20);
+    const posts: Array<{ text?: string }> = [];
+    const coord = makeCoordinator(posts);
+    await coord.sweepStale(NOW);
+    const reply = () => coord.maybeAbsorbReply({
+      channelId: "C-eng", threadTs: "ts-late", contributorUserId: "U-it", answerText: "It's in CampaignGuard.",
+    });
+    assert.equal(await reply(), true);
+    assert.equal(await reply(), true);
+    assert.equal(loadAtoms({ promote: false }).length, 0, "a late answer is not saved as knowledge");
+    assert.equal(posts.filter((p) => /已結案/.test(p.text ?? "")).length, 1, "acknowledged once");
+  });
+
+  it("someone else replying in a closed thread is an ordinary message", async () => {
+    seed("ts-other", 20);
+    const coord = makeCoordinator([]);
+    await coord.sweepStale(NOW);
+    assert.equal(await coord.maybeAbsorbReply({
+      channelId: "C-eng", threadTs: "ts-other", contributorUserId: "U-someone", answerText: "hi",
+    }), false);
+  });
+});

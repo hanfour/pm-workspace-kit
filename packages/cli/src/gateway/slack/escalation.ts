@@ -29,7 +29,11 @@ import {
 } from "../config";
 import {
   claimThreadEscalation,
+  expireThreadEscalation,
+  listPendingEscalations,
+  loadExpiredEscalation,
   loadThreadEscalation,
+  saveExpiredEscalation,
   saveThreadEscalation,
   type ThreadEscalation,
 } from "../session-store";
@@ -63,6 +67,12 @@ export interface EscalationCoordinatorOptions {
   onLog: (msg: string) => void;
   llm: LlmProvider;
 }
+
+const DAY_MS = 86_400_000;
+/** When the tagged people get their one reminder. */
+const ESCALATION_REMIND_MS = 3 * DAY_MS;
+/** When an unanswered escalation closes. */
+const ESCALATION_EXPIRE_MS = 14 * DAY_MS;
 
 export class EscalationCoordinator {
   constructor(private readonly opts: EscalationCoordinatorOptions) {}
@@ -212,7 +222,7 @@ export class EscalationCoordinator {
     // consume the marker — we only claim once we know this contributor
     // was actually tagged.
     const peek = loadThreadEscalation(channelId, threadTs);
-    if (!peek) return false;
+    if (!peek) return this.acknowledgeLateReply(channelId, threadTs, contributorUserId);
     if (!peek.mentionedUserIds.includes(contributorUserId)) {
       // Random teammate replied; don't absorb. We only trust the
       // people pmk explicitly tagged.
@@ -312,6 +322,75 @@ export class EscalationCoordinator {
     }).catch((err) =>
       onLog(`post-absorb synthesis failed: ${(err as Error).message}`),
     );
+    return true;
+  }
+
+  /**
+   * Give a waiting escalation its ending. On day 3 the tagged people get one
+   * reminder; on day 14 the escalation closes and the asker is told, so nobody
+   * waits forever. Before this, every escalation ever raised (9 by 2026-12)
+   * waited indefinitely and none was answered.
+   *
+   * An escalation found long past its deadline (the backlog at rollout, or a
+   * gateway that was down for days) closes without a notice: a message months
+   * after the question confuses more than it helps.
+   */
+  async sweepStale(now: number = Date.now()): Promise<void> {
+    const { web, onLog } = this.opts;
+    for (const esc of listPendingEscalations()) {
+      const ageMs = now - esc.pendingSince;
+      const ageDays = Math.floor(ageMs / DAY_MS);
+      if (ageMs >= ESCALATION_EXPIRE_MS) {
+        const closed = expireThreadEscalation(esc.channelId, esc.threadTs);
+        if (!closed) continue; // answered or closed in the meantime
+        const silent = ageMs >= ESCALATION_EXPIRE_MS + DAY_MS;
+        appendGatewayEvent({ type: "escalate.expired", channelId: esc.channelId, threadTs: esc.threadTs, scope: esc.scope, ageDays, silent });
+        if (silent) continue;
+        const asker = esc.askerUserId ? `<@${esc.askerUserId}> ` : "";
+        await web.chat
+          .postMessage({
+            channel: esc.channelId,
+            thread_ts: esc.threadTs,
+            text: `${asker}這個問題 14 天內沒有得到回覆，已結案。如果還需要答案，請直接聯絡負責的同事。`,
+          })
+          .catch((err) => onLog(`escalation expiry notice failed: ${(err as Error).message}`));
+        continue;
+      }
+      if (ageMs >= ESCALATION_REMIND_MS && esc.remindedAt === undefined && esc.mentionedUserIds.length > 0) {
+        // Record first: a reminder must never be posted twice, even if the post fails.
+        saveThreadEscalation({ ...esc, remindedAt: now });
+        appendGatewayEvent({ type: "escalate.reminded", channelId: esc.channelId, threadTs: esc.threadTs, ageDays });
+        const tagged = esc.mentionedUserIds.map((u) => `<@${u}>`).join(" ");
+        await web.chat
+          .postMessage({
+            channel: esc.channelId,
+            thread_ts: esc.threadTs,
+            text: `${tagged} 提醒：這個問題已等待 ${ageDays} 天，方便時請直接回覆這個 thread，回覆會收進知識庫。第 14 天仍沒有回覆就會結案。`,
+          })
+          .catch((err) => onLog(`escalation reminder failed: ${(err as Error).message}`));
+      }
+    }
+  }
+
+  /**
+   * A tagged person answering after the escalation closed. Not absorbed: the
+   * question may have moved on, and an answer that auto-approves into the
+   * knowledge base two weeks late is how a wrong fact gets in. Acknowledged
+   * once, so the person knows the reply was seen and where it went.
+   * Returns true when the reply belonged to a closed escalation.
+   */
+  private async acknowledgeLateReply(channelId: string, threadTs: string, contributorUserId: string): Promise<boolean> {
+    const closed = loadExpiredEscalation(channelId, threadTs);
+    if (!closed || !closed.mentionedUserIds.includes(contributorUserId)) return false;
+    if (closed.lateReplyAckedAt !== undefined) return true;
+    saveExpiredEscalation({ ...closed, lateReplyAckedAt: Date.now() });
+    await this.opts.web.chat
+      .postMessage({
+        channel: channelId,
+        thread_ts: threadTs,
+        text: "謝謝回覆。這個問題已結案，這次的回覆不會收進知識庫；如果內容仍然正確且重要，可以請提問者重新發問。",
+      })
+      .catch((err) => this.opts.onLog(`late-reply notice failed: ${(err as Error).message}`));
     return true;
   }
 
