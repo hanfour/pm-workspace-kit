@@ -126,6 +126,18 @@ test('counts an :a: request that the gateway hands to the :cr: path as one trigg
   assert.equal(monthOf(scorecard({ events: dir, out: tmp(), date: '2026-08-10' }).snapshot, '2026-07').triggered, 5);
 });
 
+test('pairs an :a: handover across a month boundary, and skips an :a: that named no PR', () => {
+  const dir = tmp();
+  const trigger = (at, intent, prCount) => ({ at, type: 'review.triggered', actor: 'U1', channelId: 'D1', prCount, intent });
+  writeLines(path.join(dir, 'events-2026-07.log'), [
+    trigger('2026-07-10T01:00:00.000Z', 'approve', 0),
+    trigger('2026-07-31T23:59:59.998Z', 'approve', 1),
+  ]);
+  writeLines(path.join(dir, 'events-2026-08.log'), [trigger('2026-08-01T00:00:00.004Z', 'review', 1)]);
+  const { snapshot } = scorecard({ events: dir, out: tmp(), date: '2026-08-10' });
+  assert.deepEqual(snapshot.process.months.map((m) => [m.month, m.triggered]), [['2026-07', 0], ['2026-08', 1]]);
+});
+
 test('a snapshot dated in the future still treats the current month as unfinished', () => {
   const dir = tmp();
   const now = new Date();
@@ -207,7 +219,7 @@ test('shows the period each snapshot covers and lists the dated changes in chang
   });
   assert.deepEqual(snapshot.quality.windows, [window]);
   assert.match(stdout, /留言期間：2026-07-01 至 2026-07-31/);
-  assert.match(stdout.split('\n').find((l) => l.startsWith('| 2026-08-10 |')), /^\| 2026-08-10 \| 2026-07-01 至 2026-07-31 \|/);
+  assert.match(stdout.split('\n').find((l) => l.startsWith('| 2026-08-10 |')), /^\| 2026-08-10 \| 2026-07-01 至 2026-07-31（\d{4}-\d{2}-\d{2} 量測） \|/);
   assert.match(stdout.slice(stdout.indexOf('### 改動紀錄')), /^- 2026-07-15：team review rules in the prompt$/m);
 });
 
@@ -226,6 +238,36 @@ test('says the repos cover different periods instead of picking one, and shows a
   assert.match(rows[0], /^\| 2026-08-01 \| — \|/);
   assert.match(rows[1], /^\| 2026-08-10 \| 各 repo 不同 \|/);
   assert.doesNotMatch(stdout, /### 改動紀錄/);
+});
+
+test('names the classifier model and warns when snapshots in the trend used different ones', () => {
+  const out = tmp();
+  const feedback = (model) => feedbackFixture({ acme__api: summary('acme/api', { accepted: 1 }, { classifier_model: model }) });
+  const first = scorecard({ events: eventsFixture(), out, date: '2026-08-01', feedback: feedback('model-a') });
+  assert.match(first.stdout, /分類模型：model-a/);
+  assert.doesNotMatch(first.stdout, /不同的分類模型/);
+  const { stdout } = scorecard({ events: eventsFixture(), out, date: '2026-08-10', feedback: feedback(null) });
+  assert.match(stdout, /分類模型：CLI 預設（未固定）/);
+  assert.match(stdout, /歷次快照用了不同的分類模型（model-a、CLI 預設（未固定））/);
+});
+
+test('shows the day the quality numbers were measured beside their period', () => {
+  const window = { since: '2026-07-01', until: '2026-08-01' };
+  const { stdout, snapshot } = scorecard({
+    events: eventsFixture(), out: tmp(), date: '2026-08-10',
+    feedback: feedbackFixture({ acme__api: summary('acme/api', {}, { window }) }),
+  });
+  const measured = snapshot.generatedAt.slice(0, 10);
+  assert.match(stdout, new RegExp(`^\\| 2026-08-10 \\| 2026-07-01 至 2026-07-31（${measured} 量測） \\|`, 'm'));
+});
+
+test('a corrupt earlier snapshot fails the run before the new one is written', () => {
+  const out = tmp();
+  fs.writeFileSync(path.join(out, '2026-08-01.json'), '{not json');
+  const r = run(['--events', eventsFixture(), '--out', out, '--date', '2026-08-10']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /2026-08-01\.json/);
+  assert.deepEqual(fs.readdirSync(out), ['2026-08-01.json']);
 });
 
 test('refuses a changes.tsv line that is not a date, a tab, and a description, before writing anything', () => {
@@ -260,4 +302,10 @@ test('refuses a malformed date or a summary that is not mra review-feedback outp
   const wrong = run(['--events', eventsFixture(), '--feedback', feedback, '--out', tmp(), '--date', '2026-08-10']);
   assert.notEqual(wrong.code, 0);
   assert.match(wrong.stderr, /acme__api/);
+});
+
+test('writes the first snapshot into an output directory that does not exist yet', () => {
+  const out = path.join(tmp(), 'new', 'scorecards');
+  const { snapshot } = scorecard({ events: eventsFixture(), out, date: '2026-08-10' });
+  assert.equal(snapshot.date, '2026-08-10');
 });

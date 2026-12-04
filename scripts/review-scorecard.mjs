@@ -104,19 +104,22 @@ function categorize(skips) {
 }
 
 /**
- * `:a:` without an approve offer logs an approve trigger and then hands the same request to
- * the `:cr:` path, which logs a review trigger for it milliseconds later. Count that pair once.
+ * Triggers that are not a request of their own. `:a:` without an approve offer logs an approve
+ * trigger and then hands the same request to the `:cr:` path, which logs a review trigger for it
+ * milliseconds later, possibly in the next month; the pair counts once. An `:a:` that named no
+ * PR logs a trigger and stops, where a `:cr:` like it logs nothing.
  */
-function countRequests(triggers) {
+function nonRequests(events) {
+  const triggers = events.filter((e) => e.type === 'review.triggered');
   const handedOver = (a) => triggers.some((r) => {
     const gap = Date.parse(r.at) - Date.parse(a.at);
     return r.intent === 'review' && r.actor === a.actor && r.channelId === a.channelId
       && gap >= 0 && gap <= HANDOVER_WINDOW_MS;
   });
-  return triggers.filter((e) => !(e.intent === 'approve' && handedOver(e))).length;
+  return new Set(triggers.filter((e) => e.intent === 'approve' && (e.prCount === 0 || handedOver(e))));
 }
 
-function monthMetrics(month, events, cutoffMs) {
+function monthMetrics(month, events, cutoffMs, skipTriggers) {
   const of = (type) => events.filter((e) => e.type === type);
   const posted = of('review.posted');
   const durations = posted.map((e) => e.durationMs).filter(Number.isFinite);
@@ -125,7 +128,7 @@ function monthMetrics(month, events, cutoffMs) {
   return {
     month,
     complete: cutoffMs >= Date.UTC(y, m, 1),
-    triggered: countRequests(of('review.triggered')),
+    triggered: of('review.triggered').filter((e) => !skipTriggers.has(e)).length,
     posted: posted.length,
     durationMs: { n: durations.length, p50: roundInt(percentile(durations, 0.5)), p90: roundInt(percentile(durations, 0.9)) },
     comments: {
@@ -146,7 +149,8 @@ function summarizeProcess(events, cutoffMs) {
   // The UTC month of `at`, the same month the gateway partitions its log by.
   const monthKey = (e) => new Date(Date.parse(e.at)).toISOString().slice(0, 7);
   const months = [...new Set(review.map(monthKey))].sort();
-  return months.map((month) => monthMetrics(month, review.filter((e) => monthKey(e) === month), cutoffMs));
+  const skipTriggers = nonRequests(review);
+  return months.map((month) => monthMetrics(month, review.filter((e) => monthKey(e) === month), cutoffMs, skipTriggers));
 }
 
 const precisionOf = (accepted, denominator) => ({ accepted, denominator, value: denominator ? accepted / denominator : null });
@@ -169,6 +173,7 @@ function readSummary(dir, name) {
   return {
     repo: s.repo,
     window: windowOf(s.window),
+    classifierModel: typeof s.classifier_model === 'string' ? s.classifier_model : null,
     totalComments: s.total_comments,
     answered: s.total_comments - labels.unanswered,
     classifierFailed: s.classifier_failed ?? 0,
@@ -197,6 +202,7 @@ function summarizeQuality(dir) {
   return {
     repos,
     windows: distinctWindows(repos),
+    classifierModels: [...new Set(repos.map((r) => r.classifierModel))],
     total: {
       totalComments: sum(repos, (r) => r.totalComments),
       answered: sum(repos, (r) => r.answered),
@@ -231,6 +237,7 @@ function readChanges(out) {
 }
 
 function readHistory(out) {
+  if (!fs.existsSync(out)) return [];
   return fs.readdirSync(out).filter((f) => SNAPSHOT_FILE_RE.test(f)).sort()
     .map((f) => readJson(path.join(out, f)))
     .filter((s) => s.schema === SCHEMA);
@@ -244,12 +251,15 @@ const reasons = (b) => (b.total ? `${b.total}：${Object.entries(b.reasons).map(
 const num = (x) => (x === null ? '—' : String(x));
 const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 
-function period(windows) {
+/** The comment period, and the day its replies and merges were read: later reads see more of both. */
+function period(windows, generatedAt) {
   if (!windows?.length || (windows.length === 1 && windows[0] === null)) return '—';
   if (windows.length > 1) return '各 repo 不同';
   const { since, until } = windows[0];
-  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}`;
+  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}（${generatedAt.slice(0, 10)} 量測）`;
 }
+
+const modelName = (m) => m ?? 'CLI 預設（未固定）';
 
 /**
  * 95% Wilson score interval for part/n. Two snapshots whose intervals overlap
@@ -300,10 +310,11 @@ function processSection(snapshot, min) {
     '失敗', '容量', '其他略過', 'approve', '去重'], rows);
 }
 
-function qualitySection(quality, min) {
+function qualitySection(quality, generatedAt, min) {
   if (!quality) return '未提供 review-feedback 目錄，這份快照沒有品質指標。';
   const row = (name, r) => [name, r.totalComments, r.answered, ...LABELS.map((l) => r.labels[l]), precisionCell(r.precision, min)];
-  const lines = [`留言期間：${period(quality.windows)}`, '', table(['repo', '留言', '已回覆', ...LABELS, 'precision'],
+  const lines = [`留言期間：${period(quality.windows, generatedAt)}`,
+    `分類模型：${(quality.classifierModels ?? [null]).map(modelName).join('、')}`, '', table(['repo', '留言', '已回覆', ...LABELS, 'precision'],
     [...quality.repos.map((r) => row(r.repo, r)), row('合計', quality.total)])];
   const changed = quality.repos.filter((r) => r.codeChanged !== undefined);
   if (changed.length) {
@@ -321,7 +332,7 @@ function trendSection(history, min) {
     const q = s.quality?.total;
     return [
       s.date,
-      period(s.quality?.windows),
+      period(s.quality?.windows, s.generatedAt),
       m?.month ?? '—',
       m ? withN(sec(m.durationMs.p50), m.durationMs.n, min) : '—',
       m ? share(m.changesRequested.count, m.changesRequested.n, min) : '—',
@@ -334,6 +345,14 @@ function trendSection(history, min) {
   });
   return table(['快照', '留言期間', '比較月份', '耗時 p50', 'CHANGES_REQUESTED', '失敗 / 貼出', '留言', '已回覆', 'precision',
     '留言後改了程式碼'], rows);
+}
+
+function modelWarning(history) {
+  const models = [...new Set(history.filter((s) => s.quality?.repos?.length)
+    .flatMap((s) => s.quality.classifierModels ?? [null]))];
+  return models.length > 1
+    ? [`⚠️ 歷次快照用了不同的分類模型（${models.map(modelName).join('、')}），precision 換了量尺，不能直接比較。`, '']
+    : [];
 }
 
 function changesSection(changes) {
@@ -356,14 +375,15 @@ function render(snapshot, history, min, changes) {
     '',
     '### 品質（mra review-feedback）',
     '',
-    qualitySection(snapshot.quality, min),
+    qualitySection(snapshot.quality, snapshot.generatedAt, min),
     '',
     '### 趨勢（歷次快照）',
     '',
     trendSection(history, min),
     '',
+    ...modelWarning(history),
     ...changesSection(changes),
-    `百分位數用線性內插（同 Excel PERCENTILE.INC）。比較月份是快照日期之前最後一個完整的 UTC 月份。precision 的 n 是 accepted + rejected。n 低於 ${min} 的數字標「${SMALL}」，不當結論。比例旁的 95% 區間（Wilson）若與另一次快照的區間重疊，代表兩者分不出差別，不能說是進步或退步。`,
+    `百分位數用線性內插（同 Excel PERCENTILE.INC）。比較月份是快照日期之前最後一個完整的 UTC 月份。precision 的 n 是 accepted + rejected。n 低於 ${min} 的數字標「${SMALL}」，不當結論。比例旁的 95% 區間（Wilson）若與另一次快照的區間重疊，代表兩者分不出差別，不能說是進步或退步。留言期間後面是讀取回覆與合併狀態的日期，讀得越晚兩者累積越多、unknown 越少，量測日相差很多的快照不宜直接比較。`,
   ].join('\n');
 }
 
@@ -381,11 +401,15 @@ function main() {
     process: { malformedLines, months: summarizeProcess(events, cutoffMs) },
     quality: args.feedback ? summarizeQuality(args.feedback) : null,
   };
+  // Render first, so an unreadable earlier snapshot fails the run before this one is written.
+  const history = [...readHistory(args.out).filter((s) => s.date !== args.date), snapshot]
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const markdown = render(snapshot, history, args.minSample, changes);
   fs.mkdirSync(args.out, { recursive: true });
   const target = path.join(args.out, `${args.date}.json`);
   fs.writeFileSync(`${target}.tmp`, `${JSON.stringify(snapshot, null, 2)}\n`);
   fs.renameSync(`${target}.tmp`, target);
-  process.stdout.write(`${render(snapshot, readHistory(args.out), args.minSample, changes)}\n`);
+  process.stdout.write(`${markdown}\n`);
 }
 
 try {
