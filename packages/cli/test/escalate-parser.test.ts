@@ -25,4 +25,12 @@ describe("parseEscalate repo hint", () => {
     const r = parseEscalate("```escalate\nrepo: erp/./secret\nquestion: q\n```");
     assert.equal(r?.repo, "erp/secret");
   });
+  it("does not glue several repos into one id that does not exist", () => {
+    for (const hint of ["erp, oss-ui-v2, superdsp-ui", "erp oss-ui-v2", "erp、superdsp-ui", "erp;masa"]) {
+      const r = parseEscalate(fence(`repo: ${hint}\nquestion: q\nreason: why`));
+      assert.equal(r?.repo, undefined, hint);
+      assert.match(r?.reason ?? "", /erp/, "the candidates stay visible to the people tagged");
+    }
+  });
 });
+

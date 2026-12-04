@@ -38,6 +38,13 @@ describe("AudioCoordinator.fromApproval", () => {
     assert.ok(posts.some((p) => p.includes("已加進知識庫") && p.includes(atoms[0].id)));
   });
 
+  it("the atom summary is the first line of content, not a markdown heading", async () => {
+    writeAtomMarker({ threadKey: "C1:1.1", channelId: "C1", summaryTs: "9.9", uploaderId: "U1", scope: "general", title: "認證決議", tags: ["auth"],
+      summaryText: "## 重點\n\n- 決議採 OAuth，下週切換。\n## 待辦\n- 更新文件", at: Date.now() });
+    await coord({ posts: [], ephem: [] }).fromApproval({ channelId: "C1", messageTs: "9.9", reactorUserId: "U1" });
+    assert.equal(loadAtoms({ scope: "general" })[0]?.summary, "決議採 OAuth，下週切換。");
+  });
+
   it("non-uploader non-admin → ephemeral note, no save", async () => {
     const posts: string[] = [], ephem: string[] = [];
     marker();

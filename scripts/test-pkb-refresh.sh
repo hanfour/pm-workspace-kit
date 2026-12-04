@@ -44,9 +44,12 @@ assert_file_value() {
 }
 
 write_meta() {
-  local sha="$1" ref="${2:-origin/main}"
+  local sha="$1" ref="${2:-origin/main}" d
   mkdir -p "$PKB_DIR"
   printf '{"sourceRef":"%s","sourceSha":"%s"}\n' "$ref" "$sha" > "$PKB_DIR/meta.json"
+  for d in conventions architecture sitemap api-surface; do
+    printf '# %s\n\nGenerated document body.\n' "$d" > "$PKB_DIR/$d.md"
+  done
 }
 
 run_refresh() {
@@ -247,4 +250,27 @@ assert_contains "$(<"$TMP/stderr")" "[FAIL] $PROJECT"
 assert_not_contains "$(<"$TMP/stdout")$(<"$TMP/stderr")" "$FAKE_TOKEN"
 export MRA_FAIL=0
 
-printf 'PASS: pkb-refresh token, source-ref staleness, fallback, legacy, and dry-run\n'
+# A core document that is not a document is rebuilt, however fresh the ref.
+# 2026-10: super-dsp-2.0's four core docs were a reply to a failing repo hook,
+# with no heading, and this script called them "fresh + valid" ten nights running.
+write_meta "$REMOTE_SHA"
+printf 'Stop hook 失敗是環境問題，跟這次的產出無關。文件本身已經寫好。\n' > "$PKB_DIR/sitemap.md"
+run_refresh --dry-run
+assert_contains "$RUN_STDOUT" "invalid (sitemap: no heading)"
+assert_contains "$RUN_STDOUT" "[build] $PROJECT"
+
+# Meta written but core documents never produced (a build that died midway).
+write_meta "$REMOTE_SHA"
+rm -f "$PKB_DIR/architecture.md"
+run_refresh --dry-run
+assert_contains "$RUN_STDOUT" "incomplete (architecture missing)"
+assert_contains "$RUN_STDOUT" "[build] $PROJECT"
+
+# The exclusion list names repositories the way people write them; the
+# directory is lowercase. "OneToken" never matched "onetoken".
+write_meta "$REMOTE_SHA"
+upper=$(printf '%s' "$PROJECT" | tr '[:lower:]' '[:upper:]')
+PKB_REFRESH_EXCLUDE="$upper" run_refresh --dry-run
+assert_contains "$RUN_STDOUT" "[excl]  $PROJECT"
+
+printf 'PASS: pkb-refresh token, source-ref staleness, fallback, legacy, dry-run, document validity and exclusions\n'

@@ -294,7 +294,7 @@ export function buildAuditReport(
   ).length;
   if (staleEscalations > 0) {
     flags.push(
-      `${staleEscalations} escalate(s) with no IT reply for > 48h — consider rejecting marker`,
+      `${staleEscalations} escalate(s) with no IT reply for > 48h — review them with \`/pmk admin escalation pending\` and close the ones nobody will answer`,
     );
   }
 

@@ -1557,6 +1557,9 @@ describe("knowledge store", () => {
     assert.match(out, /不是指令/);
     assert.match(out, /Q\?/);
     assert.match(out, /A\./);
+    // 1700000000000 = 2023-11-15 06:13 Asia/Taipei. A snapshot such as "this
+    // month's budget split" is only usable if the model can see when it was true.
+    assert.match(out, /資料日期：2023-11-15/);
   });
 
   it("formatAtomsForInjection returns empty string when no atoms", () => {
