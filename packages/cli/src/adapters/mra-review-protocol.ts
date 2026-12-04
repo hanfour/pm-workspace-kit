@@ -5,6 +5,7 @@
  * shared spawn loop. Extracted so the parse/argv/env contract is unit-testable
  * and separate from the spawn machinery.
  */
+import { createHash } from "node:crypto";
 import { strippedChildEnv } from "./mra-env";
 
 export interface MraReviewResult {
@@ -24,6 +25,12 @@ export interface MraReviewResult {
    * can tell "retry, nothing was evaluated" from "the process failed".
    */
   incomplete?: boolean;
+  /**
+   * `false` when mra says a retry cannot change the outcome (the diff is over
+   * the model's input limit, the provider account is unusable). Absent means
+   * the caller's usual retry policy applies.
+   */
+  retryable?: false;
   stdout: string;
   stderr: string;
   reason?: string;
@@ -155,5 +162,104 @@ export function legacyReviewResult(
     blockerCount: undefined,
     protocolVersion: undefined,
     reason: incomplete ? "legacy mra did not emit a complete structured verdict" : raw.reason,
+  };
+}
+
+type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+type ProtocolFinding = { path: string; line: number; body: string; severity: Severity };
+
+export interface ProtocolArtifact {
+  schema?: string; protocolVersion?: string; requestId?: string; requestSha256?: string; artifactSha256?: string;
+  subject?: { headSha?: string; baseSha?: string }; producer?: { product?: string };
+  context?: { mode?: string; nativeRepositoryInstructions?: boolean };
+  providers?: Array<{ provider?: string; status?: string }>;
+  analysis?: { status?: string; verdict?: string };
+  findings?: unknown[]; blockerLedger?: unknown[]; errors?: unknown[];
+  summary?: unknown;
+}
+
+/**
+ * What a non-retryable mra failure code means for the person who asked.
+ * Kept here, next to the protocol, so the wording follows the codes mra emits.
+ */
+const NON_RETRYABLE_REASON: Record<string, string> = {
+  input_too_large: "PR 的 diff 太大，超過模型單次能讀的上限，無法自動 review；請拆小 PR 或改由人工 review",
+  provider_account: "codex 帳號目前無法使用（額度、權限或金鑰），需要 host 處理",
+};
+
+const findingIsValid = (f: unknown): f is ProtocolFinding => {
+  if (!f || typeof f !== "object") return false;
+  const v = f as Record<string, unknown>;
+  return typeof v.path === "string" && v.path.length > 0 && Number.isInteger(v.line) &&
+    typeof v.body === "string" && v.body.length > 0 && ["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(String(v.severity));
+};
+
+/**
+ * Judge an mra protocol-v1 artifact in two steps.
+ *
+ * Integrity first: is this the artifact for THIS request, untampered, from the
+ * sanitized codex path? Any failure there is "invalid", and the reason names
+ * the checks, because an approval may later rest on this artifact.
+ *
+ * Only then completeness. A well-formed artifact that says the analysis did not
+ * finish is not invalid: it is incomplete, and its `errors[0]` says why and
+ * whether a retry can help. Before this split both cases read "invalid or
+ * mismatched mra protocol artifact", which named neither an exhausted account
+ * nor a diff over the model's input limit.
+ */
+export function evaluateProtocolArtifact(
+  raw: { ok: boolean; stdout: string; stderr: string; reason?: string },
+  artifact: ProtocolArtifact,
+  expected: { requestId: string; requestSha256: string; headSha: string; baseSha: string },
+): MraReviewResult {
+  const { artifactSha256, ...unsigned } = artifact;
+  const findings = artifact.findings ?? [];
+  const validFindings = Array.isArray(findings) && findings.every(findingIsValid);
+  const blockers = validFindings ? (findings as ProtocolFinding[]).filter((f) => f.severity === "CRITICAL" || f.severity === "HIGH") : [];
+  const integrity: Array<[string, boolean]> = [
+    ["schema", artifact.schema === "io.mra.integration.review-result/v1" && artifact.protocolVersion === "1.0"],
+    ["requestId", artifact.requestId === expected.requestId],
+    ["requestSha256", artifact.requestSha256 === expected.requestSha256],
+    ["subject.headSha", artifact.subject?.headSha === expected.headSha],
+    ["subject.baseSha", artifact.subject?.baseSha === expected.baseSha],
+    ["artifactSha256", artifactSha256 === createHash("sha256").update(JSON.stringify(unsigned)).digest("hex")],
+    ["producer", artifact.producer?.product === "multi-repo-agent"],
+    ["context", artifact.context?.mode === "sanitized-untrusted" && artifact.context.nativeRepositoryInstructions === false],
+    ["providers", artifact.providers?.length === 1 && artifact.providers[0]?.provider === "codex"],
+    ["errors", Array.isArray(artifact.errors)],
+    ["findings", validFindings],
+    ["blockerLedger", Array.isArray(artifact.blockerLedger) && JSON.stringify(artifact.blockerLedger) === JSON.stringify(blockers)],
+  ];
+  const broken = integrity.filter(([, ok]) => !ok).map(([name]) => name);
+  if (broken.length > 0) return { ...raw, ok: false, incomplete: false, reason: `invalid mra protocol artifact (failed: ${broken.join(", ")})` };
+
+  const complete = artifact.analysis?.status === "complete" && artifact.providers?.[0]?.status === "complete" &&
+    (artifact.errors as unknown[]).length === 0 &&
+    ((artifact.analysis.verdict === "pass" && blockers.length === 0) || (artifact.analysis.verdict === "block" && blockers.length > 0));
+  if (!complete) {
+    const failure = ((artifact.errors as unknown[])[0] ?? {}) as { code?: unknown; retryable?: unknown; message?: unknown };
+    const detail = typeof failure.message === "string" ? failure.message.slice(0, 300) : undefined;
+    const code = typeof failure.code === "string" ? failure.code : undefined;
+    if (failure.retryable === false) {
+      const why = (code && NON_RETRYABLE_REASON[code]) ?? `mra 回報無法完成分析（${code ?? "unknown"}）`;
+      return { ...raw, ok: false, incomplete: false, retryable: false, reason: detail ? `${why}（mra: ${detail}）` : why };
+    }
+    return { ...raw, ok: false, incomplete: true, reason: detail ?? raw.reason ?? "mra protocol analysis incomplete" };
+  }
+
+  const status = artifact.analysis?.verdict === "block" ? "CHANGES_REQUESTED" : "COMMENT";
+  return {
+    ...raw,
+    ok: raw.ok,
+    status,
+    commentCount: findings.length,
+    blockerCount: blockers.length,
+    incomplete: false,
+    protocolVersion: "1.0",
+    artifactSha256,
+    analyzedHeadSha: expected.headSha,
+    summary: typeof artifact.summary === "string" ? artifact.summary : undefined,
+    findings: (findings as ProtocolFinding[]).map((f) => ({ path: f.path, line: f.line, body: f.body, severity: f.severity })),
+    reason: raw.ok ? undefined : raw.reason ?? "mra exited non-zero after a complete analysis",
   };
 }

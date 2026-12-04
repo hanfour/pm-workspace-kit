@@ -28,7 +28,9 @@ import { strippedChildEnv } from "./mra-env";
 export { strippedChildEnv } from "./mra-env";
 import {
   buildReviewArgv,
+  evaluateProtocolArtifact,
   legacyReviewResult,
+  type ProtocolArtifact,
   parseReviewStdout,
   reviewEnv,
   type MraReviewResult,
@@ -819,55 +821,8 @@ export async function runMraReview(
     try {
       const raw = await spawnMraCommand(binary, ["integration", "review", "--request", requestPath, "--result", resultPath, "--events", eventsPath], args.cwd, env, timeoutMs, opts.onProgress, args.signal);
       if (!existsSync(resultPath)) return { ...raw, ok: false, reason: raw.reason ?? "mra protocol result artifact missing" };
-      const artifact = JSON.parse(readFileSync(resultPath, "utf8")) as {
-        schema?: string; protocolVersion?: string; requestId?: string; requestSha256?: string; artifactSha256?: string;
-        subject?: { headSha?: string; baseSha?: string }; producer?: { product?: string };
-        context?: { mode?: string; nativeRepositoryInstructions?: boolean };
-        providers?: Array<{ provider?: string; status?: string }>;
-        analysis?: { status?: string; verdict?: string };
-        findings?: unknown[]; blockerLedger?: unknown[]; errors?: unknown[];
-      };
-      const { artifactSha256, ...unsignedArtifact } = artifact;
-      const computedArtifactSha256 = createHash("sha256").update(JSON.stringify(unsignedArtifact)).digest("hex");
-      const findings = artifact.findings ?? [];
-      const findingIsValid = (f: unknown): f is { path: string; line: number; body: string; severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" } => {
-        if (!f || typeof f !== "object") return false;
-        const v = f as Record<string, unknown>;
-        return typeof v.path === "string" && v.path.length > 0 && Number.isInteger(v.line) &&
-          typeof v.body === "string" && v.body.length > 0 && ["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(String(v.severity));
-      };
-      const validFindings = Array.isArray(findings) && findings.every(findingIsValid);
-      const derivedBlockers = validFindings ? findings.filter((f) => f.severity === "CRITICAL" || f.severity === "HIGH") : [];
-      const ledgerMatches = Array.isArray(artifact.blockerLedger) && JSON.stringify(artifact.blockerLedger) === JSON.stringify(derivedBlockers);
-      const verdictMatches = artifact.analysis?.status === "complete" &&
-        ((artifact.analysis.verdict === "pass" && derivedBlockers.length === 0) ||
-         (artifact.analysis.verdict === "block" && derivedBlockers.length > 0));
-      const valid = artifact.schema === "io.mra.integration.review-result/v1" && artifact.protocolVersion === "1.0" &&
-        artifact.requestId === requestId && artifact.subject?.headSha === expectedHead && artifact.subject?.baseSha === baseSha &&
-        artifact.requestSha256 === requestSha256 && artifactSha256 === computedArtifactSha256 &&
-        artifact.producer?.product === "multi-repo-agent" && artifact.context?.mode === "sanitized-untrusted" &&
-        artifact.context.nativeRepositoryInstructions === false && artifact.providers?.length === 1 &&
-        artifact.providers[0]?.provider === "codex" && artifact.providers[0]?.status === "complete" &&
-        Array.isArray(artifact.errors) && artifact.errors.length === 0 && validFindings && ledgerMatches && verdictMatches;
-      if (!valid) return { ...raw, ok: false, reason: "invalid or mismatched mra protocol artifact" };
-      const blockers = derivedBlockers;
-      const complete = artifact.analysis?.status === "complete";
-      const status = artifact.analysis?.verdict === "pass" ? "COMMENT"
-        : artifact.analysis?.verdict === "block" ? "CHANGES_REQUESTED" : "COMMENT";
-      return {
-        ...raw,
-        ok: raw.ok && complete,
-        status,
-        commentCount: findings.length,
-        blockerCount: blockers.length,
-        incomplete: !complete,
-        protocolVersion: "1.0",
-        artifactSha256: artifact.artifactSha256,
-        analyzedHeadSha: expectedHead,
-        summary: typeof (artifact as { summary?: unknown }).summary === "string" ? (artifact as { summary: string }).summary : undefined,
-        findings: findings.map((f) => ({ path: f.path, line: f.line, body: f.body, severity: f.severity })),
-        reason: raw.ok && complete ? undefined : raw.reason ?? "mra protocol analysis incomplete",
-      };
+      const artifact = JSON.parse(readFileSync(resultPath, "utf8")) as ProtocolArtifact;
+      return evaluateProtocolArtifact(raw, artifact, { requestId, requestSha256, headSha: expectedHead, baseSha });
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }

@@ -93,7 +93,10 @@ export async function runMraReviewWithRetry(
   // PR would double the wait for the same likely outcome (mra-ask skips its
   // retry on a timeout for the same reason).
   const timedOut = !res.ok && (res.reason ?? "").includes("timed out");
-  if ((!res.ok || res.incomplete) && !timedOut && !opts.signal.aborted) {
+  // mra can say outright that a second run would end the same way (diff over
+  // the input limit, unusable provider account).
+  const hopeless = timedOut || res.retryable === false;
+  if ((!res.ok || res.incomplete) && !hopeless && !opts.signal.aborted) {
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
       : `失敗 — ${describeMraFailure(res).logDump}`;
