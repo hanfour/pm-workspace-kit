@@ -294,3 +294,15 @@ describe("postProtocolV1Review", () => {
   });
 });
 
+
+describe("runMraReviewWithRetry and failures marked not retryable", () => {
+  it("runs once when mra says a retry cannot help", async () => {
+    let calls = 0;
+    const gateway = { runMraReview: async () => { calls++; return failRes({ reason: "diff 太大", retryable: false }); } } as never;
+    const { retried } = await runMraReviewWithRetry(gateway, {} as never, {
+      onProgress: () => {}, onLog: () => {}, backoff: async () => {}, signal: new AbortController().signal, label: "review o/r#1",
+    });
+    assert.equal(calls, 1);
+    assert.equal(retried, false);
+  });
+});

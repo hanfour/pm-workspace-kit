@@ -14,9 +14,16 @@ export interface ReviewOutcome {
   blockerCount?: number;
   /** mra posted a neutral REVIEW_INCOMPLETE placeholder — the review never evaluated the PR. */
   incomplete?: boolean;
+  /** Why, when mra said. Shown with the incomplete notice. */
+  reason?: string;
   protocolVersion?: "1.0";
   artifactSha256?: string;
   analyzedHeadSha?: string;
+}
+
+/** mra's own reason when it gave one; the old generic guess otherwise. */
+function incompleteCause(res: ReviewOutcome): string {
+  return res.reason ? `mra：${res.reason.slice(0, 200)}` : "mra 回報 REVIEW_INCOMPLETE，可能 max-turns 截斷或 provider 呼叫失敗";
 }
 
 export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
@@ -49,7 +56,7 @@ export function reviewResultText(
   origin: "cr" | "a" = "cr",
 ): string {
   if (res.incomplete)
-    return `:warning: ${slug}#${ref.number} review 未完成（mra 回報 REVIEW_INCOMPLETE，未真正評估此 PR — 可能 max-turns 截斷或 provider 呼叫失敗）；已貼中性佔位，claim 已釋放，請重試 :cr:：${ref.url}`;
+    return `:warning: ${slug}#${ref.number} review 未完成（${incompleteCause(res)}），未真正評估此 PR；請重試 :cr:：${ref.url}`;
   const status = res.status ?? "COMMENT";
   const count = res.commentCount ?? 0;
   if (approvalEnabled && canConfirmApproveFromReview(res)) {
@@ -73,7 +80,7 @@ export function reviewResultText(
 export function approveResultText(slug: string, ref: PrRef, res: ReviewOutcome): string {
   const cc = res.commentCount ?? 0;
   if (res.incomplete)
-    return `:warning: 未 approve ${slug}#${ref.number} — review 未完成（mra 回報 REVIEW_INCOMPLETE，可能 max-turns 截斷或 provider 呼叫失敗），未做任何 approve；請重試 :a: 或手動 review：${ref.url}`;
+    return `:warning: 未 approve ${slug}#${ref.number} — review 未完成（${incompleteCause(res)}），未做任何 approve；請重試 :a: 或手動 review：${ref.url}`;
   if (res.status === "APPROVED")
     return `:white_check_mark: 已 approve ${slug}#${ref.number}（無重大問題；${cc} 則 minor 建議）：${ref.url}`;
   if (res.status === "CHANGES_REQUESTED")

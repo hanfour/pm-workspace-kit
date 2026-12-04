@@ -287,3 +287,74 @@ describe("legacyReviewResult", () => {
     assert.equal(res.reason, "mra exited with code=1");
   });
 });
+
+describe("evaluateProtocolArtifact", () => {
+  const expected = { requestId: "req-1", requestSha256: "r".repeat(64), headSha: "h".repeat(40), baseSha: "b".repeat(40) };
+  const raw = (ok: boolean) => ({ ok, stdout: "", stderr: "", reason: ok ? undefined : "mra exited with code=1" });
+  const sign = async (body: Record<string, unknown>) => {
+    const { createHash } = await import("node:crypto");
+    return { ...body, artifactSha256: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
+  };
+  const artifact = (over: Record<string, unknown> = {}) => sign({
+    schema: "io.mra.integration.review-result/v1", protocolVersion: "1.0",
+    requestId: expected.requestId, requestSha256: expected.requestSha256,
+    subject: { headSha: expected.headSha, baseSha: expected.baseSha },
+    producer: { product: "multi-repo-agent" },
+    context: { mode: "sanitized-untrusted", nativeRepositoryInstructions: false },
+    providers: [{ provider: "codex", status: "complete" }],
+    analysis: { status: "complete", verdict: "pass" },
+    findings: [], blockerLedger: [], summary: "ok", errors: [],
+    ...over,
+  });
+  const partial = (error: Record<string, unknown>) => artifact({
+    providers: [{ provider: "codex", status: "partial" }],
+    analysis: { status: "partial", verdict: "inconclusive" },
+    summary: "Review incomplete",
+    errors: [{ category: "provider", phase: "analysis", ...error }],
+  });
+
+  it("a complete artifact is a complete review", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const res = evaluateProtocolArtifact(raw(true), await artifact(), expected);
+    assert.equal(res.ok, true);
+    assert.equal(res.incomplete, false);
+    assert.equal(res.blockerCount, 0);
+  });
+
+  it("a tampered or mismatched artifact names the checks that failed", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const res = evaluateProtocolArtifact(raw(true), { ...(await artifact()), subject: { headSha: "x".repeat(40), baseSha: expected.baseSha } }, expected);
+    assert.equal(res.ok, false);
+    assert.equal(res.incomplete, false);
+    assert.match(res.reason ?? "", /invalid mra protocol artifact/);
+    assert.match(res.reason ?? "", /headSha/);
+    assert.match(res.reason ?? "", /artifactSha256/);
+  });
+
+  it("an honest partial artifact is incomplete and carries mra's reason", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const res = evaluateProtocolArtifact(raw(false), await partial({ code: "provider_unavailable", retryable: true, message: "503 Service Unavailable" }), expected);
+    assert.equal(res.ok, false);
+    assert.equal(res.incomplete, true);
+    assert.notEqual(res.retryable, false);
+    assert.match(res.reason ?? "", /503/);
+  });
+
+  it("an old-style partial artifact without a code is still incomplete", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const res = evaluateProtocolArtifact(raw(false), await partial({ code: "analysis_incomplete", retryable: true, message: "provider did not produce a complete review" }), expected);
+    assert.equal(res.incomplete, true);
+  });
+
+  it("a failure no retry can fix is a failure, marked not retryable, in words the user can act on", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const tooBig = evaluateProtocolArtifact(raw(false), await partial({ code: "input_too_large", retryable: false, message: "Input exceeds the maximum length of 1048576 characters" }), expected);
+    assert.deepEqual([tooBig.ok, tooBig.incomplete, tooBig.retryable], [false, false, false]);
+    assert.match(tooBig.reason ?? "", /diff 太大/);
+    assert.match(tooBig.reason ?? "", /1048576/);
+    const account = evaluateProtocolArtifact(raw(false), await partial({ code: "provider_account", retryable: false, message: "403 Forbidden: INSUFFICIENT_BALANCE" }), expected);
+    assert.deepEqual([account.ok, account.incomplete, account.retryable], [false, false, false]);
+    assert.match(account.reason ?? "", /host/);
+    assert.match(account.reason ?? "", /INSUFFICIENT_BALANCE/);
+  });
+});
