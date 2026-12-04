@@ -37,6 +37,7 @@ import {
   postProtocolV1Review,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
+import { pkbNeedsBuild } from "../review-workspace";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
@@ -399,8 +400,11 @@ export class ReviewRunner {
       // + the honest verdict cover it). One-time ~few-min cost the first time a
       // repo is reviewed (or after it goes stale).
       const mainClone = `${ctx.workspace}/${project}`;
-      if (ctx.review.providerMode === "claude" && gateway.pkbNeedsBuild(mainClone)) {
-        onLog(`pkb: ${project} 缺/過時 PKB — 先建(一次性,之後 review 又快又完整)`);
+      const pkb = ctx.review.providerMode === "claude"
+        ? await gateway.readMraPkbStatus({ project, cwd: ctx.workspace, token: ctx.token })
+        : undefined;
+      if (pkbNeedsBuild(pkb)) {
+        onLog(`pkb: ${project} PKB ${pkb!.state}（${pkb!.reason}）— 先建再 review`);
         const built = await gateway.runMraAnalyze(
           { project, cwd: ctx.workspace, token: ctx.token, signal: controller.signal },
           { onProgress: (line) => onLog(`mra analyze ${project}: ${line}`) },

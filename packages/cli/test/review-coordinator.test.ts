@@ -36,7 +36,7 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     teardownReviewClone: () => {},
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
     runMraAnalyze: async () => ({ ok: true, stdout: "", stderr: "" }),
-    pkbNeedsBuild: () => false,
+    readMraPkbStatus: async () => ({ state: "fresh", reason: "r" }),
     resolveRepoSlug: async () => "onead/OnePixel",
     ...over,
   } as unknown as ReviewGateway;
@@ -77,7 +77,7 @@ describe("ReviewCoordinator.fromReaction", () => {
     ] };
     let analyzed = false, builtBeforeReview = false;
     await coord(web, gw({
-      pkbNeedsBuild: () => true,
+      readMraPkbStatus: async () => ({ state: "missing", reason: "no PKB" }),
       runMraAnalyze: async () => { analyzed = true; return { ok: true, stdout: "", stderr: "" }; },
       runMraReview: async () => { builtBeforeReview = analyzed; return { ok: true, status: "APPROVED", stdout: "", stderr: "" }; },
     }), () => {}, { providerMode: "claude" }).fromReaction({ channelId: "C1", messageTs: "1.1", reactorUserId: "U1" });
@@ -92,7 +92,7 @@ describe("ReviewCoordinator.fromReaction", () => {
     ] };
     let analyzed = false;
     await coord(web, gw({
-      pkbNeedsBuild: () => false,
+      readMraPkbStatus: async () => ({ state: "fresh", reason: "r" }),
       runMraAnalyze: async () => { analyzed = true; return { ok: true, stdout: "", stderr: "" }; },
     })).fromReaction({ channelId: "C1", messageTs: "1.1", reactorUserId: "U1" });
     assert.equal(analyzed, false, "a fresh PKB must not be rebuilt");

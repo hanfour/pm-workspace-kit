@@ -6,9 +6,8 @@
 # .mra/pkb into the review checkout, so a fresh + valid PKB per active repo is
 # all the gateway needs.
 #
-# Idempotent: skips repos whose PKB is fresh + valid; (re)builds when the PKB is
-# missing, stale (source newer than PKB), or error-polluted (a pre-fix build that
-# saved an "Error: Reached max turns" string as a doc).
+# Idempotent: asks `mra pkb-status` for each repo and (re)builds when the PKB is
+# incomplete, invalid or stale, or missing on an active repo.
 #
 # Run on-demand:   bash scripts/pkb-refresh.sh [--dry-run]
 # Run via cron/launchd for (c) — see scripts/pkb-refresh.plist.
@@ -31,8 +30,8 @@ DRY_RUN=false
 
 [[ -x "$MRA" || -f "$MRA" ]] || { echo "pkb-refresh: mra not found at $MRA" >&2; exit 1; }
 
-# Keep the token in this shell only; pass it to git as an HTTP extraheader and
-# to mra analyze as MRA_GIT_FETCH_TOKEN.
+# Keep the token in this shell only; pass it to mra (pkb-status and analyze) as
+# MRA_GIT_FETCH_TOKEN, never in an argument.
 FETCH_TOKEN="${MRA_GIT_FETCH_TOKEN:-}"
 if [[ -z "$FETCH_TOKEN" && -n "${PKB_REFRESH_GH_USER:-}" ]]; then
   if token_from_gh=$(gh auth token --user "$PKB_REFRESH_GH_USER" 2>/dev/null) && [[ -n "$token_from_gh" ]]; then
@@ -43,97 +42,33 @@ if [[ -z "$FETCH_TOKEN" && -n "${PKB_REFRESH_GH_USER:-}" ]]; then
 fi
 unset MRA_GIT_FETCH_TOKEN
 
-github_https_url() {
-  local url="$1" repo
-  case "$url" in
-    git@github.com:*)
-      repo="${url#git@github.com:}"
-      repo="${repo%.git}"
-      [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-      printf 'https://github.com/%s.git' "$repo"
-      ;;
-    ssh://git@github.com/*)
-      repo="${url#ssh://git@github.com/}"
-      repo="${repo%.git}"
-      [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-      printf 'https://github.com/%s.git' "$repo"
-      ;;
-    https://github.com/*)
-      [[ "$url" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]] || return 1
-      printf '%s' "$url"
-      ;;
-    *) return 1 ;;
-  esac
-}
+# What state a PKB is in is mra's call (`mra pkb-status`), so this script, the
+# gateway and mra itself can no longer disagree. Until 2026-12 each had its own
+# check, and this one called two broken PKBs "fresh + valid" ten nights running.
+# What to DO about a state (rebuild now, or wait for activity) stays here.
+if ! bash "$MRA" --help 2>/dev/null | grep -q "pkb-status"; then
+  # An older mra treats an unknown command as project names and launches them.
+  echo "pkb-refresh: $MRA has no pkb-status command; update multi-repo-agent first" >&2
+  exit 1
+fi
 
-remote_commit() {
-  local dir="$1" url="$2" branch="$3" listing auth
+# Prints "<state><TAB><reason>". state is mra's (missing, incomplete, invalid,
+# stale, fresh, unknown) or "error" when mra could not be asked.
+pkb_state() {
+  local proj="$1" out
   if [[ -n "$FETCH_TOKEN" ]]; then
-    auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')
-    listing=$(GIT_CONFIG_COUNT=1 \
-      GIT_CONFIG_KEY_0='http.https://github.com/.extraheader' \
-      GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-      perl -e 'alarm shift; exec @ARGV' 15 git -C "$dir" ls-remote --exit-code --heads "$url" "refs/heads/$branch" 2>/dev/null) || return 1
+    out=$(MRA_WORKSPACE="$WORKSPACE" MRA_GIT_FETCH_TOKEN="$FETCH_TOKEN" bash "$MRA" pkb-status "$proj" --json 2>/dev/null)
   else
-    listing=$(perl -e 'alarm shift; exec @ARGV' 15 git -C "$dir" ls-remote --exit-code --heads "$url" "refs/heads/$branch" 2>/dev/null) || return 1
-  fi
-  [[ -n "$listing" ]] || return 1
-  printf '%s\n' "${listing%%[[:space:]]*}"
-}
-
-# Reason this repo needs a (re)build, or empty if it is fresh + valid.
-build_reason() {
-  local dir="$1"
-  local pkb="$dir/.mra/pkb"
-  [[ -f "$pkb/meta.json" ]] || { echo "missing"; return; }
-  local d f
-  for d in conventions architecture sitemap api-surface; do
-    f="$pkb/$d.md"
-    # meta.json is written when a build starts, so it alone does not mean the
-    # documents exist (awesome-dsp-ui had meta and no documents for months).
-    [[ -f "$f" ]] || { echo "incomplete ($d missing)"; return; }
-    if head -c 60 "$f" | grep -qiE "Error:|Reached max turns"; then
-      echo "error-polluted ($d)"; return
-    fi
-    # Same rule as mra's _pkb_valid_doc: a document has a markdown heading.
-    # Text without one is the model talking about something else.
-    grep -q '^#' "$f" || { echo "invalid ($d: no heading)"; return; }
-  done
-  local source_ref source_sha branch origin_url remote_url remote_sha local_note=""
-  source_ref=$(jq -r '.sourceRef // empty' "$pkb/meta.json" 2>/dev/null || true)
-  source_sha=$(jq -r '.sourceSha // empty' "$pkb/meta.json" 2>/dev/null || true)
-  if [[ "$source_ref" == origin/* && -n "$source_sha" ]]; then
-    branch="${source_ref#origin/}"
-    origin_url=$(git -C "$dir" remote get-url origin 2>/dev/null || true)
-    if [[ -n "$branch" ]] && remote_url=$(github_https_url "$origin_url"); then
-      if remote_sha=$(remote_commit "$dir" "$remote_url" "$branch"); then
-        if [[ "$remote_sha" != "$source_sha" ]]; then
-          echo "stale ($source_ref moved)"; return
-        fi
-        echo ""; return
-      fi
-      local_note="$source_ref ls-remote failed"
-    else
-      local_note="$source_ref remote check skipped for unsupported origin"
-    fi
-  fi
-  local pkb_mtime src_mtime
-  # GNU form first: GNU `stat -f` means "filesystem status", prints that to
-  # stdout and only then fails, which would corrupt the value. BSD `stat -c`
-  # fails cleanly with nothing on stdout.
-  pkb_mtime=$(stat -c %Y "$pkb/meta.json" 2>/dev/null || stat -f %m "$pkb/meta.json" 2>/dev/null || echo 0)
-  src_mtime=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
-  if [[ "$src_mtime" -gt "$pkb_mtime" ]]; then
-    if [[ -n "$local_note" ]]; then echo "stale ($local_note; local commit newer)"; else echo "stale"; fi
-    return
-  fi
-  if [[ -n "$local_note" ]]; then echo "fresh ($local_note; local commit rule)"; else echo ""; fi
+    out=$(MRA_WORKSPACE="$WORKSPACE" bash "$MRA" pkb-status "$proj" --json 2>/dev/null)
+  fi || { printf 'error\tmra pkb-status failed'; return; }
+  jq -r '[.state, .reason] | @tsv' <<<"$out" 2>/dev/null || printf 'error\tunreadable mra pkb-status output'
 }
 
 # Special repos to never auto-analyze (token/auth or sync-excluded; override via env).
 EXCLUDE="${PKB_REFRESH_EXCLUDE:-OneToken reqbot-slack}"
 
 targets=()
+status_errors=0
 for dir in "$WORKSPACE"/*/; do
   dir="${dir%/}"
   [[ -d "$dir/.git" ]] || continue
@@ -143,28 +78,35 @@ for dir in "$WORKSPACE"/*/; do
   case " $(printf '%s' "$EXCLUDE" | tr '[:upper:]' '[:lower:]') " in
     *" $(printf '%s' "$proj" | tr '[:upper:]' '[:lower:]') "*) echo "[excl]  $proj — excluded"; continue ;;
   esac
-  reason=$(build_reason "$dir")
+  IFS=$'\t' read -r state reason < <(pkb_state "$proj")
   last=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
   days=$(( ( $(date +%s) - last ) / 86400 ))
-  if [[ "$reason" == error-polluted* || "$reason" == invalid* || "$reason" == incomplete* || "$reason" == stale* ]]; then
-    # An existing PKB means this repo has been analyzed → it is reviewed; a bad
-    # one must be rebuilt regardless of how quiet its main branch is (a repo can
-    # have a quiet main but active PRs — e.g. finance-system-ui).
-    echo "[build] $proj — $reason"
-    targets+=("$proj")
-  elif [[ "$reason" == "missing" && "$days" -le "$MAX_AGE_DAYS" ]]; then
-    echo "[build] $proj — missing (active ${days}d)"
-    targets+=("$proj")
-  elif [[ -z "$reason" || "$reason" == fresh* ]]; then
-    echo "[skip]  $proj — ${reason:-PKB fresh + valid}"
-  else
-    echo "[skip]  $proj — $reason, main quiet (${days}d); raise PKB_REFRESH_ACTIVE_DAYS to include"
-  fi
+  case "$state" in
+    incomplete|invalid|stale)
+      # An existing PKB means this repo has been analyzed → it is reviewed; a bad
+      # one must be rebuilt regardless of how quiet its main branch is (a repo can
+      # have a quiet main but active PRs — e.g. finance-system-ui).
+      echo "[build] $proj — $state ($reason)"
+      targets+=("$proj") ;;
+    missing)
+      if [[ "$days" -le "$MAX_AGE_DAYS" ]]; then
+        echo "[build] $proj — missing (active ${days}d)"
+        targets+=("$proj")
+      else
+        echo "[skip]  $proj — missing, main quiet (${days}d); raise PKB_REFRESH_ACTIVE_DAYS to include"
+      fi ;;
+    fresh|unknown)
+      echo "[skip]  $proj — $state ($reason)" ;;
+    *)
+      echo "[warn]  $proj — ${reason:-no state from mra}" >&2
+      status_errors=$((status_errors + 1)) ;;
+  esac
 done
 
 echo "[plan] (re)build ${#targets[@]} repo(s) at concurrency $CONCURRENCY: ${targets[*]:-none}"
-$DRY_RUN && { echo "[dry-run] not building"; exit 0; }
-[[ ${#targets[@]} -eq 0 ]] && { echo "[refresh] nothing to do"; exit 0; }
+# A repo whose state could not be read is a failure of this run, not a skip.
+$DRY_RUN && { echo "[dry-run] not building"; [[ "$status_errors" -eq 0 ]]; exit; }
+[[ ${#targets[@]} -eq 0 ]] && { echo "[refresh] nothing to do"; [[ "$status_errors" -eq 0 ]]; exit; }
 
 # Bounded-concurrency batches (portable; no `wait -n` dependency).
 i=0
@@ -187,5 +129,7 @@ while [[ $i -lt ${#targets[@]} ]]; do
     if ! wait "$p"; then failed=$((failed + 1)); fi
   done
 done
-echo "[refresh] complete: $((${#targets[@]} - failed)) succeeded, $failed failed"
-[[ "$failed" -eq 0 ]]
+unread=""
+[[ "$status_errors" -gt 0 ]] && unread=", $status_errors without a state"
+echo "[refresh] complete: $((${#targets[@]} - failed)) succeeded, $failed failed$unread"
+[[ "$failed" -eq 0 && "$status_errors" -eq 0 ]]

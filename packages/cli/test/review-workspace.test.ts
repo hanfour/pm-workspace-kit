@@ -137,32 +137,18 @@ describe("prepareReviewClone", () => {
   });
 });
 
-describe("pkbNeedsBuild", () => {
-  const pkbDir = () => path.join(mainClone, ".mra", "pkb");
-  it("missing PKB → true", () => {
-    fs.rmSync(path.join(mainClone, ".mra"), { recursive: true, force: true });
-    assert.equal(pkbNeedsBuild(mainClone), true);
-  });
-  it("fresh + valid PKB → false", () => {
-    for (const d of ["conventions", "architecture", "sitemap", "api-surface"]) {
-      fs.writeFileSync(path.join(pkbDir(), `${d}.md`), "# Doc\n" + "real substantive content. ".repeat(6));
+describe("pkbNeedsBuild (what a review does with mra's PKB state)", () => {
+  it("builds first only when the PKB cannot be used as it is", () => {
+    for (const state of ["missing", "incomplete", "invalid"] as const) {
+      assert.equal(pkbNeedsBuild({ state, reason: "r" }), true, state);
     }
-    fs.writeFileSync(path.join(pkbDir(), "meta.json"), JSON.stringify({ project: "proj" })); // bump mtime to now
-    assert.equal(pkbNeedsBuild(mainClone), false);
   });
-  it("error-polluted core doc → true", () => {
-    fs.writeFileSync(path.join(pkbDir(), "conventions.md"), "Error: Reached max turns (5)\n");
-    assert.equal(pkbNeedsBuild(mainClone), true);
+  it("does not make the person wait for a usable or unknown PKB; the nightly refresh owns staleness", () => {
+    for (const state of ["stale", "fresh", "unknown"] as const) {
+      assert.equal(pkbNeedsBuild({ state, reason: "r" }), false, state);
+    }
   });
-  it("egregiously stale (PKB > 7 days old) → true", () => {
-    fs.utimesSync(path.join(pkbDir(), "meta.json"), new Date("2020-01-01"), new Date("2020-01-01"));
-    assert.equal(pkbNeedsBuild(mainClone), true);
-  });
-  it("mildly stale (recent PKB, newer commit) → false — nightly refresh handles drift, no per-review rebuild", () => {
-    fs.writeFileSync(path.join(mainClone, "b.txt"), "x\n");
-    g(mainClone, "add", "-A");
-    g(mainClone, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "more");
-    fs.writeFileSync(path.join(pkbDir(), "meta.json"), JSON.stringify({ project: "proj" })); // PKB just refreshed
-    assert.equal(pkbNeedsBuild(mainClone), false);
+  it("does not build when mra could not be asked", () => {
+    assert.equal(pkbNeedsBuild(undefined), false);
   });
 });

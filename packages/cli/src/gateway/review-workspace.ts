@@ -7,6 +7,7 @@
  * Verified constraints: project-path.sh (name must be workspace-contained),
  * review.sh (diff is local base...HEAD; HEAD must be the PR head).
  */
+import type { PkbStatus } from "../adapters/mra";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -37,34 +38,16 @@ function assertMetadataDirectory(cloneDir: string): void {
 }
 
 /**
- * True if the main clone's PKB should be (re)built before a review: it's missing,
- * error-polluted (a prior generator saved an "Error: Reached max turns" string as
- * a doc), or stale (the repo's latest commit is newer than the PKB). When false,
- * the existing PKB is good enough to copy into the review checkout. The gateway
- * builds it just-in-time so a review never runs without a PKB — which is what
- * otherwise makes the agents grep the whole codebase, hit --max-turns, and report
- * REVIEW_INCOMPLETE.
+ * Whether a review should build the PKB before it runs, given mra's verdict on
+ * it (`mra pkb-status`). Only when the PKB cannot be used as it is: a review
+ * without one greps the whole codebase, hits --max-turns and comes back
+ * REVIEW_INCOMPLETE. A stale PKB is still useful and the nightly refresh
+ * rebuilds it; making the person wait up to 15 minutes for that (the old
+ * "older than 7 days" rule) bought little. If mra could not be asked, review
+ * without building rather than guess.
  */
-export function pkbNeedsBuild(mainClone: string): boolean {
-  const pkb = path.join(mainClone, ".mra", "pkb");
-  if (!fs.existsSync(path.join(pkb, "meta.json"))) return true; // missing
-  for (const d of ["conventions", "architecture", "sitemap", "api-surface"]) {
-    const f = path.join(pkb, `${d}.md`);
-    if (fs.existsSync(f) && /Error:|Reached max turns/i.test(fs.readFileSync(f, "utf8").slice(0, 60))) {
-      return true; // error-polluted
-    }
-  }
-  // Only force a rebuild for EGREGIOUS staleness — a PKB older than the nightly
-  // refresh cadence (so the refresh isn't running, or this repo is new to it).
-  // Day-to-day drift is fine: a slightly-stale PKB still makes the review
-  // complete, and the launchd refresh rebuilds it nightly. Rebuilding on every
-  // new commit would run a full multi-agent `mra analyze` before EVERY review of
-  // an active repo — slow and wasteful.
-  try {
-    const ageDays = (Date.now() - fs.statSync(path.join(pkb, "meta.json")).mtimeMs) / 86_400_000;
-    if (ageDays > 7) return true; // egregiously stale
-  } catch { /* best-effort: if stat fails, don't force a rebuild */ }
-  return false;
+export function pkbNeedsBuild(status: PkbStatus | undefined): boolean {
+  return status !== undefined && (status.state === "missing" || status.state === "incomplete" || status.state === "invalid");
 }
 
 /**
