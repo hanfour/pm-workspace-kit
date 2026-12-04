@@ -10,6 +10,7 @@
 //
 // Env: REVIEW_SCORECARD_BOT_LOGIN  GitHub login the gateway posts reviews as (required)
 //      REVIEW_SCORECARD_GH_USER    gh account whose token reads those repos (default: gh's active account)
+//      REVIEW_SCORECARD_CLASSIFIER_MODEL  model that classifies replies; set it so every month uses the same one
 //      MRA_HOME                    default ~/multi-repo-agent
 //      PMK_GATEWAY_DIR             default ~/.pmk/gateway
 //      REVIEW_FEEDBACK_ROOT        default ~/.mra/review-feedback-runs
@@ -62,6 +63,7 @@ function config(argv, env) {
     date: values.date ?? localToday(),
     botLogin: env.REVIEW_SCORECARD_BOT_LOGIN,
     ghUser: env.REVIEW_SCORECARD_GH_USER || null,
+    classifierModel: env.REVIEW_SCORECARD_CLASSIFIER_MODEL || null,
     mraHome: env.MRA_HOME || path.join(home, 'multi-repo-agent'),
     events: env.PMK_GATEWAY_DIR || path.join(home, '.pmk', 'gateway'),
     feedbackRoot: env.REVIEW_FEEDBACK_ROOT || path.join(home, '.mra', 'review-feedback-runs'),
@@ -98,9 +100,9 @@ function ghToken(user) {
   return token;
 }
 
-function readWindow(file) {
+function readSummary(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')).window ?? null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     return null;
   }
@@ -113,12 +115,15 @@ function collect(cfg, repos, dir, env) {
     const name = repo.replace('/', '__');
     const out = path.join(dir, name);
     const r = spawnSync('bash', [script, '--repo', repo, '--bot-login', cfg.botLogin,
-      '--since', cfg.window.since, '--until', cfg.window.until, '--out', out], { encoding: 'utf8', env });
+      '--since', cfg.window.since, '--until', cfg.window.until,
+      ...(cfg.classifierModel ? ['--model', cfg.classifierModel] : []), '--out', out], { encoding: 'utf8', env });
     fs.writeFileSync(path.join(dir, `${name}.log`), `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? `${r.error.message}\n` : ''}`);
     if (r.status !== 0) return [`${repo}: review-feedback exited ${r.status ?? r.signal ?? r.error?.message}`];
-    const recorded = readWindow(path.join(out, 'summary.json'));
-    if (recorded?.since !== cfg.window.since || recorded?.until !== cfg.window.until)
+    const summary = readSummary(path.join(out, 'summary.json'));
+    if (summary?.window?.since !== cfg.window.since || summary?.window?.until !== cfg.window.until)
       return [`${repo}: ${script} does not record the window it covered; update ${cfg.mraHome}`];
+    if (summary.classifier_failed !== 0)
+      return [`${repo}: ${summary.classifier_failed} replies could not be classified (see ${path.join(out, 'classifier-failures')})`];
     return [];
   });
 }

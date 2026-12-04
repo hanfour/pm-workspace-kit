@@ -31,6 +31,8 @@
     <key>REVIEW_SCORECARD_BOT_LOGIN</key><string>your-review-bot-login</string>
     <!-- The gh account whose token can read those repos. -->
     <key>REVIEW_SCORECARD_GH_USER</key><string>your-github-user</string>
+    <!-- The model that classifies replies. Keep it fixed so months stay comparable. -->
+    <key>REVIEW_SCORECARD_CLASSIFIER_MODEL</key><string>your-classifier-model</string>
     <key>MRA_HOME</key><string>/path/to/multi-repo-agent</string>
     <!-- Replace /path/to/claude/bin with the directory containing `claude`. -->
     <key>PATH</key>

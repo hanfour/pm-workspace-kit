@@ -30,8 +30,8 @@ done
 mkdir -p "$out"
 window="\\"window\\":{\\"since\\":\\"$since\\",\\"until\\":\\"$until\\"},"
 [[ -z "\${STUB_NO_WINDOW:-}" ]] || window=""
-printf '{"repo":"%s",%s"total_comments":0,"classifier_failed":0,"labels":{},"precision":{"accepted":0,"denominator":0,"value":null}}' \\
-  "$repo" "$window" > "$out/summary.json"
+printf '{"repo":"%s",%s"total_comments":0,"classifier_failed":%s,"labels":{},"precision":{"accepted":0,"denominator":0,"value":null}}' \\
+  "$repo" "$window" "\${STUB_CLASSIFIER_FAILED:-0}" > "$out/summary.json"
 echo "Wrote review feedback for $repo"
 `;
 
@@ -116,6 +116,21 @@ test('writes no snapshot when any repo fails, and names it', () => {
   assert.match(r.stderr, /1 of 2 repos failed/);
   assert.match(r.stderr, /acme\/web: review-feedback exited 3/);
   assert.match(fs.readFileSync(path.join(f.feedback, '2026-11-01_2026-12-01', 'acme__web.log'), 'utf8'), /boom for acme\/web/);
+  assert.equal(fs.existsSync(f.out), false);
+});
+
+test('passes the classifier model through when one is set', () => {
+  const f = fixture();
+  assert.equal(run(f, WINDOW, { REVIEW_SCORECARD_CLASSIFIER_MODEL: 'fixed-model' }).code, 0);
+  assert.equal(calls(f).length, 2);
+  assert.ok(calls(f).every((c) => c.includes(' --model fixed-model ')), calls(f).join('\n'));
+});
+
+test('writes no snapshot when any reply could not be classified', () => {
+  const f = fixture();
+  const r = run(f, WINDOW, { STUB_CLASSIFIER_FAILED: '2' });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /acme\/api: 2 replies could not be classified/);
   assert.equal(fs.existsSync(f.out), false);
 });
 
