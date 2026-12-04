@@ -203,7 +203,22 @@ const withN = (text, n, min) => (n ? `${text}（n=${n}${small(n, min)}）` : '�
 const reasons = (b) => (b.total ? `${b.total}：${Object.entries(b.reasons).map(([r, c]) => `${r} ${c}`).join('、')}` : '0');
 const num = (x) => (x === null ? '—' : String(x));
 
-const ratio = (part, n, min) => (n ? `${(part / n).toFixed(2)}（${part}/${n}${small(n, min)}）` : '—（n=0）');
+/**
+ * 95% Wilson score interval for part/n. Two snapshots whose intervals overlap
+ * cannot be told apart, which is the honest reading of most month-to-month
+ * moves at these sample sizes (e.g. 0.34 of 230 vs 0.28 of 85).
+ */
+function wilson(part, n) {
+  const z = 1.96, p = part / n, z2n = (z * z) / n;
+  const centre = (p + z2n / 2) / (1 + z2n);
+  const half = (z * Math.sqrt(p * (1 - p) / n + z2n / (4 * n))) / (1 + z2n);
+  return [Math.max(0, centre - half), Math.min(1, centre + half)];
+}
+const ratio = (part, n, min) => {
+  if (!n) return '—（n=0）';
+  const [lo, hi] = wilson(part, n);
+  return `${(part / n).toFixed(2)}（${part}/${n}，95% 區間 ${lo.toFixed(2)}–${hi.toFixed(2)}${small(n, min)}）`;
+};
 const precisionCell = (p, min) => ratio(p.accepted, p.denominator, min);
 const codeChangedCell = (h, min) => ratio(h.changed, h.changed + h.unchanged, min);
 
@@ -292,7 +307,7 @@ function render(snapshot, history, min) {
     '',
     trendSection(history, min),
     '',
-    `百分位數用線性內插（同 Excel PERCENTILE.INC）。比較月份是快照日期之前最後一個完整的 UTC 月份。precision 的 n 是 accepted + rejected。n 低於 ${min} 的數字標「${SMALL}」，不當結論。`,
+    `百分位數用線性內插（同 Excel PERCENTILE.INC）。比較月份是快照日期之前最後一個完整的 UTC 月份。precision 的 n 是 accepted + rejected。n 低於 ${min} 的數字標「${SMALL}」，不當結論。比例旁的 95% 區間（Wilson）若與另一次快照的區間重疊，代表兩者分不出差別，不能說是進步或退步。`,
   ].join('\n');
 }
 

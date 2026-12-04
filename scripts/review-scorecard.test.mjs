@@ -142,7 +142,7 @@ test('pools precision across repos and lists code_changed only where mra wrote i
   assert.deepEqual(snapshot.quality.total.precision, { accepted: 17, denominator: 21, value: 17 / 21 });
   assert.equal(snapshot.quality.total.answered, 22);
   assert.deepEqual(snapshot.quality.total.codeChanged, { comments: 11, changed: 6, unchanged: 4, unknown: 1, rate: 0.6 });
-  assert.match(stdout, /acme\/api：changed 4、unchanged 2、unknown 1，0\.67（4\/6，樣本不足，只看方向）/);
+  assert.match(stdout, /acme\/api：changed 4、unchanged 2、unknown 1，0\.67（4\/6，95% 區間 0\.30–0\.90，樣本不足，只看方向）/);
   assert.doesNotMatch(stdout, /acme\/web：/);
   assert.doesNotMatch(stdout, /by_severity/, 'only the headline counts are listed');
 });
@@ -161,10 +161,10 @@ test('the trend table lists every snapshot by date and flags a ratio whose sampl
   const trend = stdout.slice(stdout.indexOf('趨勢'));
   const rows = trend.split('\n').filter((l) => /^\| 2026-/.test(l));
   assert.deepEqual(rows.map((r) => r.split('|')[1].trim()), ['2026-08-10', '2026-08-31']);
-  assert.match(rows[0], /0\.80（20\/25）/);
+  assert.match(rows[0], /0\.80（20\/25，95% 區間 0\.61–0\.91）/);
   assert.doesNotMatch(rows[0], /0\.80（20\/25，樣本不足/);
-  assert.match(rows[1], /0\.80（8\/10，樣本不足，只看方向）/);
-  assert.match(rows[0], /\| 0\.75（15\/20） \|/, 'code_changed rate where the snapshot has it');
+  assert.match(rows[1], /0\.80（8\/10，95% 區間 0\.49–0\.94，樣本不足，只看方向）/);
+  assert.match(rows[0], /\| 0\.75（15\/20，95% 區間 0\.53–0\.89） \|/, 'code_changed rate with its Wilson interval');
   assert.match(rows[1], /\| — \|$/, 'and a dash where it does not');
   assert.match(rows[0], /\| 2026-07 \|/, 'the comparison month is the last complete one');
   assert.match(rows[0], /25s（n=4，樣本不足，只看方向）/);
