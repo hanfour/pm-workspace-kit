@@ -83,14 +83,6 @@ describe("review-claim", () => {
     assert.equal(claimReview({ ...r, headSha: "def456" }), true);
   });
 
-  it("review and approve intents are separate claims for the same headSha", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
-    assert.equal(claimReview({ ...r, intent: "review" }), true);
-    assert.equal(claimReview({ ...r, intent: "review" }), false);
-    assert.equal(claimReview({ ...r, intent: "approve" }), true);
-    assert.equal(claimReview({ ...r, intent: "approve" }), false);
-  });
-
   // The whole point of the claim is "this exact commit is never reviewed
   // twice". Folding the PR's updatedAt into the key defeated that, because the
   // bot's OWN review post bumps updatedAt — as does any teammate comment. The
@@ -119,12 +111,8 @@ describe("review-claim", () => {
     assert.equal(reviewClaimKey({ ...r, contextVersion: "x" }), reviewClaimKey(r));
   });
 
-  it("still separates intents and SHAs", async () => {
+  it("still separates SHAs", async () => {
     const { reviewClaimKey } = await import("../src/gateway/review-claim");
-    assert.notEqual(
-      reviewClaimKey({ ...r, intent: "approve" }),
-      reviewClaimKey({ ...r, intent: "review" }),
-    );
     assert.notEqual(reviewClaimKey({ ...r, headSha: "def456" }), reviewClaimKey(r));
   });
 
@@ -156,12 +144,13 @@ describe("review-claim", () => {
       assert.equal(claimReview(r), true);
     });
 
-    // The approve key is the review key plus "__approve", so a naive prefix
-    // match would let an approve claim block an unrelated review claim.
-    it("an approve claim does not masquerade as a legacy review claim", async () => {
+    // Older versions wrote approve claims as the review key plus "__approve".
+    // Those files are still on disk, and a naive prefix match would let one
+    // block an unrelated review claim.
+    it("an approve claim left by an older version does not masquerade as a legacy review claim", async () => {
       const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
-      writeLegacy(reviewClaimKey({ ...r, intent: "approve" }), true);
-      assert.equal(claimReview(r), true, "review intent must be unaffected");
+      writeLegacy(`${reviewClaimKey(r)}__approve`, true);
+      assert.equal(claimReview(r), true, "the review claim must be unaffected");
     });
   });
 

@@ -5,8 +5,9 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
-import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, approveResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
+import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
+import { ensureReviewWorkspaceMeta } from "../src/gateway/review-workspace";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -33,7 +34,6 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     createPullRequestReview: async (a: { commitId: string; event: string }) => ({ reviewId: 98, state: a.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED", commitId: a.commitId, actor: "expected-bot" }),
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "proj"), baseRef: "main" }),
-    teardownReviewClone: () => {},
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
     runMraAnalyze: async () => ({ ok: true, stdout: "", stderr: "" }),
     readMraPkbStatus: async () => ({ state: "fresh", reason: "r" }),
@@ -1757,6 +1757,20 @@ describe("ReviewCoordinator forced rerun", () => {
     await c.rerunInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
     assert.equal(calls, 2);
   });
+
+  // `:a:` hands over to the same review. The handover dropped `forced`, so the
+  // admin's rerun was logged as forced and then answered "already reviewed".
+  it("forces the rerun in a thread that was started with `:a:` too", async () => {
+    const web = new FakeWebClient();
+    let calls = 0;
+    const c = coord(web, gw({ runMraReview: async () => { calls++; return { ok: true, status: "COMMENT", commentCount: 0, stdout: "", stderr: "" }; } } as unknown as Partial<ReviewGateway>));
+    const root = ":a: https://github.com/onead/OnePixel/pull/12";
+    await c.fromApproveMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: root });
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: root }] };
+    await c.rerunInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    assert.equal(calls, 2, "the same commit is reviewed again");
+    assert.ok(!web.posted.some((m) => /已經 review 過了|不重複審/.test(m.text ?? "")));
+  });
 });
 
 // 2026-08-14 live: `rerun` in a PUBLIC channel answered "這個 thread 沒有可重跑的
@@ -2135,26 +2149,6 @@ describe("review/approve result text (pure)", () => {
     assert.equal(canConfirmApproveFromReview({ status: "CHANGES_REQUESTED", commentCount: 1 }), false);
     assert.equal(canConfirmApproveFromReview({ status: "COMMENT", incomplete: true }), false);
   });
-  it("approveResultText: APPROVED → 已 approve", () => {
-    assert.match(approveResultText("onead/OnePixel", ref, { status: "APPROVED", commentCount: 1 } as never), /已 approve/);
-  });
-  it("approveResultText: CHANGES_REQUESTED → 未 approve / 已請求修改", () => {
-    assert.match(approveResultText("onead/OnePixel", ref, { status: "CHANGES_REQUESTED", commentCount: 2 } as never), /未 approve.*已請求修改/);
-  });
-  it("approveResultText: undefined status → informational, no false '發現重大問題'", () => {
-    const t = approveResultText("onead/OnePixel", ref, { status: undefined, commentCount: 0 } as never);
-    assert.doesNotMatch(t, /發現重大問題/);
-    assert.match(t, /確認是否已 approve|未回報 approve/);
-  });
-  it("approveResultText: REVIEW_INCOMPLETE → honest 未完成/未 approve/重試, NOT the ambiguous '確認是否已 approve'", () => {
-    // status reads COMMENT on the incomplete path — without the incomplete flag this
-    // would fall through to the misleading "請至 PR 確認是否已 approve" (the live bug).
-    const t = approveResultText("onead/OnePixel", ref, { status: "COMMENT", commentCount: 0, incomplete: true } as never);
-    assert.match(t, /未完成|REVIEW_INCOMPLETE/);
-    assert.match(t, /未 approve/);
-    assert.match(t, /重試|手動 review/);
-    assert.doesNotMatch(t, /確認是否已 approve/);
-  });
   it("reviewResultText: REVIEW_INCOMPLETE → honest 未完成 note, not a plain '已貼 review'", () => {
     const t = reviewResultText("onead/OnePixel", ref, { status: "COMMENT", commentCount: 0, incomplete: true } as never);
     assert.match(t, /未完成|REVIEW_INCOMPLETE/);
@@ -2432,6 +2426,44 @@ describe("ReviewCoordinator when the PR moves during the analysis", () => {
     assert.equal(state.runs, 2, "the automatic rerun happens once, not per push");
     const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     assert.ok(texts.some((t) => /未貼過期 review/.test(t)));
+  });
+
+  // The fake gateway above never touches the disk, so it cannot see what the
+  // rerun's working directory holds. This one runs against a real directory.
+  it("gives the rerun a complete workspace of its own and leaves none behind", async () => {
+    const mainWs = path.join(tmp, "ws");
+    fs.mkdirSync(path.join(mainWs, ".collab"), { recursive: true });
+    fs.writeFileSync(path.join(mainWs, ".collab", "repos.json"), "[]");
+    fs.writeFileSync(path.join(mainWs, ".collab", "dep-graph.json"), "{}");
+    const runsDir = path.join(tmp, ".pmk", "review-workspace", "runs");
+    const { state, gateway } = moving();
+    const analyse = gateway.runMraReview;
+    const metaWhenMraStarted: boolean[] = [];
+    const cwds: string[] = [];
+    const onDisk = {
+      ...gateway,
+      ensureReviewWorkspaceMeta,
+      // What `git clone` does: it creates the checkout and any missing parent.
+      prepareReviewClone: async (a: { reviewWorkspace: string; project: string }) => {
+        const cloneDir = path.join(a.reviewWorkspace, a.project);
+        fs.mkdirSync(cloneDir, { recursive: true });
+        return { ok: true as const, cloneDir, baseRef: "main" };
+      },
+      runMraReview: async (a: { cwd: string }, o: never) => {
+        cwds.push(a.cwd);
+        metaWhenMraStarted.push(fs.existsSync(path.join(a.cwd, ".collab", "repos.json")));
+        return analyse(a as never, o);
+      },
+    } as unknown as ReviewGateway;
+    const web = new FakeWebClient();
+    await cr(coord(web, onDisk));
+    const done = () => [...web.posted, ...web.updated].some((m) => /已完成 .*#12 review/.test(m.text ?? ""));
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setImmediate(r));
+    await settle();
+    assert.equal(state.runs, 2);
+    assert.deepEqual(metaWhenMraStarted, [true, true], "each run starts with the workspace metadata in place");
+    assert.notEqual(cwds[0], cwds[1], "the rerun does not reuse the first run's directory");
+    assert.deepEqual(fs.readdirSync(runsDir), [], "no run directory outlives its run");
   });
 });
 

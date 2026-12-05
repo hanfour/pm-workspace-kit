@@ -68,26 +68,6 @@ export function reviewResultText(
   return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則；未執行 GitHub approve）：${ref.url}`;
 }
 
-/**
- * Result line for a `:a:` approve. Incomplete first (a REVIEW_INCOMPLETE run posts a
- * neutral placeholder whose GitHub event reads COMMENT — without this branch it would
- * fall through to the misleading "請至 PR 確認是否已 approve"). Then three-way on the
- * mra status: the batch-fallback path (review.sh) posts individual comments and prints
- * NO `status:` line, so `status` is undefined there — we must NOT claim "發現重大問題 /
- * 未 approve" then, because GitHub may in fact have recorded an APPROVE. Point the user
- * to the PR instead of asserting a verdict we can't read.
- */
-export function approveResultText(slug: string, ref: PrRef, res: ReviewOutcome): string {
-  const cc = res.commentCount ?? 0;
-  if (res.incomplete)
-    return `:warning: 未 approve ${slug}#${ref.number} — review 未完成（${incompleteCause(res)}），未做任何 approve；請重試 :a: 或手動 review：${ref.url}`;
-  if (res.status === "APPROVED")
-    return `:white_check_mark: 已 approve ${slug}#${ref.number}（無重大問題；${cc} 則 minor 建議）：${ref.url}`;
-  if (res.status === "CHANGES_REQUESTED")
-    return `:no_entry: 未 approve ${slug}#${ref.number} — 發現重大問題，已請求修改（${cc} 則）：${ref.url}`;
-  return `:information_source: 已完成 ${slug}#${ref.number} review（GitHub 未回報 approve 狀態，${cc} 則；請至 PR 確認是否已 approve）：${ref.url}`;
-}
-
 /** Taipei-local `MM/DD HH:mm` — the zone everyone reading the thread is in. */
 function taipeiStamp(iso?: string): string | undefined {
   if (!iso) return undefined;
@@ -118,7 +98,6 @@ export function alreadyReviewedMessage(input: {
   slug: string;
   pr: number;
   headSha: string;
-  intent: "review" | "approve";
   /** Which command was typed; `:a:` delegates a review first, so it lands here too. */
   origin?: "cr" | "a";
   /** Outcome of the review that claimed this commit; absent for pre-upgrade claims. */
@@ -127,18 +106,14 @@ export function alreadyReviewedMessage(input: {
   approveOfferPending?: boolean;
   isAdmin?: boolean;
 }): string {
-  const { slug, pr, headSha, intent, prior } = input;
-  const isApprove = intent === "approve";
-  const what = isApprove ? "approve check" : "review";
+  const { slug, pr, headSha, prior } = input;
   const when = taipeiStamp(prior?.finalizedAt);
 
   const lede = when
-    ? `已在 ${when} 完成 ${what}`
+    ? `已在 ${when} 完成 review`
     : prior
-      ? `已完成 ${what}`
-      : isApprove
-        ? "已經執行過 approve check"
-        : "已經 review 過了";
+      ? "已完成 review"
+      : "已經 review 過了";
 
   const facts = [
     prior?.status,
@@ -150,12 +125,9 @@ export function alreadyReviewedMessage(input: {
 
   // The next step, in the order that matters: a waiting offer beats any advice
   // to push, because the work it is waiting on is already done.
-  const next =
-    input.approveOfferPending && !isApprove
-      ? "這個結果可以 approve — 要核准請在這個 thread 回覆 `approve`。"
-      : isApprove
-        ? "同一 commit 不重複 approve；要重新判斷請推新 commit 後再發 `:a:`。"
-        : "同一 commit 不重複審；有新的修改請 push 後再發 `:cr:`。";
+  const next = input.approveOfferPending
+    ? "這個結果可以 approve — 要核准請在這個 thread 回覆 `approve`。"
+    : "同一 commit 不重複審；有新的修改請 push 後再發 `:cr:`。";
   // Name the PR in the offered command. A bare `rerun` has to re-read the thread
   // root to learn which PR it means, and in a channel without `channels:history`
   // that read fails — which on 2026-08-14 left an admin holding a command this

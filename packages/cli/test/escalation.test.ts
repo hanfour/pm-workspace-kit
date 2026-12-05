@@ -348,18 +348,34 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
     assert.equal((events("escalate.expired")[0] as { silent?: boolean }).silent, true);
   });
 
-  it("a tagged person's reply after closing is acknowledged once and not absorbed", async () => {
+  it("a tagged person's first reply after closing gets the notice and is not absorbed", async () => {
     seed("ts-late", 20);
     const posts: Array<{ text?: string }> = [];
     const coord = makeCoordinator(posts);
     await coord.sweepStale(NOW);
-    const reply = () => coord.maybeAbsorbReply({
+    assert.equal(await coord.maybeAbsorbReply({
       channelId: "C-eng", threadTs: "ts-late", contributorUserId: "U-it", answerText: "It's in CampaignGuard.",
-    });
-    assert.equal(await reply(), true);
-    assert.equal(await reply(), true);
+    }), true, "the notice is the whole answer to the late reply");
     assert.equal(loadAtoms({ promote: false }).length, 0, "a late answer is not saved as knowledge");
-    assert.equal(posts.filter((p) => /已結案/.test(p.text ?? "")).length, 1, "acknowledged once");
+    assert.equal(posts.filter((p) => /已結案/.test(p.text ?? "")).length, 1);
+  });
+
+  // true tells the caller "handled, skip the normal conversation". Returning it
+  // for every later message left the tagged person unanswered in that thread
+  // for good: no notice (already sent) and no conversation either.
+  it("after the notice, the tagged person's messages in that thread are ordinary again", async () => {
+    seed("ts-late", 20);
+    const posts: Array<{ text?: string }> = [];
+    const coord = makeCoordinator(posts);
+    await coord.sweepStale(NOW);
+    const message = (answerText: string) => coord.maybeAbsorbReply({
+      channelId: "C-eng", threadTs: "ts-late", contributorUserId: "U-it", answerText,
+    });
+    await message("It's in CampaignGuard.");
+    assert.equal(await message("by the way, where is the rate limit set?"), false);
+    assert.equal(await message("anyone?"), false);
+    assert.equal(posts.filter((p) => /已結案/.test(p.text ?? "")).length, 1, "the notice is not repeated");
+    assert.equal(loadAtoms({ promote: false }).length, 0, "still not saved as knowledge");
   });
 
   it("someone else replying in a closed thread is an ordinary message", async () => {

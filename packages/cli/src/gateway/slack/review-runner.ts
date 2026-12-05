@@ -3,11 +3,12 @@
  * on shutdown.
  *
  * runOne is an acquire → work → release bracket: claim, in-flight
- * registration, progress bar, workspace clone. Its correctness protocol is
- * that every early exit passes through the `finally`, which reads `posted` to
- * decide whether the claim survives as an idempotency record or is released
- * for retry. That is why the bracket is NOT split — it moved whole, and the
- * state it owns (`inFlight`) moved with it.
+ * registration, progress bar, and the run's own workspace directory, which it
+ * creates and removes. A run never works in a directory another run made. Its
+ * correctness protocol is that every early exit passes through the `finally`,
+ * which reads `posted` to decide whether the claim survives as an idempotency
+ * record or is released for retry. That is why the bracket is NOT split — it
+ * moved whole, and the state it owns (`inFlight`) moved with it.
  */
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
@@ -28,7 +29,6 @@ import {
   reviewInProgressMessage,
   canConfirmApproveFromReview,
   reviewResultText,
-  approveResultText,
   describeMraFailure,
 } from "./review-messages";
 import {
@@ -37,7 +37,7 @@ import {
   postProtocolV1Review,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
-import { pkbNeedsBuild } from "../review-workspace";
+import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
@@ -173,14 +173,11 @@ export class ReviewRunner {
   }
 
   /**
-   * Shared per-PR pipeline for BOTH `:cr:` review and `:a:` approve. `mode`
-   * selects the only points that differ: the message verb, the progress-bar
-   * pacing (approve always runs the fast `standard` pass), the mra approve flags,
-   * and the result line. Everything else — project/slug/head resolution,
-   * public/allowlist guard, idempotent claim, in-flight registration for the
-   * shutdown drain, one-time PKB build, isolated clone prep, gh-actor identity
-   * verify, teardown — is identical, so a fix here lands on both paths at once
-   * (the reason not to keep two near-verbatim copies).
+   * The per-PR review pipeline: project/slug/head resolution, public/allowlist
+   * guard, idempotent claim, in-flight registration for the shutdown drain,
+   * one-time PKB build, isolated clone prep, gh-actor identity verify, analysis,
+   * post, teardown. `:a:` runs this same review (`origin: "a"`); the approval
+   * itself is ApproveFlow's and never passes through here.
    */
   async runOne(
     ref: PrRef,
@@ -188,27 +185,22 @@ export class ReviewRunner {
       channelId: string;
       threadTs: string;
       reactorUserId: string;
+      /** The operator's mra workspace. The run's own checkout lives elsewhere. */
       workspace: string;
-      reviewWorkspace: string;
       review: ReturnType<typeof resolveReviewConfig>;
       token?: string;
-      authorizedHeads?: Map<string, string>;
       forceRerun?: boolean;
       /** Which command the user typed; only affects wording. */
       origin?: "cr" | "a";
       /** Set on the one automatic rerun after the PR moved mid-analysis. */
       headChangeRerun?: boolean;
     },
-    mode: "review" | "approve",
   ): Promise<void> {
     const { gateway, onLog } = this.deps;
-    const isApprove = mode === "approve";
-    const verb = isApprove ? "approve" : "review";
-    // approve always runs the fast single-agent pass. :cr: must run the
-    // configured review strategy for the selected provider; mra is responsible
-    // for rejecting unsupported provider+strategy pairs explicitly.
+    // The configured review strategy for the selected provider; mra is
+    // responsible for rejecting unsupported provider+strategy pairs explicitly.
     // The progress-bar pacing MUST match the strategy actually run.
-    const strategy = effectiveMraReviewStrategy(ctx.review.strategy, ctx.review.providerMode, isApprove);
+    const strategy = effectiveMraReviewStrategy(ctx.review.strategy, ctx.review.providerMode, false);
     const slugDisplay = `${ref.owner}/${ref.repo}`;
 
     let progress: ReviewProgress | undefined = undefined;
@@ -243,8 +235,7 @@ export class ReviewRunner {
       await deliver(msg);
     };
 
-    // Every pre-claim guard (workspace, slug, head, approve-head authorisation,
-    // allowlist, visibility) lives in resolveReviewTarget. Refusals never reach
+    // Every pre-claim guard (workspace, slug, head, allowlist, visibility) lives in resolveReviewTarget. Refusals never reach
     // a claim, so a rejected PR does not burn one.
     const target = await resolveReviewTarget(ref, ctx, gateway);
     if (!target.ok) {
@@ -267,7 +258,6 @@ export class ReviewRunner {
       repo: slugRepo,
       pr: ref.number,
       headSha: head.sha,
-      intent: isApprove ? "approve" as const : "review" as const,
     };
     const projectKey = `${slugOwner}/${slugRepo}`;
     // Which of the three limits fired is decided in review-admission, so the
@@ -355,7 +345,6 @@ export class ReviewRunner {
           slug,
           pr: ref.number,
           headSha: head.sha,
-          intent: mode,
           origin: ctx.origin,
           prior: readFinalizedReview(claimRef),
           approveOfferPending: offerPending,
@@ -379,7 +368,7 @@ export class ReviewRunner {
     };
     this.inFlight.add(inflight);
 
-    const headline = `:mag: ${verb} ${slug}#${ref.number}`;
+    const headline = `:mag: review ${slug}#${ref.number}`;
     const progressTs = await this.replyWithTs(
       ctx.channelId, ctx.threadTs,
       `${headline}\n▱▱▱▱▱ 5%\n目前:準備工作區`,
@@ -392,6 +381,9 @@ export class ReviewRunner {
       : undefined;
 
     let posted = false;
+    // This run's private workspace. Only a path until the metadata is copied
+    // in below; the finally removes whatever exists there by then.
+    const reviewWorkspace = newReviewRunDir();
     try {
       // Ensure a fresh PKB on the main clone BEFORE prepareReviewClone copies it
       // into the review checkout. Without a PKB the review agents grep the whole
@@ -414,9 +406,10 @@ export class ReviewRunner {
         }
       }
 
+      gateway.ensureReviewWorkspaceMeta(ctx.workspace, reviewWorkspace);
       const prep = await gateway.prepareReviewClone({
         mainClone,
-        reviewWorkspace: ctx.reviewWorkspace,
+        reviewWorkspace,
         project,
         slug,
         pr: ref.number,
@@ -462,7 +455,7 @@ export class ReviewRunner {
 
       const t0 = Date.now();
       const mraArgs = buildReviewMraArgs({
-        reviewWorkspace: ctx.reviewWorkspace,
+        reviewWorkspace,
         project,
         pr: ref.number,
         strategy,
@@ -473,7 +466,7 @@ export class ReviewRunner {
         discussion,
       });
       const onProgress = (line: string) => {
-        onLog(`mra ${verb} ${slug}#${ref.number}: ${line}`);
+        onLog(`mra review ${slug}#${ref.number}: ${line}`);
         progress?.onLine(line);
       };
       // Invoke the backend with the transient-failure / REVIEW_INCOMPLETE retry
@@ -483,7 +476,7 @@ export class ReviewRunner {
         onLog,
         backoff: (ms, signal) => this.backoff(ms, signal),
         signal: controller.signal,
-        label: `${verb} ${slug}#${ref.number}`,
+        label: `review ${slug}#${ref.number}`,
       });
       // Incomplete is checked first: the adapter reports it with ok=false, so the
       // failure branch below would otherwise swallow it and tell the user the run
@@ -491,23 +484,19 @@ export class ReviewRunner {
       if (res.incomplete) {
         // Still REVIEW_INCOMPLETE after the retry: mra only posted a neutral
         // placeholder, so the PR was never actually evaluated. Do NOT finalize the
-        // per-commit claim (that would reject a same-commit re-:a: as "already
+        // per-commit claim (that would reject a same-commit retry as "already
         // reviewed" and make the "請重試" advice a dead end) — route through skip so
-        // the finally releases the claim, and report honestly instead of the
-        // misleading ambiguous-approve line.
-        onLog(`mra ${verb} ${slug}#${ref.number} REVIEW_INCOMPLETE${retried ? "（重試後仍）" : ""} — 釋放 claim 供重試`);
-        await skip(
-          "review-incomplete",
-          isApprove ? approveResultText(slug, ref, res) : reviewResultText(slug, ref, res),
-        );
+        // the finally releases the claim, and report honestly.
+        onLog(`mra review ${slug}#${ref.number} REVIEW_INCOMPLETE${retried ? "（重試後仍）" : ""} — 釋放 claim 供重試`);
+        await skip("review-incomplete", reviewResultText(slug, ref, res));
         return;
       }
       if (!res.ok) {
         const { detail, logDump } = describeMraFailure(res);
-        onLog(`mra ${verb} ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
+        onLog(`mra review ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
         await skip(
           "mra-failed",
-          `:warning: PR #${ref.number} ${verb} 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
+          `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
           [res.reason ?? "unknown", detail].filter(Boolean).join(" | "),
         );
         return;
@@ -527,7 +516,7 @@ export class ReviewRunner {
           // The PR moved while it was being analysed. The person asked for a
           // review of the PR, not of that commit, so review the new head once.
           // Only once: a branch under active pushing must not be chased.
-          const rerun = posting.reason === "review-head-changed" && !ctx.headChangeRerun && !isApprove;
+          const rerun = posting.reason === "review-head-changed" && !ctx.headChangeRerun;
           if (rerun) rerunForNewHead = true;
           await skip(posting.reason, rerun
             ? `:arrows_counterclockwise: PR #${ref.number} 在分析期間有新的 commit，改為 review 最新的 commit。`
@@ -551,7 +540,7 @@ export class ReviewRunner {
         status: res.status ?? "COMMENT",
         commentCount: res.commentCount ?? 0,
         blockerCount: res.blockerCount,
-        intent: mode,
+        intent: "review",
         providerMode: ctx.review.providerMode,
         strategy,
         headSha: head.sha,
@@ -570,7 +559,7 @@ export class ReviewRunner {
       // What the thread can actually accept, so the result line below never
       // invites an `approve` reply that would be refused.
       let offer: SaveOfferResult | undefined;
-      if (!isApprove && ctx.review.approval.enabled && canConfirmApproveFromReview(res)) {
+      if (ctx.review.approval.enabled && canConfirmApproveFromReview(res)) {
         offer = saveApprovalOffer(ctx.channelId, ctx.threadTs, {
           owner: slugOwner,
           repo: slugRepo,
@@ -583,11 +572,10 @@ export class ReviewRunner {
         });
       }
       const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
-      const resultText = isApprove
-        ? approveResultText(slug, ref, res)
-        : reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
-            !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
-          (offer ? approveOfferNote(offer) : "");
+      const resultText =
+        reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
+          !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
+        (offer ? approveOfferNote(offer) : "");
       await deliver(resultText);
     } catch (err) {
       if (posted) {
@@ -602,19 +590,28 @@ export class ReviewRunner {
       }
       await skip(
         "error",
-        `:warning: PR #${ref.number} ${verb} 例外：${(err as Error).message}`,
+        `:warning: PR #${ref.number} review 例外：${(err as Error).message}`,
         (err as Error).message,
       );
     } finally {
       progress?.dispose();
       this.inFlight.delete(inflight);
       if (!posted) releaseReview(claimRef);
-      gateway.teardownReviewClone({ reviewWorkspace: ctx.reviewWorkspace, project });
+      try {
+        removeReviewRunDir(reviewWorkspace);
+      } catch (err) {
+        // Not fatal to the review; the startup sweep removes what is left.
+        onLog(`review: could not remove ${reviewWorkspace}: ${(err as Error).message}`);
+      }
       // Neither during a shutdown: there is no slot to offer and no time to run.
       if (!controller.signal.aborted) {
-        // After the teardown above: the rerun needs the repo's single workspace.
-        if (rerunForNewHead) void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false }, mode);
-        else this.announceFreeSlots();
+        if (rerunForNewHead) {
+          // A run of its own: its own claim, slot and workspace. Detached, so
+          // a failure before its own error handling has nowhere else to go.
+          void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false }).catch((err) =>
+            onLog(`review: rerun of ${slug}#${ref.number} for the new commit failed: ${(err as Error).message}`),
+          );
+        } else this.announceFreeSlots();
       }
     }
   }

@@ -11,8 +11,6 @@
  * Also: on approval-confirmation reactions, routes to the approve-offer flow.
  */
 import * as fs from "node:fs";
-import { randomUUID } from "node:crypto";
-import * as path from "node:path";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
 import {
@@ -21,12 +19,10 @@ import {
   resolveReviewConfig,
   resolveGithubToken,
   resolveReviewGhToken,
-  reviewWorkspaceDir,
   isAdmin,
 } from "../config";
 import { appendGatewayEvent } from "../events";
 import { parsePrRefs } from "../pr-ref";
-import { type ApprovalOfferRef } from "../review-approval";
 import {
   resolveProjectByRemote as resolveProjectByRemoteImpl,
   runMraReview as runMraReviewImpl,
@@ -55,7 +51,6 @@ import {
 } from "../../adapters/github";
 import {
   prepareReviewClone as prepareReviewCloneImpl,
-  teardownReviewClone as teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta as ensureReviewWorkspaceMetaImpl,
 } from "../review-workspace";
 import { ApproveFlow } from "./review-approve-flow";
@@ -79,7 +74,6 @@ export {
   type ReviewOutcome,
   canConfirmApproveFromReview,
   reviewResultText,
-  approveResultText,
   describeMraFailure,
   threadReadFailedMessage,
 } from "./review-messages";
@@ -110,7 +104,6 @@ export interface ReviewGateway {
   findPostedReview: typeof findPostedReviewImpl;
   getPrDiffHunks: typeof getPrDiffHunksImpl;
   prepareReviewClone: typeof prepareReviewCloneImpl;
-  teardownReviewClone: typeof teardownReviewCloneImpl;
   ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
   readMraPkbStatus: typeof readMraPkbStatusImpl;
 }
@@ -132,7 +125,6 @@ export const realReviewGateway: ReviewGateway = {
   findPostedReview: findPostedReviewImpl,
   getPrDiffHunks: getPrDiffHunksImpl,
   prepareReviewClone: prepareReviewCloneImpl,
-  teardownReviewClone: teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,
   readMraPkbStatus: readMraPkbStatusImpl,
 };
@@ -265,7 +257,7 @@ export class ReviewCoordinator {
     });
   }
 
-  /** `:a:` REACTION on a message → fetch the message text, then approve. */
+  /** `:a:` REACTION on a message → fetch the message text, then review with approve intent. */
   async fromApproveReaction(args: {
     channelId: string;
     messageTs: string;
@@ -307,17 +299,20 @@ export class ReviewCoordinator {
     });
   }
 
-  /** Shared core for `:a:` approve: parse PR refs, then approve each (fail-soft). */
+  /**
+   * Shared core for `:a:`. It never approves: after the approval and admin
+   * gates it records the approve intent and runs the same review `:cr:` does.
+   * The approval itself only happens when an admin replies `approve` in the
+   * thread (see ApproveFlow).
+   */
   private async processApproveRequest(args: {
     channelId: string;
     threadTs: string;
     actorUserId: string;
     text: string;
-    offeredRefs?: ApprovalOfferRef[];
     forced?: boolean;
   }): Promise<void> {
     const { channelId, threadTs, actorUserId, text } = args;
-    const { gateway, onLog } = this.opts;
     const config = this.currentConfig();
     const review = resolveReviewConfig(config.review);
     if (!review.enabled) return;
@@ -329,88 +324,29 @@ export class ReviewCoordinator {
       await this.reply(channelId, threadTs, ":no_entry: GitHub approve 只能由 PMK admin 明確授權；`:cr:` review 仍可由一般使用者執行。");
       return;
     }
-    if (!args.offeredRefs) {
-      await this.reply(channelId, threadTs, ":mag: `:a:` 會先執行安全 review；完成且沒有 blocker 後，我會再請你於 thread 明確回覆 `approve`，不會直接核准。");
-      // Record the APPROVE intent before delegating. The delegated run audits
-      // itself as a review (that is what runs), so without this line an
-      // `:a:`-initiated run is indistinguishable from a plain `:cr:` after
-      // the fact — the audit could not answer "who asked to approve what".
-      appendGatewayEvent({
-        type: "review.triggered",
-        actor: actorUserId,
-        channelId,
-        prCount: parsePrRefs(text, { cap: review.maxPrsPerTrigger }).length,
-        intent: "approve",
-        providerMode: review.providerMode,
-        strategy: effectiveMraReviewStrategy(review.strategy, review.providerMode, true),
-        forced: args.forced,
-      });
-      await this.processReviewRequest({
-        channelId,
-        threadTs,
-        actorUserId,
-        text: text.replace(":a:", ":cr:"),
-        origin: "a",
-      });
-      return;
-    }
-
-    const workspace = config.mraWorkspace;
-    if (!workspace) {
-      onLog("review: no mraWorkspace configured");
-      return;
-    }
-
-    const refs = args.offeredRefs?.map(({ owner, repo, number, url }) => ({ owner, repo, number, url }))
-      ?? parsePrRefs(text, { cap: review.maxPrsPerTrigger });
-    if (refs.length === 0) return;
-
+    await this.reply(channelId, threadTs, ":mag: `:a:` 會先執行安全 review；完成且沒有 blocker 後，我會再請你於 thread 明確回覆 `approve`，不會直接核准。");
+    // Record the APPROVE intent before delegating. The delegated run audits
+    // itself as a review (that is what runs), so without this line an
+    // `:a:`-initiated run is indistinguishable from a plain `:cr:` after
+    // the fact — the audit could not answer "who asked to approve what".
     appendGatewayEvent({
       type: "review.triggered",
       actor: actorUserId,
       channelId,
-      prCount: refs.length,
+      prCount: parsePrRefs(text, { cap: review.maxPrsPerTrigger }).length,
       intent: "approve",
       providerMode: review.providerMode,
       strategy: effectiveMraReviewStrategy(review.strategy, review.providerMode, true),
       forced: args.forced,
     });
-
-    // Multi-PR summary ack only. For a single PR the per-PR progress bar (posted
-    // in the runner's runOne) IS the ack, so a separate "收到" message would just leave dead
-    // clutter above the morphing progress message.
-    if (refs.length > 1) {
-      await this.reply(
-        channelId,
-        threadTs,
-        `:lock: 收到，先快速 review ${refs.length} 個 PR 再決定是否 approve…（完成後逐一回報）`,
-      );
-    }
-
-    const reviewWorkspaceRoot = reviewWorkspaceDir();
-    const token = resolveReviewGhToken(config.review) ?? resolveGithubToken(config.github);
-
-    for (const ref of refs) {
-      const reviewWorkspace = path.join(reviewWorkspaceRoot, "runs", randomUUID());
-      gateway.ensureReviewWorkspaceMeta(workspace, reviewWorkspace);
-      try {
-      await this.runner.runOne(ref, {
-        channelId,
-        threadTs,
-        reactorUserId: actorUserId,
-        workspace,
-        reviewWorkspace,
-        review,
-        token,
-        authorizedHeads: args.offeredRefs
-          ? new Map(args.offeredRefs.map((r) => [`${r.owner}/${r.repo}#${r.number}`, r.headSha]))
-          : undefined,
-        forceRerun: args.forced,
-      }, "approve");
-      } finally {
-        try { fs.rmSync(reviewWorkspace, { recursive: true, force: true }); } catch { /* best-effort */ }
-      }
-    }
+    await this.processReviewRequest({
+      channelId,
+      threadTs,
+      actorUserId,
+      text: text.replace(":a:", ":cr:"),
+      origin: "a",
+      forced: args.forced,
+    });
   }
 
   /**
@@ -541,7 +477,7 @@ export class ReviewCoordinator {
     forced?: boolean;
   }): Promise<void> {
     const { channelId, threadTs, actorUserId, text } = args;
-    const { gateway, onLog } = this.opts;
+    const { onLog } = this.opts;
     const config = this.currentConfig();
     const review = resolveReviewConfig(config.review);
     if (!review.enabled) return;
@@ -577,30 +513,22 @@ export class ReviewCoordinator {
       );
     }
 
-    const reviewWorkspaceRoot = reviewWorkspaceDir(); // ~/.pmk/review-workspace
     // Pinned review token (stable identity, independent of the host's active
     // gh account) takes priority; fall back to the issue-flow github token, else
     // undefined → host ambient gh. Used only by PMK-owned GitHub calls.
     const token = resolveReviewGhToken(config.review) ?? resolveGithubToken(config.github);
 
     for (const ref of refs) {
-      const reviewWorkspace = path.join(reviewWorkspaceRoot, "runs", randomUUID());
-      gateway.ensureReviewWorkspaceMeta(workspace, reviewWorkspace);
-      try {
-        await this.runner.runOne(ref, {
-          channelId,
-          threadTs,
-          reactorUserId: actorUserId,
-          workspace,
-          reviewWorkspace,
-          review,
-          token,
-          forceRerun: args.forced,
-          origin: args.origin,
-        }, "review");
-      } finally {
-        try { fs.rmSync(reviewWorkspace, { recursive: true, force: true }); } catch { /* best-effort */ }
-      }
+      await this.runner.runOne(ref, {
+        channelId,
+        threadTs,
+        reactorUserId: actorUserId,
+        workspace,
+        review,
+        token,
+        forceRerun: args.forced,
+        origin: args.origin,
+      });
     }
   }
 

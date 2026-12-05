@@ -26,6 +26,7 @@ import {
 } from "./crash-guard";
 import { recoverReviewClaims } from "./review-claim";
 import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
+import { sweepStaleReviewRuns } from "./review-workspace";
 import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
@@ -128,6 +129,15 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   }
   const sweptOffers = sweepApprovalOffers();
   if (sweptOffers > 0) log(`swept ${sweptOffers} expired review approval offer(s)`);
+  // A run removes its own workspace; one that was cut off by an exit could
+  // not. The window is the sweep's own and much longer than the claims' one
+  // above: see REVIEW_RUN_LEFTOVER_MS.
+  try {
+    const sweptRuns = sweepStaleReviewRuns();
+    if (sweptRuns > 0) log(`removed ${sweptRuns} review workspace(s) left by a prior run`);
+  } catch (err) {
+    log(`could not sweep review workspaces: ${(err as Error).message}`);
+  }
 
   // Startup is the only safe moment to trim the launchd-owned logs: nothing of
   // this run has been written yet, so the copytruncate race costs nothing.

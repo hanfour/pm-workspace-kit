@@ -13,7 +13,6 @@ const base = {
   slug: "onead/finance-system",
   pr: 363,
   headSha: "f3117a7d79cb8c57e79308477c3086dfc4f2bb6b",
-  intent: "review" as const,
 };
 
 describe("alreadyReviewedMessage", () => {
@@ -75,16 +74,6 @@ describe("alreadyReviewedMessage", () => {
     assert.doesNotMatch(text, /undefined|NaN/, "no placeholder leakage from a missing record");
     assert.match(text, /不重複審/, "the reason for the skip still comes through");
     assert.match(text, /push/, "and the way forward is still stated");
-  });
-
-  it("uses approve wording when an approve check (not a review) was skipped", () => {
-    const text = alreadyReviewedMessage({
-      ...base,
-      intent: "approve",
-      prior: { status: "APPROVED", finalizedAt: "2026-08-12T06:54:59.547Z" },
-    });
-    assert.match(text, /approve/, "names the operation that was skipped");
-    assert.doesNotMatch(text, /已經 review 過了/, "an approve skip must not be described as a review skip");
   });
 });
 

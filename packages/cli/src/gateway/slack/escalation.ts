@@ -207,8 +207,9 @@ export class EscalationCoordinator {
    * Try to absorb a reply in a pending-escalation thread into the
    * knowledge store. Called from both DM and channel paths.
    *
-   * Returns true if the reply triggered an absorb attempt (success or
-   * failure both count — caller may want to acknowledge in Slack).
+   * Returns true if the reply was handled here: an absorb attempt (success
+   * or failure both count), or the one-time notice for a reply to a closed
+   * escalation. The caller then skips the normal conversation.
    */
   async maybeAbsorbReply(args: {
     channelId: string;
@@ -377,12 +378,15 @@ export class EscalationCoordinator {
    * question may have moved on, and an answer that auto-approves into the
    * knowledge base two weeks late is how a wrong fact gets in. Acknowledged
    * once, so the person knows the reply was seen and where it went.
-   * Returns true when the reply belonged to a closed escalation.
+   *
+   * Returns true only for the reply that got the notice: true makes the caller
+   * skip the normal conversation, so anything this person writes in the thread
+   * afterwards must come back false or it would never be answered again.
    */
   private async acknowledgeLateReply(channelId: string, threadTs: string, contributorUserId: string): Promise<boolean> {
     const closed = loadExpiredEscalation(channelId, threadTs);
     if (!closed || !closed.mentionedUserIds.includes(contributorUserId)) return false;
-    if (closed.lateReplyAckedAt !== undefined) return true;
+    if (closed.lateReplyAckedAt !== undefined) return false;
     saveExpiredEscalation({ ...closed, lateReplyAckedAt: Date.now() });
     await this.opts.web.chat
       .postMessage({
