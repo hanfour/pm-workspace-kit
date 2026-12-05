@@ -371,8 +371,10 @@ export function clearThreadEscalation(
  * escalation. Returns the marker on a successful claim, or undefined if
  * there's no marker / another caller already claimed it.
  *
- * The claimed marker is consumed (deleted) before returning — claiming
- * is one-shot, mirroring the previous load-then-clear semantics.
+ * The marker waits aside as `.claiming` until the caller ends the claim with
+ * finishEscalationClaim (the reply was absorbed) or returnEscalationClaim (it
+ * was not). A process killed in between leaves the file for
+ * recoverEscalationClaims at the next start, so the escalation is not lost.
  */
 export function claimThreadEscalation(
   channelId: string,
@@ -386,14 +388,59 @@ export function claimThreadEscalation(
     // ENOENT: no marker, or a sibling reply already won the rename.
     return undefined;
   }
+  const esc = readJsonFile(claimed, isStoredThreadEscalation);
+  if (!esc) removeQuietly(claimed);
+  return esc;
+}
+
+export function finishEscalationClaim(channelId: string, threadTs: string): void {
+  removeQuietly(`${escalationFile(channelId, threadTs)}.claiming`);
+}
+
+/** Make a claimed escalation pending again. Returns false if it could not be. */
+export function returnEscalationClaim(channelId: string, threadTs: string): boolean {
+  return restoreClaimed(escalationFile(channelId, threadTs));
+}
+
+/**
+ * At startup, before anything can claim: every `.claiming` file belongs to a
+ * process that died mid-claim, so make each escalation pending again.
+ * Returns how many were restored.
+ */
+export function recoverEscalationClaims(): number {
+  const dir = escalationsDir();
+  if (!fs.existsSync(dir)) return 0;
+  let restored = 0;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json.claiming")) continue;
+    if (restoreClaimed(path.join(dir, f.slice(0, -".claiming".length)))) restored += 1;
+  }
+  return restored;
+}
+
+/**
+ * A newer escalation raised in the same thread while this one was claimed
+ * wins: it is the question still open.
+ */
+function restoreClaimed(file: string): boolean {
+  const claimed = `${file}.claiming`;
+  if (fs.existsSync(file)) {
+    removeQuietly(claimed);
+    return false;
+  }
   try {
-    return readJsonFile(claimed, isStoredThreadEscalation);
-  } finally {
-    try {
-      fs.unlinkSync(claimed);
-    } catch {
-      /* best-effort cleanup */
-    }
+    fs.renameSync(claimed, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeQuietly(file: string): void {
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    /* already gone */
   }
 }
 

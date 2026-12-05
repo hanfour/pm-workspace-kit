@@ -29,6 +29,8 @@ import {
 } from "../config";
 import {
   claimThreadEscalation,
+  finishEscalationClaim,
+  returnEscalationClaim,
   expireThreadEscalation,
   listPendingEscalations,
   loadExpiredEscalation,
@@ -272,6 +274,8 @@ export class EscalationCoordinator {
       // First save: atom in pending without approval anchor.
       const file = saveAtom(atomToSave);
       atomSaved = true;
+      // From here a retry would save a second atom.
+      finishEscalationClaim(channelId, threadTs);
       onLog(`absorbed knowledge atom (pending) → ${file}`);
       appendGatewayEvent({
         type: "escalate.absorbed",
@@ -399,17 +403,15 @@ export class EscalationCoordinator {
   }
 
   /**
-   * The claim consumed the marker before any work was done. When that work
-   * fails with nothing saved, put the marker back and say so in the thread:
-   * otherwise the contributor's reply vanishes with no answer and no way to
-   * try again.
+   * The claim took the marker out of pending before any work was done. When
+   * that work fails with nothing saved, put the marker back and say so in the
+   * thread: otherwise the contributor's reply vanishes with no answer and no
+   * way to try again.
    */
   private async returnClaimForRetry(esc: ThreadEscalation): Promise<void> {
     const { web, onLog } = this.opts;
-    try {
-      saveThreadEscalation(esc);
-    } catch (err) {
-      onLog(`failed to restore escalation marker: ${(err as Error).message}`);
+    if (!returnEscalationClaim(esc.channelId, esc.threadTs)) {
+      onLog(`could not make escalation ${esc.channelId}/${esc.threadTs} pending again`);
       return;
     }
     await web.chat

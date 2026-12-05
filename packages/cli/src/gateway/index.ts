@@ -32,6 +32,7 @@ import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { makeTerminate } from "./terminate";
+import { recoverEscalationClaims } from "./session-store";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -170,6 +171,13 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   const sweptMarkers = sweepStaleAtomMarkers();
   if (sweptMarkers > 0) {
     log(`swept ${sweptMarkers} stale audio-atom marker(s) from a prior run`);
+  }
+
+  // A process killed while absorbing an escalation reply left its claim
+  // behind; nothing can claim yet, so each one is pending again.
+  const recoveredEscalations = recoverEscalationClaims();
+  if (recoveredEscalations > 0) {
+    log(`made ${recoveredEscalations} escalation(s) pending again after an interrupted reply`);
   }
 
   const dryRunStats = opts.dryRun ? createDryRunStats() : undefined;

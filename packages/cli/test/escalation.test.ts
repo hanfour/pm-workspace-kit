@@ -7,7 +7,10 @@ import type { WebClient } from "@slack/web-api";
 import { EscalationCoordinator } from "../src/gateway/slack/escalation";
 import {
   claimThreadEscalation,
+  finishEscalationClaim,
   loadThreadEscalation,
+  recoverEscalationClaims,
+  returnEscalationClaim,
   saveThreadEscalation,
 } from "../src/gateway/session-store";
 import { loadAtoms } from "../src/gateway/knowledge";
@@ -91,26 +94,66 @@ describe("claimThreadEscalation (atomic claim)", () => {
     process.env.HOME = ORIG_HOME;
   });
 
-  it("first claim wins, second gets undefined, marker is consumed", () => {
+  const seed = (threadTs: string, question = "q") =>
     saveThreadEscalation({
       channelId: "C1",
-      threadTs: "ts-1",
-      question: "q",
+      threadTs,
+      question,
       pendingSince: 1,
       mentionedUserIds: ["U-it"],
       askerUserId: "U-asker",
     });
+  const claimingFiles = () => {
+    const dir = path.join(tmpHome, ".pmk", "gateway", "slack", "escalations");
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".claiming")) : [];
+  };
+
+  it("first claim wins, second gets undefined, and the marker is no longer pending", () => {
+    seed("ts-1");
     const first = claimThreadEscalation("C1", "ts-1");
     assert.ok(first);
     assert.deepEqual(first?.mentionedUserIds, ["U-it"]);
     // Second claim of the same marker finds nothing (rename already won).
     assert.equal(claimThreadEscalation("C1", "ts-1"), undefined);
-    // And the marker is gone for ordinary reads too.
     assert.equal(loadThreadEscalation("C1", "ts-1"), undefined);
   });
 
   it("claiming a non-existent marker returns undefined", () => {
     assert.equal(claimThreadEscalation("C-nope", "ts-x"), undefined);
+  });
+
+  it("finishing a claim leaves nothing behind", () => {
+    seed("ts-1");
+    claimThreadEscalation("C1", "ts-1");
+    finishEscalationClaim("C1", "ts-1");
+    assert.deepEqual(claimingFiles(), []);
+    assert.equal(recoverEscalationClaims(), 0);
+    assert.equal(loadThreadEscalation("C1", "ts-1"), undefined);
+  });
+
+  it("returning a claim makes the escalation pending again", () => {
+    seed("ts-1");
+    claimThreadEscalation("C1", "ts-1");
+    returnEscalationClaim("C1", "ts-1");
+    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "q");
+    assert.deepEqual(claimingFiles(), []);
+  });
+
+  it("a claim cut off by the process dying is pending again after the next start's recovery", () => {
+    seed("ts-1");
+    claimThreadEscalation("C1", "ts-1"); // the process is killed during extraction
+    assert.equal(recoverEscalationClaims(), 1);
+    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "q");
+    assert.deepEqual(claimingFiles(), []);
+  });
+
+  it("recovery keeps a newer escalation raised in the same thread", () => {
+    seed("ts-1", "older");
+    claimThreadEscalation("C1", "ts-1");
+    seed("ts-1", "newer");
+    assert.equal(recoverEscalationClaims(), 0);
+    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "newer");
+    assert.deepEqual(claimingFiles(), []);
   });
 });
 
@@ -277,6 +320,7 @@ describe("EscalationCoordinator.maybeAbsorbReply failure keeps the escalation re
     assert.equal(await reply(coord, "ts-throw"), true);
     assert.equal(loadAtoms({ promote: false }).length, 1);
     assert.equal(loadThreadEscalation("C-eng", "ts-throw"), undefined);
+    assert.equal(recoverEscalationClaims(), 0, "an absorbed reply leaves no claim for the next start to undo");
   });
 
   it("extractor returns nothing usable: marker restored and contributor told", async () => {

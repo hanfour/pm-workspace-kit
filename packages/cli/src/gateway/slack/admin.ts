@@ -44,7 +44,7 @@ import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";
 import { appendGatewayEvent, readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
-import { claimThreadEscalation, listPendingEscalations } from "../session-store";
+import { claimThreadEscalation, finishEscalationClaim, listPendingEscalations } from "../session-store";
 import {
   logAdmin,
   extractUserId,
@@ -290,6 +290,7 @@ function closeEscalation(actor: string, id: string | undefined): AdminSlashResul
     logAdmin(actor, "escalation.close", false, id, "not found");
     return { text: `:x: 找不到等待中的 escalation \`${id}\`（可能已被回覆或已關閉）。` };
   }
+  finishEscalationClaim(channelId, threadTs);
   const ageDays = Math.floor((Date.now() - esc.pendingSince) / DAY_MS);
   appendGatewayEvent({ type: "escalate.closed", actor, channelId, threadTs, scope: esc.scope, ageDays });
   logAdmin(actor, "escalation.close", true, id);
