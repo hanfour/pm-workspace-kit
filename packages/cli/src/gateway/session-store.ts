@@ -309,6 +309,8 @@ export interface ThreadEscalation {
   remindedAt?: number;
   /** On a closed escalation: a late reply from a tagged person was acknowledged. */
   lateReplyAckedAt?: number;
+  /** On a closed escalation: when it closed. Records closed by older builds lack it. */
+  closedAt?: number;
 }
 
 function escalationsDir(): string {
@@ -512,17 +514,22 @@ export function expireThreadEscalation(channelId: string, threadTs: string): Thr
   } catch {
     return undefined;
   }
-  touchQuietly(expired);
-  return readJsonFile(expired, isStoredThreadEscalation);
+  const esc = readJsonFile(expired, isStoredThreadEscalation);
+  if (!esc) return undefined;
+  const closed = { ...esc, closedAt: Date.now() };
+  writeJsonFile(expired, closed);
+  return closed;
 }
 
 /** Long enough that a late reply to a closed escalation is still recognised. */
 const CLOSED_ESCALATION_KEEP_MS = 90 * 86_400_000;
 
 /**
- * Remove the records of escalations closed more than 90 days ago. A record's
- * mtime is when it closed (expireThreadEscalation touches it) or when a late
- * reply was last acknowledged. Returns how many were removed.
+ * Remove the records of escalations closed more than 90 days ago, by their
+ * `closedAt`. A record closed by an older build has none; it gets `closedAt`
+ * = now on first sight, so it is kept for 90 days from this start rather than
+ * judged by a file time that dates from the question. Unreadable records are
+ * left alone. Returns how many were removed.
  */
 export function sweepClosedEscalations(now: number = Date.now()): number {
   const dir = escalationsDir();
@@ -531,24 +538,17 @@ export function sweepClosedEscalations(now: number = Date.now()): number {
   for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith(".json.expired")) continue;
     const file = path.join(dir, f);
-    try {
-      if (now - fs.statSync(file).mtimeMs <= CLOSED_ESCALATION_KEEP_MS) continue;
-      fs.unlinkSync(file);
-      removed += 1;
-    } catch {
-      /* gone already */
+    const esc = readJsonFile(file, isStoredThreadEscalation);
+    if (!esc) continue;
+    if (typeof esc.closedAt !== "number" || !Number.isFinite(esc.closedAt)) {
+      writeJsonFile(file, { ...esc, closedAt: now });
+      continue;
     }
+    if (now - esc.closedAt <= CLOSED_ESCALATION_KEEP_MS) continue;
+    removeQuietly(file);
+    removed += 1;
   }
   return removed;
-}
-
-function touchQuietly(file: string): void {
-  try {
-    const now = new Date();
-    fs.utimesSync(file, now, now);
-  } catch {
-    /* the sweep then counts from the last write instead */
-  }
 }
 
 export function loadExpiredEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {

@@ -521,19 +521,20 @@ describe("sweepClosedEscalations (startup)", () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-esc-closed-"));
     process.env.HOME = home;
   });
-  const closeAt = (threadTs: string, closedAt: number) => {
-    saveThreadEscalation({
-      channelId: "C1", threadTs, question: "q", pendingSince: closedAt - 14 * DAY, mentionedUserIds: ["U-it"],
-    });
-    expireThreadEscalation("C1", threadTs);
-    const file = path.join(home, ".pmk", "gateway", "slack", "escalations", `C1__${threadTs}.json.expired`);
-    fs.utimesSync(file, new Date(closedAt), new Date(closedAt));
+  const recordFile = (threadTs: string) =>
+    path.join(home, ".pmk", "gateway", "slack", "escalations", `C1__${threadTs}.json.expired`);
+  const writeRecord = (threadTs: string, extra: Record<string, unknown>) => {
+    fs.mkdirSync(path.dirname(recordFile(threadTs)), { recursive: true });
+    fs.writeFileSync(recordFile(threadTs), JSON.stringify({
+      channelId: "C1", threadTs, question: "q", pendingSince: 1, mentionedUserIds: ["U-it"], ...extra,
+    }));
   };
+  const ageFile = (file: string, at: number) => fs.utimesSync(file, new Date(at), new Date(at));
 
-  it("removes records of escalations closed more than 90 days ago and keeps the rest", () => {
+  it("removes records closed more than 90 days ago and keeps the rest", () => {
     const now = Date.now();
-    closeAt("old", now - 91 * DAY);
-    closeAt("recent", now - 89 * DAY);
+    writeRecord("old", { closedAt: now - 91 * DAY });
+    writeRecord("recent", { closedAt: now - 89 * DAY });
     saveThreadEscalation({ channelId: "C1", threadTs: "open", question: "q", pendingSince: now - 200 * DAY, mentionedUserIds: [] });
     assert.equal(sweepClosedEscalations(now), 1);
     assert.equal(loadExpiredEscalation("C1", "old"), undefined);
@@ -541,13 +542,31 @@ describe("sweepClosedEscalations (startup)", () => {
     assert.ok(loadThreadEscalation("C1", "open"), "a pending escalation is never swept here");
   });
 
-  it("counts the 90 days from the close, not from the question", () => {
+  it("goes by closedAt, not by the file's mtime", () => {
     const now = Date.now();
-    saveThreadEscalation({ channelId: "C1", threadTs: "t", question: "q", pendingSince: now - 400 * DAY, mentionedUserIds: [] });
-    const marker = path.join(home, ".pmk", "gateway", "slack", "escalations", "C1__t.json");
-    fs.utimesSync(marker, new Date(now - 400 * DAY), new Date(now - 400 * DAY));
-    expireThreadEscalation("C1", "t");
+    writeRecord("t", { closedAt: now - DAY });
+    ageFile(recordFile("t"), now - 400 * DAY);
     assert.equal(sweepClosedEscalations(now), 0);
     assert.ok(loadExpiredEscalation("C1", "t"));
+  });
+
+  it("closing stores closedAt, so a question asked long ago is still kept 90 days from its close", () => {
+    const now = Date.now();
+    saveThreadEscalation({ channelId: "C1", threadTs: "t", question: "q", pendingSince: now - 400 * DAY, mentionedUserIds: [] });
+    const closed = expireThreadEscalation("C1", "t");
+    assert.ok(closed?.closedAt !== undefined && closed.closedAt >= now);
+    assert.equal(sweepClosedEscalations(now + 89 * DAY), 0);
+    assert.equal(sweepClosedEscalations(now + 91 * DAY), 1);
+  });
+
+  // Records closed before closedAt existed carry the question's mtime; going
+  // by that could delete one closed yesterday on the first start after upgrade.
+  it("a record without closedAt is kept and counted from the first start that sees it", () => {
+    const now = Date.now();
+    writeRecord("legacy", {});
+    ageFile(recordFile("legacy"), now - 400 * DAY);
+    assert.equal(sweepClosedEscalations(now), 0);
+    assert.equal(loadExpiredEscalation("C1", "legacy")?.closedAt, now);
+    assert.equal(sweepClosedEscalations(now + 91 * DAY), 1);
   });
 });
