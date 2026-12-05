@@ -77,10 +77,19 @@ describe("gateway --help on an action", () => {
     assert.match((await dispatch("deploy", ["--help"])).out, /branch, tag or full\/short sha/);
   });
 
-  it("leaves arguments after `--` to the action", async () => {
-    const r = await dispatch("atoms", ["search", "--", "--help"]);
-    assert.equal(r.code, undefined);
-    assert.deepEqual(r.calls, [{ name: "atoms", rest: ["search", "--", "--help"] }]);
+  it("prints help even after `--`, where handlers used to ignore the rest and act", async () => {
+    for (const [name, rest] of [
+      ["audience", ["default", "tech", "--", "--help"]],
+      ["demo", ["seed", "--", "-h"]],
+      ["atoms", ["search", "--", "--help"]],
+      ["stop", ["--", "--help"]],
+      ["deploy", ["main", "--", "-h"]],
+    ] as const) {
+      const r = await dispatch(name, [...rest]);
+      assert.equal(r.code, 0, `${name} ${rest.join(" ")}`);
+      assert.deepEqual(r.calls, [], name);
+      assert.match(r.out, new RegExp(`usage:[\\s\\S]*pmk gateway ${name}`), name);
+    }
   });
 });
 
@@ -106,6 +115,34 @@ describe("gateway argument checks", () => {
     ["audit", ["7"], /unexpected argument '7'/],
     ["stats", ["24", "48"], /unexpected argument '48'/],
     ["stats", ["--hours"], /unknown option '--hours'/],
+    ["stats", ["-1", "-2"], /unexpected argument '-2'/],
+    ["admin", ["add", "U0B05XYZ", "--bogus"], /pmk gateway admin add: unknown option '--bogus'/],
+    ["admin", ["add", "U0B05XYZ", "U0B05ABC"], /pmk gateway admin add: unexpected argument 'U0B05ABC'/],
+    ["admin", ["remove", "U0B05XYZ", "--force"], /unknown option '--force'/],
+    ["admin", ["list", "--json"], /unknown option '--json'/],
+    ["admin", ["audit", "5", "6"], /unexpected argument '6'/],
+    ["audience", ["default", "tech", "extra"], /pmk gateway audience default: unexpected argument 'extra'/],
+    ["audience", ["set", "U0B05XYZ", "tech", "--bogus"], /unknown option '--bogus'/],
+    ["audience", ["unset", "U0B05XYZ", "more"], /unexpected argument 'more'/],
+    ["audience", ["set-channel", "C0AVD1XD946", "exec", "x"], /unexpected argument 'x'/],
+    ["audience", ["unset-channel", "C0AVD1XD946", "--all"], /unknown option '--all'/],
+    ["audience", ["list", "--json"], /unknown option '--json'/],
+    ["audience", ["example", "remove", "biz", "SKU", "extra"], /pmk gateway audience example remove: unexpected argument 'extra'/],
+    ["audience", ["example", "list", "biz", "pm"], /unexpected argument 'pm'/],
+    ["escalation", ["add", "default", "U0B05XYZ", "--bogus"], /pmk gateway escalation add: unknown option '--bogus'/],
+    ["escalation", ["add", "--default", "U0B05XYZ", "U0B05ABC"], /unexpected argument 'U0B05ABC'/],
+    ["escalation", ["remove", "some-repo", "U0B05XYZ", "x"], /unexpected argument 'x'/],
+    ["escalation", ["list", "--all"], /unknown option '--all'/],
+    ["atoms", ["reject", "abc123", "--bogus"], /pmk gateway atoms reject: unknown option '--bogus'/],
+    ["atoms", ["approve", "abc123", "def456"], /unexpected argument 'def456'/],
+    ["atoms", ["show", "abc123", "--json"], /unknown option '--json'/],
+    ["atoms", ["edit", "abc123", "x"], /unexpected argument 'x'/],
+    ["atoms", ["list", "--pendng"], /unknown option '--pendng'/],
+    ["atoms", ["list", "extra"], /unexpected argument 'extra'/],
+    ["atoms", ["reindex", "--all"], /unknown option '--all'/],
+    ["atoms", ["telemetry", "--jsno"], /unknown option '--jsno'/],
+    ["demo", ["seed", "--bogus"], /pmk gateway demo seed: unknown option '--bogus'/],
+    ["demo", ["unseed", "all"], /unexpected argument 'all'/],
   ];
   for (const [name, rest, message] of rejected) {
     it(`rejects ${name} ${rest.join(" ")} before running it`, async () => {
@@ -137,6 +174,26 @@ describe("gateway argument checks", () => {
     ["atoms", ["search", "refund", "policy", "--limit", "5"]], ["atoms", ["telemetry", "--json"]],
     ["admin", ["audit", "50"]], ["admin", ["add", "U0B05XYZ"]],
     ["demo", ["seed"]], ["demo", ["unseed"]], ["demo", []],
+    // A positional may be a negative number, and the old handlers skipped a bare `--`.
+    ["stats", ["-1"]], ["stats", ["--", "24"]], ["admin", ["audit", "-5"]], ["audit", ["--days", "-3"]],
+    ["start", ["--", "--dry-run"]], ["doctor", ["--", "--json"]], ["audit", ["--", "--days", "3"]],
+    ["install-service", ["--", "--load"]], ["stop", ["--"]], ["deploy", ["--", "main"]], ["activate", ["--", "rel"]],
+    ["deploy", ["-1"]], ["audience", ["default", "tech", "--"]],
+    // Unknown or missing sub-actions still reach the handler, which prints usage and exits 1.
+    ["audience", ["bogus"]], ["atoms", ["bogus", "--x"]], ["admin", ["--", "add"]], ["audience", ["example", "bogus", "x"]],
+    // Free text: every token is part of the query or the target form.
+    ["atoms", ["search", "-foo", "--bar", "baz"]], ["atoms", ["search", "--scope", "x", "refund"]],
+    ["audience", ["example", "add", "pm", "SKU", "-", "item", "--id"]],
+    ["audience", ["example"]], ["audience", ["example", "list"]], ["audience", ["example", "list", "biz"]],
+    ["audience", ["example", "remove", "biz", "SKU"]], ["audience", ["list"]], ["audience", ["unset", "U0B05XYZ"]],
+    ["audience", ["set-channel", "C0AVD1XD946", "exec"]], ["audience", ["unset-channel", "C0AVD1XD946"]],
+    ["audience", ["default", "pm"]], ["audience", []],
+    ["atoms", []], ["atoms", ["list"]], ["atoms", ["list", "--all"]], ["atoms", ["list", "--approved"]],
+    ["atoms", ["show", "abc123"]], ["atoms", ["edit", "abc123"]], ["atoms", ["approve", "abc123"]],
+    ["atoms", ["reject", "abc123"]], ["atoms", ["reindex"]], ["atoms", ["reindex", "--scope", "x"]],
+    ["atoms", ["telemetry"]], ["atoms", ["telemetry", "--scope", "x", "--json"]],
+    ["admin", []], ["admin", ["list"]], ["admin", ["remove", "U0B05XYZ"]], ["admin", ["audit"]],
+    ["escalation", ["remove", "--default", "U0B05XYZ"]], ["escalation", ["add", "some-repo", "U0B05XYZ"]],
   ];
   for (const [name, rest] of accepted) {
     it(`passes ${name} ${rest.join(" ")} to its handler unchanged`, async () => {
@@ -186,6 +243,7 @@ describe("gateway handler failures", () => {
 describe("usage text has one source", () => {
   it("renders a single-line and a multi-line form", () => {
     assert.equal(usageText("demo"), "usage: pmk gateway demo <seed|unseed>");
+    assert.match(usageText("atoms"), /atoms telemetry \[--json\] \[--scope <name>\]/);
     assert.match(usageText("escalation"), /^usage:\n {2}pmk gateway escalation list\n {2}pmk gateway escalation add <repo\|default> <userId>\n/);
   });
 });

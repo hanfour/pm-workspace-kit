@@ -5,15 +5,31 @@
 // its help text, and each handler's module is loaded only when that action runs.
 
 /**
- * What an action accepts after its name.
- * - `flags`: checked here, before the handler runs. `values` are flags that
- *   consume the next token; `positionals` is the most bare arguments allowed.
- * - `subcommands`: the action has its own sub-actions and reports its own
- *   usage errors; only `--help` is handled here.
+ * The arguments one command takes, checked before its handler runs.
+ * `values` are flags that consume the next token. `positionals` is the most
+ * bare arguments allowed; "any" means every token is free text (a search
+ * query), so nothing is refused. `literals` are positionals spelled like a
+ * flag. A negative number counts as a positional, and a bare `--` is skipped,
+ * as the handlers have always done.
  */
-export type ArgSpec =
-  | { kind: "flags"; flags?: readonly string[]; values?: readonly string[]; positionals?: number }
-  | { kind: "subcommands" };
+export interface FlagSpec {
+  kind: "flags";
+  flags?: readonly string[];
+  values?: readonly string[];
+  positionals?: number | "any";
+  literals?: readonly string[];
+}
+
+/**
+ * An action whose first argument names a sub-action. A missing or unknown
+ * sub-action goes to the handler, which lists or prints usage as before.
+ */
+export interface SubcommandSpec {
+  kind: "subcommands";
+  subcommands: Readonly<Record<string, ArgSpec>>;
+}
+
+export type ArgSpec = FlagSpec | SubcommandSpec;
 
 export interface GatewayAction {
   name: string;
@@ -26,8 +42,10 @@ export interface GatewayAction {
   run: (rest: string[]) => void | Promise<void>;
 }
 
-const NO_ARGS: ArgSpec = { kind: "flags" };
-const SUBCOMMANDS: ArgSpec = { kind: "subcommands" };
+const NO_ARGS: FlagSpec = { kind: "flags" };
+const takes = (positionals: number): FlagSpec => ({ kind: "flags", positionals });
+const FREE_TEXT: FlagSpec = { kind: "flags", positionals: "any" };
+const ESCALATION_ENTRY: FlagSpec = { kind: "flags", positionals: 2, literals: ["--default"] };
 
 export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
   {
@@ -100,7 +118,21 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
       "audience example add <biz|pm> <techForm> <targetForm...>",
       "audience example remove <biz|pm> <techForm>",
     ],
-    args: SUBCOMMANDS,
+    args: {
+      kind: "subcommands",
+      subcommands: {
+        list: NO_ARGS,
+        set: takes(2),
+        unset: takes(1),
+        "set-channel": takes(2),
+        "unset-channel": takes(1),
+        default: takes(1),
+        example: {
+          kind: "subcommands",
+          subcommands: { list: takes(1), add: FREE_TEXT, remove: takes(2) },
+        },
+      },
+    },
     run: async (rest) => (await import("./audience")).audienceCmd(rest),
   },
   {
@@ -111,7 +143,10 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
       "escalation add <repo|default> <userId>",
       "escalation remove <repo|default> <userId>",
     ],
-    args: SUBCOMMANDS,
+    args: {
+      kind: "subcommands",
+      subcommands: { list: NO_ARGS, add: ESCALATION_ENTRY, remove: ESCALATION_ENTRY },
+    },
     run: async (rest) => (await import("./escalation")).escalationCmd(rest),
   },
   {
@@ -125,9 +160,21 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
       "atoms approve <id-or-prefix>",
       "atoms reject <id-or-prefix>",
       "atoms reindex [--scope <name>]",
-      "atoms telemetry [--json]",
+      "atoms telemetry [--json] [--scope <name>]",
     ],
-    args: SUBCOMMANDS,
+    args: {
+      kind: "subcommands",
+      subcommands: {
+        list: { kind: "flags", flags: ["--all", "--pending", "--approved"], values: ["--scope"] },
+        show: takes(1),
+        search: FREE_TEXT,
+        edit: takes(1),
+        approve: takes(1),
+        reject: takes(1),
+        reindex: { kind: "flags", values: ["--scope"] },
+        telemetry: { kind: "flags", flags: ["--json"], values: ["--scope"] },
+      },
+    },
     run: async (rest) => (await import("./atoms")).atomsCmd(rest),
   },
   {
@@ -139,14 +186,17 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
       "admin remove <userId>",
       "admin audit [N]   (last N entries from admin.log; default 20)",
     ],
-    args: SUBCOMMANDS,
+    args: {
+      kind: "subcommands",
+      subcommands: { list: NO_ARGS, add: takes(1), remove: takes(1), audit: takes(1) },
+    },
     run: async (rest) => (await import("./admin")).adminBootstrapCmd(rest),
   },
   {
     name: "demo",
     summary: "add or remove the demo atom used for a smoke test",
     usage: ["demo <seed|unseed>"],
-    args: SUBCOMMANDS,
+    args: { kind: "subcommands", subcommands: { seed: NO_ARGS, unseed: NO_ARGS } },
     run: async (rest) => (await import("./ops")).demoCmd(rest),
   },
   {
@@ -222,24 +272,45 @@ export type Invocation =
   | { kind: "error"; message: string }
   | { kind: "run"; action: GatewayAction };
 
+const NEGATIVE_NUMBER = /^-\d/;
+
 function wantsHelp(rest: readonly string[]): boolean {
-  const end = rest.indexOf("--");
-  return (end < 0 ? rest : rest.slice(0, end)).some((a) => a === "--help" || a === "-h");
+  return rest.some((a) => a === "--help" || a === "-h");
 }
 
-function firstRejected(spec: Extract<ArgSpec, { kind: "flags" }>, rest: readonly string[]): string | undefined {
+function rejectedByFlags(spec: FlagSpec, rest: readonly string[]): string | undefined {
+  if (spec.positionals === "any") return undefined;
   let positionals = 0;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
+    if (arg === "--") continue;
     if (spec.values?.includes(arg)) {
       i++;
-    } else if (arg.startsWith("-")) {
+      continue;
+    }
+    const positional = !arg.startsWith("-") || NEGATIVE_NUMBER.test(arg) || spec.literals?.includes(arg);
+    if (!positional) {
       if (!spec.flags?.includes(arg)) return `unknown option '${arg}'`;
     } else if (++positionals > (spec.positionals ?? 0)) {
       return `unexpected argument '${arg}'`;
     }
   }
   return undefined;
+}
+
+/** The first refused argument and the command path it was given to, if any. */
+function firstRejected(
+  spec: ArgSpec,
+  rest: readonly string[],
+  path: string,
+): { path: string; reason: string } | undefined {
+  if (spec.kind === "flags") {
+    const reason = rejectedByFlags(spec, rest);
+    return reason ? { path, reason } : undefined;
+  }
+  const [sub, ...args] = rest;
+  if (sub === undefined || !Object.hasOwn(spec.subcommands, sub)) return undefined;
+  return firstRejected(spec.subcommands[sub], args, `${path} ${sub}`);
 }
 
 /**
@@ -259,14 +330,12 @@ export function resolveInvocation(
     };
   }
   if (wantsHelp(rest)) return { kind: "help", text: `${action.summary}\n\n${renderUsage(action)}` };
-  if (action.args.kind === "flags") {
-    const rejected = firstRejected(action.args, rest);
-    if (rejected) {
-      return {
-        kind: "error",
-        message: `${COMMAND} ${name}: ${rejected}. Run \`${COMMAND} ${name} --help\` for usage.`,
-      };
-    }
+  const rejected = firstRejected(action.args, rest, name);
+  if (rejected) {
+    return {
+      kind: "error",
+      message: `${COMMAND} ${rejected.path}: ${rejected.reason}. Run \`${COMMAND} ${name} --help\` for usage.`,
+    };
   }
   return { kind: "run", action };
 }
