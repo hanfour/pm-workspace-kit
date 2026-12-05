@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import { type GatewayDeployEvent } from "../../gateway/events";
 import { buildRelease, type BuildDeps, type BuildResult } from "../../gateway/deploy/build";
 import { activateRelease, rollbackRelease, type ActivateDeps, type ActivateResult } from "../../gateway/deploy/activate";
@@ -11,8 +12,7 @@ import { readLink, readReleaseInfo, releaseDir, releasesRoot } from "../../gatew
 import { realDeps } from "./deploy-deps";
 export { plistRunsCurrent, readPlistXml } from "./deploy-deps";
 
-const USAGE = "usage: pmk gateway deploy <ref> [--repo <path>] [--no-activate]\n" +
-  "<ref> is a branch, tag or full/short sha (forms like HEAD~1 are not accepted)";
+const USAGE = usageText("deploy");
 const LINKS_ONLY_REASON = "links only: service not restarted — LaunchAgent does not run releases/current";
 export interface DeployDeps {
   build: BuildDeps;
@@ -147,7 +147,7 @@ async function activateNamed(name: string | undefined): Promise<void> {
 
 export async function activateCmd(rest: string[]): Promise<void> {
   if (rest.length !== 1) {
-    println(chalk.yellow("usage: pmk gateway activate <release>"));
+    println(chalk.yellow(usageText("activate")));
     process.exit(1);
   }
   await activateNamed(rest[0]);

@@ -1,17 +1,11 @@
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import { loadRawGatewayConfig, saveGatewayConfig } from "../../gateway/config";
 import { ensureValidSlackUserId } from "./shared";
 
 export function escalationUsage(): void {
-  println(
-    chalk.yellow(
-      "usage:\n" +
-        "  pmk gateway escalation list\n" +
-        "  pmk gateway escalation add <repo|default> <userId>\n" +
-        "  pmk gateway escalation remove <repo|default> <userId>",
-    ),
-  );
+  println(chalk.yellow(usageText("escalation")));
 }
 
 /**

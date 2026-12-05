@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import {
   approveAtom,
   findAtomByPrefix,
@@ -62,19 +63,7 @@ export function buildAtomTelemetryReport(
 }
 
 function atomsUsage(): void {
-  println(
-    chalk.yellow(
-      "usage:\n" +
-        "  pmk gateway atoms list [--all|--pending|--approved] [--scope <name>]\n" +
-        "  pmk gateway atoms show <id-or-prefix>\n" +
-        "  pmk gateway atoms search <query> [--scope <name>] [--limit N]\n" +
-        "  pmk gateway atoms edit <id-or-prefix>\n" +
-        "  pmk gateway atoms approve <id-or-prefix>\n" +
-        "  pmk gateway atoms reject <id-or-prefix>\n" +
-        "  pmk gateway atoms reindex [--scope <name>]\n" +
-        "  pmk gateway atoms telemetry [--json]",
-    ),
-  );
+  println(chalk.yellow(usageText("atoms")));
 }
 
 function formatAtomRow(atom: {

@@ -1,74 +1,45 @@
 import chalk from "chalk";
 import { println } from "../../io";
-import {
-  auditCmd,
-  demoCmd,
-  doctorCmd,
-  initCmd,
-  restartCmd,
-  startCmd,
-  statsCmd,
-  statusCmd,
-  stopCmd,
-} from "./ops";
-import { audienceCmd } from "./audience";
-import { escalationCmd } from "./escalation";
-import { atomsCmd } from "./atoms";
-import { adminBootstrapCmd } from "./admin";
-import { installServiceCmd } from "./service";
-import { activateCmd, deployCmd, rollbackCmd } from "./deploy";
+import { GATEWAY_ACTIONS, resolveInvocation, type GatewayAction } from "./actions";
 
 export { buildAtomTelemetryReport } from "./atoms";
 
-export async function gatewayCommand(
+export interface GatewayDispatchDeps {
+  table: readonly GatewayAction[];
+  print: (line: string) => void;
+}
+
+/**
+ * Run one `pmk gateway <action>` invocation. Returns the exit code this layer
+ * decided on (help, a refused invocation, a handler that threw), or undefined
+ * when the handler ran and owns the exit code itself.
+ */
+export async function dispatchGateway(
   action: string,
   rest: string[],
-): Promise<void> {
-  switch (action) {
-    case "init":
-      return await initCmd();
-    case "start":
-      return await startCmd(rest);
-    case "status":
-      return statusCmd();
-    case "stats":
-      return statsCmd(rest);
-    case "audience":
-      return audienceCmd(rest);
-    case "escalation":
-      return escalationCmd(rest);
-    case "atoms":
-      return atomsCmd(rest);
-    case "admin":
-      return adminBootstrapCmd(rest);
-    case "audit":
-      return auditCmd(rest);
-    case "doctor":
-      return await doctorCmd(rest);
-    case "demo":
-      return demoCmd(rest);
-    case "stop":
-      return await stopCmd();
-    case "restart":
-      return await restartCmd();
-    case "deploy":
-      return await deployCmd(rest);
-    case "activate":
-      return await activateCmd(rest);
-    case "rollback":
-      return await rollbackCmd();
-    case "install-service":
-      return installServiceCmd({
-        load: rest.includes("--load"),
-        uninstall: rest.includes("--uninstall"),
-        force: rest.includes("--force"),
-      });
-    default:
-      println(
-        chalk.yellow(
-          "usage: pmk gateway <init|start|stop|restart|status|stats|audience|escalation|atoms|admin|audit|doctor|demo|install-service|deploy|activate|rollback>",
-        ),
-      );
-      process.exit(1);
+  deps: GatewayDispatchDeps = { table: GATEWAY_ACTIONS, print: println },
+): Promise<number | undefined> {
+  const invocation = resolveInvocation(action, rest, deps.table);
+  switch (invocation.kind) {
+    case "help":
+      deps.print(invocation.text);
+      return 0;
+    case "error":
+      deps.print(chalk.yellow(invocation.message));
+      return 1;
+    case "run":
+      try {
+        await invocation.action.run(rest);
+        return undefined;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        deps.print(chalk.red(`pmk gateway ${action}: ${reason.split("\n")[0]}`));
+        return 1;
+      }
   }
+}
+
+export async function gatewayCommand(action: string, rest: string[]): Promise<void> {
+  const code = await dispatchGateway(action, rest);
+  if (code !== undefined) process.exit(code);
 }
