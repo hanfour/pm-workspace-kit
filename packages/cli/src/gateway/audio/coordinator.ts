@@ -104,10 +104,11 @@ export class AudioCoordinator {
   /**
    * On gateway shutdown: abort every in-flight job, release its claim so the
    * file is immediately re-processable, clean up temp dir, and post a retry
-   * notice in its thread. Returns the number of jobs drained.
+   * notice in its thread. Returns one notice per drained job, still posting.
    */
-  drainOnShutdown(log: (m: string) => void): number {
+  drainOnShutdown(log: (m: string) => void): Promise<void>[] {
     const entries = [...this.inFlight];
+    const notices: Promise<void>[] = [];
     for (const e of entries) {
       try {
         e.controller.abort();
@@ -123,17 +124,17 @@ export class AudioCoordinator {
       log(
         `audio: interrupted ${e.fileId} by shutdown — released + temp cleaned`,
       );
-      // Fire-and-forget: drainOnShutdown is sync; the stop() 90s queue drain
-      // that follows gives these posts time to land. reply() swallows its own
-      // errors, so this can never block shutdown.
-      void this.reply(
-        e.channelId,
-        e.threadTs,
-        ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
+      // reply() swallows its own errors, so a notice never rejects.
+      notices.push(
+        this.reply(
+          e.channelId,
+          e.threadTs,
+          ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
+        ).then(() => undefined),
       );
     }
     this.inFlight.clear();
-    return entries.length;
+    return notices;
   }
 
   private async reply(

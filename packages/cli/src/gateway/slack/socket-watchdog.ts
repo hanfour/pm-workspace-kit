@@ -47,16 +47,11 @@ export interface AdapterWatchdogWiring {
   };
   admins: string[];
   onLog: (msg: string) => void;
-  /** Defaults to process.exit; injectable for tests. */
-  exit?: (code: number) => void;
   /**
-   * Synchronous hook run immediately BEFORE the loud exit (C1). The watchdog's
-   * loud-exit goes straight to process.exit, bypassing adapter.stop() — so A's
-   * review drain would not run and an in-flight review would be orphaned. The
-   * adapter wires this to drain in-flight reviews (abort + release) first.
-   * Best-effort: a throw here never blocks the exit.
+   * The loud exit, after the admin alert: the gateway's terminate("watchdog"),
+   * which drains in-flight work and waits for its thread notices first.
    */
-  beforeExit?: () => void;
+  exit: (code: number) => void;
   /** Defaults to Date.now; injectable for tests. */
   now?: () => number;
 }
@@ -83,15 +78,7 @@ export function makeAdapterWatchdogDeps(
         attempts: REUNHEALTHY_ATTEMPTS,
         alertTimeoutMs: WATCHDOG_ALERT_TIMEOUT_MS,
       }),
-    exit: (code) => {
-      // C1: drain in-flight reviews before the loud exit bypasses adapter.stop().
-      try {
-        w.beforeExit?.();
-      } catch {
-        /* drain is best-effort — never block the loud exit */
-      }
-      (w.exit ?? ((c) => process.exit(c)))(code);
-    },
+    exit: w.exit,
     now: w.now ?? (() => Date.now()),
     onLog: w.onLog,
   };

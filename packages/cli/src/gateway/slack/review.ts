@@ -196,7 +196,7 @@ export class ReviewCoordinator {
    * in ReviewRunner; kept here so the coordinator's public surface (and
    * slack/index.ts) is unchanged.
    */
-  drainOnShutdown(log: (msg: string) => void): number {
+  drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
     return this.runner.drainOnShutdown(log);
   }
 

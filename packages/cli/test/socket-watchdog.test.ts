@@ -126,6 +126,7 @@ describe("makeAdapterWatchdogDeps", () => {
       presence: { watchdogTerminate: async () => {} },
       admins: ["U1"],
       onLog: () => {},
+      exit: () => {},
     });
     await deps.reconnect();
     assert.deepEqual(calls, ["disconnect", "start"]);
@@ -141,6 +142,7 @@ describe("makeAdapterWatchdogDeps", () => {
       presence: { watchdogTerminate: async (o) => { arg = o; } },
       admins: ["U1", "U2"],
       onLog: () => {},
+      exit: () => {},
     });
     await deps.terminate();
     assert.deepEqual(arg, {
@@ -150,66 +152,47 @@ describe("makeAdapterWatchdogDeps", () => {
     });
   });
 
-  it("honours injected exit/now and defaults to callable ones otherwise", async () => {
+  it("honours injected now and defaults to the wall clock", async () => {
     const { makeAdapterWatchdogDeps } = await import("../src/gateway/slack/socket-watchdog");
-    let exited: number | null = null;
-    const injected = makeAdapterWatchdogDeps({
+    const wiring = {
       health: new SocketHealth(0),
       socket: { disconnect: async () => {}, start: async () => {} },
       presence: { watchdogTerminate: async () => {} },
       admins: [],
       onLog: () => {},
-      exit: (c) => { exited = c; },
-      now: () => 12_345,
-    });
-    injected.exit(1);
-    assert.equal(exited, 1);
-    assert.equal(injected.now(), 12_345);
-
-    const def = makeAdapterWatchdogDeps({
-      health: new SocketHealth(0),
-      socket: { disconnect: async () => {}, start: async () => {} },
-      presence: { watchdogTerminate: async () => {} },
-      admins: [],
-      onLog: () => {},
-    });
-    assert.equal(typeof def.exit, "function");
-    assert.ok(def.now() >= Date.now() - 1_000); // default now() is real wall-clock
+      exit: () => {},
+    };
+    assert.equal(makeAdapterWatchdogDeps({ ...wiring, now: () => 12_345 }).now(), 12_345);
+    assert.ok(makeAdapterWatchdogDeps(wiring).now() >= Date.now() - 1_000);
   });
 
-  it("runs beforeExit (C1 review drain) immediately BEFORE the loud exit", async () => {
-    const { makeAdapterWatchdogDeps } = await import("../src/gateway/slack/socket-watchdog");
+  it("the loud exit reaches the gateway's terminate only after the admin alert settles", async () => {
+    const { SocketWatchdog, makeAdapterWatchdogDeps } = await import("../src/gateway/slack/socket-watchdog");
     const order: string[] = [];
-    const deps = makeAdapterWatchdogDeps({
-      health: new SocketHealth(0),
-      socket: { disconnect: async () => {}, start: async () => {} },
-      presence: { watchdogTerminate: async () => {} },
-      admins: [],
-      onLog: () => {},
-      beforeExit: () => order.push("drain"),
-      exit: (c) => order.push(`exit:${c}`),
+    const health = new SocketHealth(0);
+    let now = 0;
+    const wd = new SocketWatchdog({
+      ...makeAdapterWatchdogDeps({
+        health,
+        socket: { disconnect: async () => {}, start: async () => { throw new Error("socket down"); } },
+        presence: {
+          watchdogTerminate: async () => {
+            await new Promise((r) => setImmediate(r));
+            order.push("alert");
+          },
+        },
+        admins: ["U1"],
+        onLog: () => {},
+        exit: (code) => order.push(`terminate:${code}`),
+        now: () => now,
+      }),
+      reconnectTimeoutMs: 1_000,
     });
-    deps.exit(1);
-    assert.deepEqual(order, ["drain", "exit:1"], "drain must run before the loud exit");
-  });
-
-  it("a throwing beforeExit never blocks the loud exit", async () => {
-    const { makeAdapterWatchdogDeps } = await import("../src/gateway/slack/socket-watchdog");
-    let exited: number | null = null;
-    const deps = makeAdapterWatchdogDeps({
-      health: new SocketHealth(0),
-      socket: { disconnect: async () => {}, start: async () => {} },
-      presence: { watchdogTerminate: async () => {} },
-      admins: [],
-      onLog: () => {},
-      beforeExit: () => {
-        throw new Error("drain boom");
-      },
-      exit: (c) => {
-        exited = c;
-      },
-    });
-    assert.doesNotThrow(() => deps.exit(1));
-    assert.equal(exited, 1, "exit still happens despite a throwing drain");
+    for (let i = 0; i < 4; i++) {
+      health.recordConnState("reconnecting", now);
+      now += 61_000;
+      await wd.tick();
+    }
+    assert.deepEqual(order, ["alert", "terminate:1"]);
   });
 });

@@ -70,19 +70,17 @@ export class IssueCoordinator {
 
   constructor(private readonly opts: IssueCoordinatorOptions) {}
 
-  drainOnShutdown(): number {
-    if (this.shuttingDown) return 0;
+  drainOnShutdown(): Promise<void>[] {
+    if (this.shuttingDown) return [];
     this.shuttingDown = true;
-    const active = [...this.autoFixControllers.values()];
-    for (const job of active) {
+    return [...this.autoFixControllers.values()].map((job) => {
       job.controller.abort();
-      void this.reply(
+      return this.reply(
         job.channelId,
         job.threadTs,
         "服務正在重新啟動；GitHub issue 已保留，服務恢復後可在此輸入 `bug` 重試自動修復。",
       );
-    }
-    return active.length;
+    });
   }
 
   private async reply(channel: string, threadTs: string, text: string): Promise<void> {

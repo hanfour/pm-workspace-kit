@@ -97,10 +97,12 @@ export class ReviewRunner {
    * claim so the PR is immediately re-reviewable (not falsely "already
    * reviewed"). Called from the shutdown handler BEFORE process.exit; releases
    * synchronously rather than waiting on each review's async finally (which the
-   * exit would pre-empt). Returns the number drained.
+   * exit would pre-empt). Returns one thread notice per drained review, still
+   * posting, so an exit can wait for them.
    */
-  drainOnShutdown(log: (msg: string) => void): number {
+  drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
     const entries = [...this.inFlight];
+    const notices: Promise<void>[] = [];
     for (const e of entries) {
       try {
         e.controller.abort();
@@ -120,18 +122,13 @@ export class ReviewRunner {
         pr: e.claimRef.pr,
         reason: "shutdown",
       });
-      // B: tell the thread its review was cut short + how to re-run. Fire-and-forget
-      // (void) — drainOnShutdown is sync; stop()'s 90s queue drain that follows gives
-      // these posts time to land. reply() is best-effort (swallows its own errors).
-      void this.deps.reply(
-        e.channelId,
-        e.threadTs,
-        SHUTDOWN_INTERRUPTED_TEXT,
-      );
+      // B: tell the thread its review was cut short + how to re-run. reply() is
+      // best-effort (swallows its own errors), so a notice never rejects.
+      notices.push(this.deps.reply(e.channelId, e.threadTs, SHUTDOWN_INTERRUPTED_TEXT));
     }
     this.inFlight.clear();
     this.waiting = [];
-    return entries.length;
+    return notices;
   }
 
   /**

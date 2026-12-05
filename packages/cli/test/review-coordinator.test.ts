@@ -807,7 +807,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
 
     const logs: string[] = [];
     const drained = c.drainOnShutdown((m) => logs.push(m));
-    assert.equal(drained, 1, "the one in-flight review is drained");
+    assert.equal(drained.length, 1, "the one in-flight review is drained");
     assert.equal(abortedReason, "aborted (gateway shutdown)", "its mra child was aborted");
     assert.ok(
       logs.some((l) => /interrupted .*#3 by shutdown/.test(l)),
@@ -859,9 +859,8 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     });
     await startedP; // review is registered as in-flight on C-REV / 9.9
 
-    c.drainOnShutdown(() => {});
-    // the notice is fire-and-forget (void this.reply(...)); flush microtasks
-    await new Promise((res) => setImmediate(res));
+    // An exit waits on the returned notices; once they settle the post has landed.
+    await Promise.all(c.drainOnShutdown(() => {}));
 
     const notice = web.posted.find((m) =>
       /因服務重新啟動中斷|retry/.test(m.text ?? ""),
@@ -873,9 +872,9 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     await p; // settle the aborted review
   });
 
-  it("drains nothing (returns 0) when no review is in flight", async () => {
+  it("drains nothing when no review is in flight", async () => {
     const c = coord(new FakeWebClient(), gw());
-    assert.equal(c.drainOnShutdown(() => {}), 0);
+    assert.deepEqual(c.drainOnShutdown(() => {}), []);
   });
 });
 

@@ -147,13 +147,16 @@ export function makeUncaughtExceptionHandler(
 }
 
 /**
- * Install the uncaught-exception guard. Records + exits(1); returns a disposer
- * (used by tests so they don't leak a global listener).
+ * Install the uncaught-exception guard. Records, then hands over to `exit`
+ * (the gateway's terminate("uncaught"), which drains in-flight work before
+ * exiting 1). Returns a disposer (used by tests so they don't leak a global
+ * listener).
  */
 export function installUncaughtExceptionGuard(
   log: (msg: string) => void,
+  exit: (code: number) => void,
 ): () => void {
-  const handler = makeUncaughtExceptionHandler(log);
+  const handler = makeUncaughtExceptionHandler(log, appendGatewayEvent, exit);
   process.on("uncaughtException", handler);
   return () => {
     process.off("uncaughtException", handler);
