@@ -130,10 +130,10 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   const sweptOffers = sweepApprovalOffers();
   if (sweptOffers > 0) log(`swept ${sweptOffers} expired review approval offer(s)`);
   // A run removes its own workspace; one that was cut off by an exit could
-  // not. Same window as the claims above, for the same reason: an orphaned mra
-  // may still be working in a younger directory.
+  // not. The window is the sweep's own and much longer than the claims' one
+  // above: see REVIEW_RUN_LEFTOVER_MS.
   try {
-    const sweptRuns = sweepStaleReviewRuns(REVIEW_STALE_CLAIM_MS);
+    const sweptRuns = sweepStaleReviewRuns();
     if (sweptRuns > 0) log(`removed ${sweptRuns} review workspace(s) left by a prior run`);
   } catch (err) {
     log(`could not sweep review workspaces: ${(err as Error).message}`);

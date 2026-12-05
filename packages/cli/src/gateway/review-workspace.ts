@@ -137,28 +137,52 @@ export function removeReviewRunDir(runDir: string): void {
 }
 
 /**
+ * How old a leftover run workspace must be before startup removes it.
+ *
+ * Far beyond any review child's lifetime on purpose. The directory's age says
+ * when the run started, not whether its mra has exited: the clone has no
+ * timeout, the review timeout lives in the gateway process, and a child that
+ * outlives a crashed gateway can keep working well past the 45 minutes after
+ * which its claim is released. Deleting a checkout under it would corrupt a
+ * review; a leftover costs only disk, so this waits a day.
+ */
+export const REVIEW_RUN_LEFTOVER_MS = 24 * 60 * 60 * 1000;
+
+/** The shape of the names {@link newReviewRunDir} creates (`randomUUID`). */
+const RUN_DIR_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** True for a real directory; false for a symlink, a file, or nothing there. */
+function isRealDirectory(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isDirectory();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+/**
  * Remove run workspaces a previous gateway process left behind (it exited
- * before the run's own cleanup). Only directories older than `maxAgeMs` go:
- * an mra that outlived its gateway may still be working in a younger one.
- * Returns how many were removed.
+ * before the run's own cleanup). Returns how many were removed.
+ *
+ * It deletes recursively, so it only touches what a run provably created: the
+ * root must be a real directory (a symlinked root would aim the sweep at
+ * whatever it points to), and an entry must be a real directory named as
+ * {@link newReviewRunDir} names them. Anything else is left alone.
  */
 export function sweepStaleReviewRuns(
-  maxAgeMs: number,
+  maxAgeMs: number = REVIEW_RUN_LEFTOVER_MS,
   now: number = Date.now(),
   runsDir: string = reviewRunsDir(),
 ): number {
-  let names: string[];
-  try {
-    names = fs.readdirSync(runsDir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
-    throw err;
-  }
+  if (!isRealDirectory(runsDir)) return 0;
   let removed = 0;
-  for (const name of names) {
+  for (const name of fs.readdirSync(runsDir)) {
+    if (!RUN_DIR_NAME.test(name)) continue;
     const runDir = path.join(runsDir, name);
     try {
-      if (now - fs.statSync(runDir).mtimeMs < maxAgeMs) continue;
+      const stat = fs.lstatSync(runDir);
+      if (!stat.isDirectory() || now - stat.mtimeMs < maxAgeMs) continue;
       removeReviewRunDir(runDir);
       removed++;
     } catch {
