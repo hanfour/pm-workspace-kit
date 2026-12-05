@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
 import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
+import { ensureReviewWorkspaceMeta } from "../src/gateway/review-workspace";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -33,7 +34,6 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     createPullRequestReview: async (a: { commitId: string; event: string }) => ({ reviewId: 98, state: a.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED", commitId: a.commitId, actor: "expected-bot" }),
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "proj"), baseRef: "main" }),
-    teardownReviewClone: () => {},
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
     runMraAnalyze: async () => ({ ok: true, stdout: "", stderr: "" }),
     readMraPkbStatus: async () => ({ state: "fresh", reason: "r" }),
@@ -2412,6 +2412,44 @@ describe("ReviewCoordinator when the PR moves during the analysis", () => {
     assert.equal(state.runs, 2, "the automatic rerun happens once, not per push");
     const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     assert.ok(texts.some((t) => /未貼過期 review/.test(t)));
+  });
+
+  // The fake gateway above never touches the disk, so it cannot see what the
+  // rerun's working directory holds. This one runs against a real directory.
+  it("gives the rerun a complete workspace of its own and leaves none behind", async () => {
+    const mainWs = path.join(tmp, "ws");
+    fs.mkdirSync(path.join(mainWs, ".collab"), { recursive: true });
+    fs.writeFileSync(path.join(mainWs, ".collab", "repos.json"), "[]");
+    fs.writeFileSync(path.join(mainWs, ".collab", "dep-graph.json"), "{}");
+    const runsDir = path.join(tmp, ".pmk", "review-workspace", "runs");
+    const { state, gateway } = moving();
+    const analyse = gateway.runMraReview;
+    const metaWhenMraStarted: boolean[] = [];
+    const cwds: string[] = [];
+    const onDisk = {
+      ...gateway,
+      ensureReviewWorkspaceMeta,
+      // What `git clone` does: it creates the checkout and any missing parent.
+      prepareReviewClone: async (a: { reviewWorkspace: string; project: string }) => {
+        const cloneDir = path.join(a.reviewWorkspace, a.project);
+        fs.mkdirSync(cloneDir, { recursive: true });
+        return { ok: true as const, cloneDir, baseRef: "main" };
+      },
+      runMraReview: async (a: { cwd: string }, o: never) => {
+        cwds.push(a.cwd);
+        metaWhenMraStarted.push(fs.existsSync(path.join(a.cwd, ".collab", "repos.json")));
+        return analyse(a as never, o);
+      },
+    } as unknown as ReviewGateway;
+    const web = new FakeWebClient();
+    await cr(coord(web, onDisk));
+    const done = () => [...web.posted, ...web.updated].some((m) => /已完成 .*#12 review/.test(m.text ?? ""));
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setImmediate(r));
+    await settle();
+    assert.equal(state.runs, 2);
+    assert.deepEqual(metaWhenMraStarted, [true, true], "each run starts with the workspace metadata in place");
+    assert.notEqual(cwds[0], cwds[1], "the rerun does not reuse the first run's directory");
+    assert.deepEqual(fs.readdirSync(runsDir), [], "no run directory outlives its run");
   });
 });
 

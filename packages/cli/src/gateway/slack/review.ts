@@ -11,8 +11,6 @@
  * Also: on approval-confirmation reactions, routes to the approve-offer flow.
  */
 import * as fs from "node:fs";
-import { randomUUID } from "node:crypto";
-import * as path from "node:path";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
 import {
@@ -21,7 +19,6 @@ import {
   resolveReviewConfig,
   resolveGithubToken,
   resolveReviewGhToken,
-  reviewWorkspaceDir,
   isAdmin,
 } from "../config";
 import { appendGatewayEvent } from "../events";
@@ -54,7 +51,6 @@ import {
 } from "../../adapters/github";
 import {
   prepareReviewClone as prepareReviewCloneImpl,
-  teardownReviewClone as teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta as ensureReviewWorkspaceMetaImpl,
 } from "../review-workspace";
 import { ApproveFlow } from "./review-approve-flow";
@@ -108,7 +104,6 @@ export interface ReviewGateway {
   findPostedReview: typeof findPostedReviewImpl;
   getPrDiffHunks: typeof getPrDiffHunksImpl;
   prepareReviewClone: typeof prepareReviewCloneImpl;
-  teardownReviewClone: typeof teardownReviewCloneImpl;
   ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
   readMraPkbStatus: typeof readMraPkbStatusImpl;
 }
@@ -130,7 +125,6 @@ export const realReviewGateway: ReviewGateway = {
   findPostedReview: findPostedReviewImpl,
   getPrDiffHunks: getPrDiffHunksImpl,
   prepareReviewClone: prepareReviewCloneImpl,
-  teardownReviewClone: teardownReviewCloneImpl,
   ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,
   readMraPkbStatus: readMraPkbStatusImpl,
 };
@@ -482,7 +476,7 @@ export class ReviewCoordinator {
     forced?: boolean;
   }): Promise<void> {
     const { channelId, threadTs, actorUserId, text } = args;
-    const { gateway, onLog } = this.opts;
+    const { onLog } = this.opts;
     const config = this.currentConfig();
     const review = resolveReviewConfig(config.review);
     if (!review.enabled) return;
@@ -518,30 +512,22 @@ export class ReviewCoordinator {
       );
     }
 
-    const reviewWorkspaceRoot = reviewWorkspaceDir(); // ~/.pmk/review-workspace
     // Pinned review token (stable identity, independent of the host's active
     // gh account) takes priority; fall back to the issue-flow github token, else
     // undefined → host ambient gh. Used only by PMK-owned GitHub calls.
     const token = resolveReviewGhToken(config.review) ?? resolveGithubToken(config.github);
 
     for (const ref of refs) {
-      const reviewWorkspace = path.join(reviewWorkspaceRoot, "runs", randomUUID());
-      gateway.ensureReviewWorkspaceMeta(workspace, reviewWorkspace);
-      try {
-        await this.runner.runOne(ref, {
-          channelId,
-          threadTs,
-          reactorUserId: actorUserId,
-          workspace,
-          reviewWorkspace,
-          review,
-          token,
-          forceRerun: args.forced,
-          origin: args.origin,
-        });
-      } finally {
-        try { fs.rmSync(reviewWorkspace, { recursive: true, force: true }); } catch { /* best-effort */ }
-      }
+      await this.runner.runOne(ref, {
+        channelId,
+        threadTs,
+        reactorUserId: actorUserId,
+        workspace,
+        review,
+        token,
+        forceRerun: args.forced,
+        origin: args.origin,
+      });
     }
   }
 

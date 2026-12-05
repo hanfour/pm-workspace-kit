@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { prepareReviewClone, ensureReviewWorkspaceMeta, toHttpsGithub, pkbNeedsBuild } from "../src/gateway/review-workspace";
+import { prepareReviewClone, ensureReviewWorkspaceMeta, sweepStaleReviewRuns, toHttpsGithub, pkbNeedsBuild } from "../src/gateway/review-workspace";
 
 let root: string, mainWs: string, reviewWs: string, mainClone: string, origin: string, headSha: string;
 const g = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
@@ -150,5 +150,31 @@ describe("pkbNeedsBuild (what a review does with mra's PKB state)", () => {
   });
   it("does not build when mra could not be asked", () => {
     assert.equal(pkbNeedsBuild(undefined), false);
+  });
+});
+
+describe("sweepStaleReviewRuns (run workspaces a previous process left behind)", () => {
+  const MIN = 60_000;
+  const seedRun = (runsDir: string, name: string, ageMs: number, now: number): string => {
+    const dir = path.join(runsDir, name);
+    fs.mkdirSync(path.join(dir, "proj"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "proj", "a.txt"), "x");
+    const at = new Date(now - ageMs);
+    fs.utimesSync(dir, at, at);
+    return dir;
+  };
+
+  it("removes what is older than the window and keeps what an orphaned mra may still use", () => {
+    const runsDir = path.join(root, "runs");
+    const now = Date.now();
+    const old = seedRun(runsDir, "old", 46 * MIN, now);
+    const young = seedRun(runsDir, "young", 44 * MIN, now);
+    assert.equal(sweepStaleReviewRuns(45 * MIN, now, runsDir), 1);
+    assert.equal(fs.existsSync(old), false);
+    assert.equal(fs.existsSync(young), true);
+  });
+
+  it("has nothing to do before the first review ever ran", () => {
+    assert.equal(sweepStaleReviewRuns(45 * MIN, Date.now(), path.join(root, "never-created")), 0);
   });
 });

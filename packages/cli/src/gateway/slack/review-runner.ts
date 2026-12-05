@@ -3,11 +3,12 @@
  * on shutdown.
  *
  * runOne is an acquire → work → release bracket: claim, in-flight
- * registration, progress bar, workspace clone. Its correctness protocol is
- * that every early exit passes through the `finally`, which reads `posted` to
- * decide whether the claim survives as an idempotency record or is released
- * for retry. That is why the bracket is NOT split — it moved whole, and the
- * state it owns (`inFlight`) moved with it.
+ * registration, progress bar, and the run's own workspace directory, which it
+ * creates and removes. A run never works in a directory another run made. Its
+ * correctness protocol is that every early exit passes through the `finally`,
+ * which reads `posted` to decide whether the claim survives as an idempotency
+ * record or is released for retry. That is why the bracket is NOT split — it
+ * moved whole, and the state it owns (`inFlight`) moved with it.
  */
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
@@ -36,7 +37,7 @@ import {
   postProtocolV1Review,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
-import { pkbNeedsBuild } from "../review-workspace";
+import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
@@ -184,8 +185,8 @@ export class ReviewRunner {
       channelId: string;
       threadTs: string;
       reactorUserId: string;
+      /** The operator's mra workspace. The run's own checkout lives elsewhere. */
       workspace: string;
-      reviewWorkspace: string;
       review: ReturnType<typeof resolveReviewConfig>;
       token?: string;
       forceRerun?: boolean;
@@ -380,6 +381,9 @@ export class ReviewRunner {
       : undefined;
 
     let posted = false;
+    // This run's private workspace. Only a path until the metadata is copied
+    // in below; the finally removes whatever exists there by then.
+    const reviewWorkspace = newReviewRunDir();
     try {
       // Ensure a fresh PKB on the main clone BEFORE prepareReviewClone copies it
       // into the review checkout. Without a PKB the review agents grep the whole
@@ -402,9 +406,10 @@ export class ReviewRunner {
         }
       }
 
+      gateway.ensureReviewWorkspaceMeta(ctx.workspace, reviewWorkspace);
       const prep = await gateway.prepareReviewClone({
         mainClone,
-        reviewWorkspace: ctx.reviewWorkspace,
+        reviewWorkspace,
         project,
         slug,
         pr: ref.number,
@@ -450,7 +455,7 @@ export class ReviewRunner {
 
       const t0 = Date.now();
       const mraArgs = buildReviewMraArgs({
-        reviewWorkspace: ctx.reviewWorkspace,
+        reviewWorkspace,
         project,
         pr: ref.number,
         strategy,
@@ -592,12 +597,21 @@ export class ReviewRunner {
       progress?.dispose();
       this.inFlight.delete(inflight);
       if (!posted) releaseReview(claimRef);
-      gateway.teardownReviewClone({ reviewWorkspace: ctx.reviewWorkspace, project });
+      try {
+        removeReviewRunDir(reviewWorkspace);
+      } catch (err) {
+        // Not fatal to the review; the startup sweep removes what is left.
+        onLog(`review: could not remove ${reviewWorkspace}: ${(err as Error).message}`);
+      }
       // Neither during a shutdown: there is no slot to offer and no time to run.
       if (!controller.signal.aborted) {
-        // After the teardown above: the rerun needs the repo's single workspace.
-        if (rerunForNewHead) void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false });
-        else this.announceFreeSlots();
+        if (rerunForNewHead) {
+          // A run of its own: its own claim, slot and workspace. Detached, so
+          // a failure before its own error handling has nowhere else to go.
+          void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false }).catch((err) =>
+            onLog(`review: rerun of ${slug}#${ref.number} for the new commit failed: ${(err as Error).message}`),
+          );
+        } else this.announceFreeSlots();
       }
     }
   }

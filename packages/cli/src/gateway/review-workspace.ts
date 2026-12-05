@@ -9,8 +9,10 @@
  */
 import type { PkbStatus } from "../adapters/mra";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { reviewWorkspaceDir } from "./config";
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync("git", ["-C", cwd, ...args], {
@@ -115,9 +117,55 @@ export function ensureReviewWorkspaceMeta(mainWorkspace: string, reviewWorkspace
   }
 }
 
-export function teardownReviewClone(args: { reviewWorkspace: string; project: string }): void {
-  const dir = path.join(args.reviewWorkspace, args.project);
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+/** Where every review run keeps its private workspace, one directory per run. */
+export function reviewRunsDir(): string {
+  return path.join(reviewWorkspaceDir(), "runs");
+}
+
+/**
+ * A path for one run's workspace. Nothing is created here: the directory
+ * appears when the metadata is copied in, and the run that asked for the path
+ * removes it with {@link removeReviewRunDir} when it ends.
+ */
+export function newReviewRunDir(): string {
+  return path.join(reviewRunsDir(), randomUUID());
+}
+
+/** Remove one run's workspace: the clone, the copied metadata, everything. */
+export function removeReviewRunDir(runDir: string): void {
+  fs.rmSync(runDir, { recursive: true, force: true });
+}
+
+/**
+ * Remove run workspaces a previous gateway process left behind (it exited
+ * before the run's own cleanup). Only directories older than `maxAgeMs` go:
+ * an mra that outlived its gateway may still be working in a younger one.
+ * Returns how many were removed.
+ */
+export function sweepStaleReviewRuns(
+  maxAgeMs: number,
+  now: number = Date.now(),
+  runsDir: string = reviewRunsDir(),
+): number {
+  let names: string[];
+  try {
+    names = fs.readdirSync(runsDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw err;
+  }
+  let removed = 0;
+  for (const name of names) {
+    const runDir = path.join(runsDir, name);
+    try {
+      if (now - fs.statSync(runDir).mtimeMs < maxAgeMs) continue;
+      removeReviewRunDir(runDir);
+      removed++;
+    } catch {
+      // Vanished or unreadable: leave it for the next start rather than abort the sweep.
+    }
+  }
+  return removed;
 }
 
 export async function prepareReviewClone(args: {
