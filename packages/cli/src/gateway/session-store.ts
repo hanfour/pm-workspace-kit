@@ -350,6 +350,29 @@ export function saveThreadEscalation(esc: ThreadEscalation): void {
   writeJsonFile(escalationFile(esc.channelId, esc.threadTs), esc);
 }
 
+/**
+ * Record the day-3 reminder on a marker that is still pending and not yet
+ * reminded. Returns the updated marker, or undefined when there is nothing to
+ * remind (answered, claimed, closed, or reminded already).
+ *
+ * The caller's copy may be stale: the sweep awaits a Slack post between
+ * markers, and a reply can claim one meanwhile. Writing that copy back would
+ * make an answered escalation pending again. The read, check and write here
+ * are synchronous, and this process is the only one that writes escalations,
+ * so nothing can claim between them.
+ */
+export function markEscalationReminded(
+  channelId: string,
+  threadTs: string,
+  at: number,
+): ThreadEscalation | undefined {
+  const current = loadThreadEscalation(channelId, threadTs);
+  if (!current || current.remindedAt !== undefined) return undefined;
+  const reminded = { ...current, remindedAt: at };
+  saveThreadEscalation(reminded);
+  return reminded;
+}
+
 export function clearThreadEscalation(
   channelId: string,
   threadTs: string,

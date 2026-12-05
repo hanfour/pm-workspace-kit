@@ -362,6 +362,31 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
     assert.equal(events("escalate.reminded").length, 1);
   });
 
+  it("a reply claimed while the sweep is posting another reminder is not brought back", async () => {
+    seed("ts-a", 3.2);
+    seed("ts-b", 3.2);
+    let claimedOther = false;
+    const web = {
+      chat: {
+        postMessage: async (args: { thread_ts?: string }) => {
+          if (!claimedOther) {
+            claimedOther = true;
+            // A tagged person answers the other thread while this post is in flight.
+            const other = args.thread_ts === "ts-a" ? "ts-b" : "ts-a";
+            assert.ok(claimThreadEscalation("C-eng", other));
+            finishEscalationClaim("C-eng", other);
+          }
+          return { ok: true, ts: "1.1" };
+        },
+      },
+    } as unknown as WebClient;
+    const coord = new EscalationCoordinator({ web, config: makeConfig(), onLog: () => undefined, llm: fakeLlm() });
+    await coord.sweepStale(NOW);
+    const stillPending = ["ts-a", "ts-b"].filter((ts) => loadThreadEscalation("C-eng", ts));
+    assert.equal(stillPending.length, 1, "the answered escalation must stay answered");
+    assert.equal(events("escalate.reminded").length, 1);
+  });
+
   it("does nothing before day 3", async () => {
     seed("ts-young", 2.5);
     const posts: Array<{ text?: string }> = [];
