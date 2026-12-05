@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import { loadRawGatewayConfig, saveGatewayConfig } from "../../gateway/config";
 import { appendAdminLog, cliActor } from "../../gateway/admin-log";
 import { ensureValidSlackUserId } from "./shared";
@@ -10,15 +11,7 @@ import { ensureValidSlackUserId } from "./shared";
 // admin to authorise it.
 
 export function adminBootstrapUsage(): void {
-  println(
-    chalk.yellow(
-      "usage:\n" +
-        "  pmk gateway admin list\n" +
-        "  pmk gateway admin add <userId>\n" +
-        "  pmk gateway admin remove <userId>\n" +
-        "  pmk gateway admin audit [N]   (last N entries from admin.log; default 20)",
-    ),
-  );
+  println(chalk.yellow(usageText("admin")));
 }
 
 export function adminBootstrapCmd(rest: string[]): void {

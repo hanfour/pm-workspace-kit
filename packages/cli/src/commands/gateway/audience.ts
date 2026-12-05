@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import { loadRawGatewayConfig, saveGatewayConfig } from "../../gateway/config";
 import {
   ensureValidSlackChannelId,
@@ -11,20 +12,7 @@ import {
 import type { AudienceKey } from "@pmk/shared";
 
 export function audienceUsage(): void {
-  println(
-    chalk.yellow(
-      "usage:\n" +
-        "  pmk gateway audience list\n" +
-        "  pmk gateway audience set <userId> <tech|pm|biz|sales|exec>\n" +
-        "  pmk gateway audience unset <userId>\n" +
-        "  pmk gateway audience set-channel <channelId> <tech|pm|biz|sales|exec>\n" +
-        "  pmk gateway audience unset-channel <channelId>\n" +
-        "  pmk gateway audience default <tech|pm|biz|sales|exec>\n" +
-        "  pmk gateway audience example list [biz|pm]\n" +
-        "  pmk gateway audience example add <biz|pm> <techForm> <targetForm...>\n" +
-        "  pmk gateway audience example remove <biz|pm> <techForm>",
-    ),
-  );
+  println(chalk.yellow(usageText("audience")));
 }
 
 /** Test-only seam: persist a per-user audience override via the same raw

@@ -3,6 +3,7 @@ import { Command } from "commander";
 import * as dotenv from "dotenv";
 import pkg from "../package.json";
 import { recordFirstRun } from "./run-markers";
+import { gatewayActionList } from "./commands/gateway/actions";
 // Each command's module is loaded when that command runs, not at startup:
 // importing all of them (the Claude Agent SDK among them) made every `pmk`
 // invocation, `--help` included, pay for code it would never execute.
@@ -69,17 +70,17 @@ program
 program
   .command("gateway <action> [args...]")
   .description(
-    "Run a Slack/LINE bridge so other PMs and stakeholders can chat with pmk via the messengers they already use. Actions: init / start / status / stats / audience / escalation / atoms.",
+    "Run a Slack/LINE bridge so other PMs and stakeholders can chat with pmk via the messengers they already use.",
   )
-  // Sub-actions parse their own --flags (--pending, --scope, --limit, etc.).
-  // Without this, commander eats any unknown --xxx option before our handler
-  // sees it, forcing users to type `pmk gateway atoms list -- --pending`.
-  // .allowUnknownOption + .passThroughOptions makes the gateway command
-  // forward all unknown args (flags or positional) verbatim to args[].
+  .addHelpText("after", `\n${gatewayActionList()}`)
+  // Each action checks its own arguments (see commands/gateway/actions.ts),
+  // `--help` included. Without .allowUnknownOption + .passThroughOptions
+  // commander would reject every --flag after the action name, forcing users
+  // to type `pmk gateway atoms list -- --pending`.
   .allowUnknownOption()
   .passThroughOptions()
   .action(async (action: string, rest: string[]) => {
-    (await import("./commands/gateway")).gatewayCommand(action, rest);
+    await (await import("./commands/gateway")).gatewayCommand(action, rest);
   });
 
 program

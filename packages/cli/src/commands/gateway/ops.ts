@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import chalk from "chalk";
 import { println } from "../../io";
+import { usageText } from "./actions";
 import {
   type RawGatewayConfig,
   gatewayConfigPath,
@@ -91,7 +92,7 @@ export function demoCmd(rest: string[]): void {
       return;
     }
     default:
-      println(chalk.yellow("usage: pmk gateway demo <seed|unseed>"));
+      println(chalk.yellow(usageText("demo")));
       process.exit(1);
   }
 }
