@@ -473,6 +473,11 @@ function removeQuietly(file: string): void {
  * be recognised and acknowledged. Atomic rename, so a reply that is being
  * absorbed at the same moment wins or loses cleanly. Returns the marker, or
  * undefined if it was no longer pending.
+ *
+ * Both ways an escalation closes, the day-14 sweep and an admin's close, come
+ * through here, so a late reply is treated the same after either: the first
+ * one from a tagged person is acknowledged and not absorbed, and anything
+ * after it is ordinary conversation.
  */
 export function expireThreadEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {
   const file = escalationFile(channelId, threadTs);

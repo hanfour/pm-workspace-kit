@@ -44,7 +44,7 @@ import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";
 import { appendGatewayEvent, readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
-import { claimThreadEscalation, finishEscalationClaim, listPendingEscalations } from "../session-store";
+import { expireThreadEscalation, listPendingEscalations } from "../session-store";
 import {
   logAdmin,
   extractUserId,
@@ -285,12 +285,11 @@ function closeEscalation(actor: string, id: string | undefined): AdminSlashResul
   const m = id ? ESCALATION_ID_RE.exec(id) : null;
   if (!m) return { text: ":x: usage: `/pmk admin escalation close <channel:ts>`（id 格式見 `pending`）" };
   const [, channelId, threadTs] = m;
-  const esc = claimThreadEscalation(channelId, threadTs);
+  const esc = expireThreadEscalation(channelId, threadTs);
   if (!esc) {
     logAdmin(actor, "escalation.close", false, id, "not found");
     return { text: `:x: 找不到等待中的 escalation \`${id}\`（可能已被回覆或已關閉）。` };
   }
-  finishEscalationClaim(channelId, threadTs);
   const ageDays = Math.floor((Date.now() - esc.pendingSince) / DAY_MS);
   appendGatewayEvent({ type: "escalate.closed", actor, channelId, threadTs, scope: esc.scope, ageDays });
   logAdmin(actor, "escalation.close", true, id);
