@@ -61,7 +61,9 @@ export function parseBugReportCommand(text: string): BugReportCommand | undefine
 }
 
 export class IssueCoordinator {
+  /** Set when the gateway starts to exit: no new report or auto-fix starts. */
   private shuttingDown = false;
+  private drained = false;
   private readonly reportsInFlight = new Set<string>();
   private readonly autoFixControllers = new Map<
     string,
@@ -70,9 +72,14 @@ export class IssueCoordinator {
 
   constructor(private readonly opts: IssueCoordinatorOptions) {}
 
-  drainOnShutdown(): Promise<void>[] {
-    if (this.shuttingDown) return [];
+  closeAdmission(): void {
     this.shuttingDown = true;
+  }
+
+  drainOnShutdown(): Promise<void>[] {
+    this.closeAdmission();
+    if (this.drained) return [];
+    this.drained = true;
     return [...this.autoFixControllers.values()].map((job) => {
       job.controller.abort();
       return this.reply(

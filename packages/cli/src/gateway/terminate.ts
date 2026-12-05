@@ -1,11 +1,14 @@
 /**
- * Every way the gateway process ends, and what each one cleans up.
+ * Every way the gateway process ends, and what each one does on the way out.
  *
  * The four exits used to clean up by hand at their own call sites, and each
- * forgot something different: an uncaught exception left reviews running
- * with their claims held, the watchdog exited before its thread notices were
- * sent, and neither removed runtime.json. The table below is the one place
- * that decides; the call sites only name their kind.
+ * forgot something different. The table below is the one place that decides;
+ * the call sites only name their kind.
+ *
+ * Two guarantees come before any cleanup. Every kind but startup-failed ends
+ * in exit, even when a step throws or hangs. And no step may make a second
+ * review possible: the drain stops detached children but never releases their
+ * claims; a review run releases its own claim once its child has closed.
  *
  * The event that explains an exit is recorded by its caller, before it calls
  * here: the crash guard records `gateway.rejection`, the watchdog records
@@ -16,10 +19,19 @@ import { WATCHDOG_ALERT_TIMEOUT_MS } from "./slack/socket-watchdog";
 
 export type TerminateKind = "signal" | "startup-failed" | "uncaught" | "watchdog";
 
+/** How long a signal's graceful drain waits for queued turns. */
+export const GRACEFUL_DRAIN_MS = 90_000;
+/**
+ * Once any exit starts, the process is gone by this time whatever hangs.
+ * The drain budget plus a margin, still inside the ≥95 s that
+ * `pmk gateway restart` waits for the old process.
+ */
+export const TERMINATE_DEADLINE_MS = GRACEFUL_DRAIN_MS + 4_000;
+
 type Drain =
-  /** Stop the adapter: abort detached work, finish queued turns (bounded), broadcast offline. */
+  /** Stop the adapter: stop detached work, finish queued turns, broadcast offline. */
   | { kind: "graceful" }
-  /** Abort and release detached work now; wait up to `noticeWaitMs` for its thread notices. */
+  /** Stop detached work now; wait up to `noticeWaitMs` for its thread notices. */
   | { kind: "immediate"; noticeWaitMs: number }
   /** Nothing can be running yet. */
   | { kind: "none" };
@@ -32,76 +44,133 @@ export interface TerminateSteps {
    * `clear` forgets this run, which never came up.
    */
   heartbeat: "mark-graceful" | "keep" | "clear";
-  removeRunState: boolean;
   /** Absent: return to the caller, which reports the error and exits. */
   exitCode?: 0 | 1;
 }
 
 export const TERMINATE_STEPS: Readonly<Record<TerminateKind, TerminateSteps>> = {
-  signal: { drain: { kind: "graceful" }, heartbeat: "mark-graceful", removeRunState: true, exitCode: 0 },
-  "startup-failed": { drain: { kind: "none" }, heartbeat: "clear", removeRunState: true },
+  signal: { drain: { kind: "graceful" }, heartbeat: "mark-graceful", exitCode: 0 },
+  "startup-failed": { drain: { kind: "none" }, heartbeat: "clear" },
   // No notice wait: after an uncaught exception the process state is unknown,
   // and Node documents resuming the event loop then as unsafe.
-  uncaught: { drain: { kind: "immediate", noticeWaitMs: 0 }, heartbeat: "keep", removeRunState: true, exitCode: 1 },
-  watchdog: {
-    drain: { kind: "immediate", noticeWaitMs: WATCHDOG_ALERT_TIMEOUT_MS },
-    heartbeat: "keep",
-    removeRunState: true,
-    exitCode: 1,
-  },
+  uncaught: { drain: { kind: "immediate", noticeWaitMs: 0 }, heartbeat: "keep", exitCode: 1 },
+  watchdog: { drain: { kind: "immediate", noticeWaitMs: WATCHDOG_ALERT_TIMEOUT_MS }, heartbeat: "keep", exitCode: 1 },
 };
 
 export interface TerminateDeps {
   log: (msg: string) => void;
+  /** Refuse new reviews, audio jobs and auto-fixes from here on. */
+  closeAdmission: () => void;
   /** Stop the heartbeat ticker and the keep-awake child. */
   stopTimers: () => void;
   markGracefulShutdown: () => void;
   clearHeartbeat: () => void;
-  /** Never rejects: the caller logs its own failures. */
   drainGracefully: () => Promise<void>;
-  /** Abort and release detached work synchronously; returns the thread notices still posting. */
+  /** Stop detached work synchronously; returns the thread notices still posting. */
   drainNow: (kind: TerminateKind) => Promise<void>[];
   removeRunState: () => void;
   exit: (code: number) => void;
 }
 
 /**
- * Build the gateway's one exit routine. Runs once: a later call is ignored,
- * except an uncaught exception, which cannot wait for the exit in progress.
+ * Build the gateway's one exit routine.
+ *
+ * The first call runs its kind's steps. A later signal is ignored. A later
+ * uncaught exception or watchdog exit is never held up by the exit already
+ * running: it stops detached work and exits 1 at once.
  */
 export function makeTerminate(
   deps: TerminateDeps,
-  opts: { noticeWaitMs?: number } = {},
+  opts: { noticeWaitMs?: number; deadlineMs?: number } = {},
 ): (kind: TerminateKind, reason: string) => Promise<void> {
-  let started = false;
-  return async (kind, reason) => {
-    if (started && kind !== "uncaught") return;
-    started = true;
-    const steps = TERMINATE_STEPS[kind];
-    deps.log(`${reason}, shutting down…`);
-    deps.stopTimers();
-    if (steps.heartbeat === "mark-graceful") deps.markGracefulShutdown();
-    if (steps.heartbeat === "clear") deps.clearHeartbeat();
-    if (steps.drain.kind === "graceful") await deps.drainGracefully();
-    if (steps.drain.kind === "immediate") {
-      const notices = drainSafely(deps, kind);
-      const waitMs = opts.noticeWaitMs ?? steps.drain.noticeWaitMs;
-      // Awaited only when there is something to wait for, so an uncaught
-      // exception reaches exit() without yielding to the event loop.
-      if (waitMs > 0 && notices.length > 0) await waitForNotices(notices, waitMs, deps.log);
+  let active: TerminateKind | undefined;
+  let exited = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+
+  const step = (fn: () => void): void => {
+    try {
+      fn();
+    } catch (err) {
+      try {
+        deps.log(`shutdown step failed: ${(err as Error)?.message ?? String(err)}`);
+      } catch {
+        /* the log itself is what failed */
+      }
     }
-    if (steps.removeRunState) deps.removeRunState();
-    if (steps.exitCode !== undefined) deps.exit(steps.exitCode);
+  };
+  const drainNow = (kind: TerminateKind): Promise<void>[] => {
+    let notices: Promise<void>[] = [];
+    step(() => {
+      notices = deps.drainNow(kind);
+    });
+    return notices;
+  };
+  const finish = (code: number): void => {
+    if (exited) return;
+    exited = true;
+    clearTimeout(deadline);
+    step(deps.removeRunState);
+    deps.exit(code);
+  };
+
+  return (kind, reason) => {
+    if (active !== undefined) {
+      if (kind !== "uncaught" && kind !== "watchdog") return Promise.resolve();
+      if (kind === active) return Promise.resolve();
+      step(() => deps.log(`${reason} while ${active} shutdown was running; exiting now`));
+      step(deps.closeAdmission);
+      drainNow(kind);
+      finish(1);
+      return Promise.resolve();
+    }
+    active = kind;
+    const steps = TERMINATE_STEPS[kind];
+    const exitCode = steps.exitCode;
+    if (exitCode !== undefined) {
+      deadline = setTimeout(() => {
+        step(() => deps.log(`shutdown did not finish by its deadline; forcing exit`));
+        finish(1);
+      }, opts.deadlineMs ?? TERMINATE_DEADLINE_MS);
+      deadline.unref?.();
+    }
+    step(() => deps.log(`${reason}, shutting down…`));
+    step(deps.closeAdmission);
+    step(deps.stopTimers);
+    if (steps.heartbeat === "mark-graceful") step(deps.markGracefulShutdown);
+    if (steps.heartbeat === "clear") step(deps.clearHeartbeat);
+
+    if (exitCode === undefined) {
+      step(deps.removeRunState);
+      return Promise.resolve();
+    }
+    if (steps.drain.kind === "graceful") {
+      return guarded(deps.drainGracefully, step).then(() => finish(exitCode));
+    }
+    const notices = steps.drain.kind === "immediate" ? drainNow(kind) : [];
+    const waitMs = steps.drain.kind === "immediate" ? (opts.noticeWaitMs ?? steps.drain.noticeWaitMs) : 0;
+    // Awaited only when there is something to wait for, so an uncaught
+    // exception reaches exit() without yielding to the event loop.
+    if (waitMs <= 0 || notices.length === 0) {
+      finish(exitCode);
+      return Promise.resolve();
+    }
+    return waitForNotices(notices, waitMs, (m) => step(() => deps.log(m))).then(() => finish(exitCode));
   };
 }
 
-function drainSafely(deps: TerminateDeps, kind: TerminateKind): Promise<void>[] {
+/** Run an async step; a throw or rejection is logged, never propagated. */
+function guarded(fn: () => Promise<void>, step: (fn: () => void) => void): Promise<void> {
+  let p: Promise<void>;
   try {
-    return deps.drainNow(kind);
+    p = fn();
   } catch (err) {
-    deps.log(`drain failed: ${(err as Error).message}`);
-    return [];
+    p = Promise.reject(err);
   }
+  return p.catch((err: unknown) =>
+    step(() => {
+      throw err;
+    }),
+  );
 }
 
 async function waitForNotices(notices: Promise<void>[], ms: number, log: (msg: string) => void): Promise<void> {

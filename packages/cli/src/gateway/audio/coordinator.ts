@@ -93,6 +93,8 @@ export interface AudioRunArgs {
 
 export class AudioCoordinator {
   private readonly inFlight = new Set<InFlightJob>();
+  /** Set when the gateway starts to exit: no new job may claim from then on. */
+  private admissionClosed = false;
 
   constructor(private readonly opts: AudioCoordinatorOptions) {}
 
@@ -107,6 +109,7 @@ export class AudioCoordinator {
    * notice in its thread. Returns one notice per drained job, still posting.
    */
   drainOnShutdown(log: (m: string) => void): Promise<void>[] {
+    this.closeAdmission();
     const entries = [...this.inFlight];
     const notices: Promise<void>[] = [];
     for (const e of entries) {
@@ -135,6 +138,11 @@ export class AudioCoordinator {
     }
     this.inFlight.clear();
     return notices;
+  }
+
+  /** Refuse every job that has not claimed yet. Idempotent. */
+  closeAdmission(): void {
+    this.admissionClosed = true;
   }
 
   private async reply(
@@ -272,6 +280,11 @@ export class AudioCoordinator {
     const file = audioFiles[0];
     if (!file) return;
 
+    // Same synchronous run as the claim and the inFlight registration below.
+    if (this.admissionClosed) {
+      await this.reply(args.channelId, args.threadTs, ":warning: 服務正在重新啟動,音訊沒有開始轉錄,上線後在本 thread 回 `retry` 重跑。");
+      return;
+    }
     if (!claimAudio(file.id)) {
       this.opts.onLog(`audio: ${file.id} already claimed`);
       await this.reply(

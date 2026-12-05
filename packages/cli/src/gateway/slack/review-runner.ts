@@ -88,19 +88,35 @@ export class ReviewRunner {
   private waiting: WaitingTrigger[] = [];
   /** Reviews running right now (detached). Drained on shutdown (A). */
   private readonly inFlight = new Set<InFlightReview>();
+  /** Each claimed run, settled once its finally has run (child closed, claim released or finalized). */
+  private readonly runs = new Set<Promise<void>>();
+  /** Set when the gateway starts to exit: no new review may claim from then on. */
+  private admissionClosed = false;
 
   constructor(private readonly deps: ReviewRunnerDeps) {}
 
+  /** Refuse every review that has not claimed yet. Idempotent. */
+  closeAdmission(): void {
+    this.admissionClosed = true;
+  }
+
+  /** Resolves once every claimed run has finished its finally. */
+  async whenRunsSettle(): Promise<void> {
+    await Promise.allSettled([...this.runs]);
+  }
+
   /**
-   * A (graceful drain): on gateway shutdown, abort every in-flight review —
-   * SIGTERM its mra child so it doesn't run on as an orphan, and release its
-   * claim so the PR is immediately re-reviewable (not falsely "already
-   * reviewed"). Called from the shutdown handler BEFORE process.exit; releases
-   * synchronously rather than waiting on each review's async finally (which the
-   * exit would pre-empt). Returns one thread notice per drained review, still
-   * posting, so an exit can wait for them.
+   * A (graceful drain): on gateway shutdown, close admission and abort every
+   * in-flight review, which SIGTERMs its mra child so it doesn't run on as an
+   * orphan. The claim is NOT released here: a child that outlives SIGTERM can
+   * still post, and a released claim would let the next gateway start a
+   * second review of the same commit. The run's own finally releases it after
+   * the child has closed; if the process exits first, the claim stays
+   * interrupted and the 20-minute takeover rule protects it. Returns one
+   * thread notice per drained review, still posting, so an exit can wait.
    */
   drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
+    this.closeAdmission();
     const entries = [...this.inFlight];
     const notices: Promise<void>[] = [];
     for (const e of entries) {
@@ -109,10 +125,7 @@ export class ReviewRunner {
       } catch {
         /* best-effort */
       }
-      releaseReview(e.claimRef);
-      log(
-        `review: interrupted ${e.label} by shutdown — mra killed, claim released (re-send to retry)`,
-      );
+      log(`review: interrupted ${e.label} by shutdown — mra told to stop; claim released once it exits`);
       // Recorded here, synchronously: the run's own failure path may never get
       // to execute before the process exits.
       appendGatewayEvent({
@@ -299,6 +312,12 @@ export class ReviewRunner {
         state,
         ...(ctx.forceRerun ? { forced: true } : {}),
       });
+    // Checked in the same synchronous run as the claim and the inFlight
+    // registration below, so a drain either sees this review or refuses it.
+    if (this.admissionClosed) {
+      await skip("shutdown", ":warning: 服務正在重新啟動，這個 review 沒有開始；上線後在本 thread 回 `retry` 即可。");
+      return;
+    }
     const claimed = ctx.forceRerun ? forceClaimReview(claimRef) : claimReview(claimRef);
     if (!claimed) {
       const claimState = readReviewClaimState(claimRef);
@@ -364,6 +383,9 @@ export class ReviewRunner {
       projectKey,
     };
     this.inFlight.add(inflight);
+    let settleRun!: () => void;
+    const run = new Promise<void>((r) => (settleRun = r));
+    this.runs.add(run);
 
     const headline = `:mag: review ${slug}#${ref.number}`;
     const progressTs = await this.replyWithTs(
@@ -594,6 +616,8 @@ export class ReviewRunner {
       progress?.dispose();
       this.inFlight.delete(inflight);
       if (!posted) releaseReview(claimRef);
+      this.runs.delete(run);
+      settleRun();
       try {
         removeReviewRunDir(reviewWorkspace);
       } catch (err) {

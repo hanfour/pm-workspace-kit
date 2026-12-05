@@ -31,7 +31,7 @@ import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
-import { makeTerminate } from "./terminate";
+import { GRACEFUL_DRAIN_MS, makeTerminate } from "./terminate";
 import { recoverEscalationClaims, sweepClosedEscalations } from "./session-store";
 
 /**
@@ -187,6 +187,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   // crash handlers are installed after it, and its watchdog starts in start().
   const terminate = makeTerminate({
     log,
+    closeAdmission: () => adapter.closeAdmission(),
     stopTimers: () => {
       hb.stop();
       keepAwake.stop();
@@ -199,12 +200,12 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     drainGracefully: async () => {
       try {
         // 90s drain budget. The drain awaits queued / in-flight free-chat turns
-        // so users who saw "已排入隊伍" actually get their replies AND the
+        // and drained reviews (until their children close), so users who saw "已排入隊伍" actually get their replies AND the
         // per-turn "服務重新啟動" restart notices have time to post; if a stuck
         // LLM round blows the budget we log + proceed so SIGKILL isn't what reaps
         // the process. `pmk gateway restart` waits ≥95s (see ops.awaitProcessExit)
         // so this full drain finishes before a new instance starts.
-        await adapter.stop({ drainTimeoutMs: 90_000 });
+        await adapter.stop({ drainTimeoutMs: GRACEFUL_DRAIN_MS });
       } catch (err) {
         log(`adapter stop error: ${(err as Error).message}`);
       }

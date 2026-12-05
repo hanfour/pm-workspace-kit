@@ -506,7 +506,7 @@ export class SlackAdapter {
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), timeoutMs);
       });
-      const drained = this.queue.waitForAll().then(() => "drained" as const);
+      const drained = this.waitForTurnsAndReviews().then(() => "drained" as const);
       const winner = await Promise.race([drained, timeout]);
       if (timer) clearTimeout(timer);
       if (winner === "timeout") {
@@ -515,19 +515,35 @@ export class SlackAdapter {
         );
       }
     } else {
-      await this.queue.waitForAll();
+      await this.waitForTurnsAndReviews();
     }
 
     await this.presence.offline();
   }
 
   /**
-   * Abort and release work that runs outside the turn queue: detached `:cr:`
-   * reviews, audio jobs and auto-fixes. `queue.waitForAll()` never waits for
-   * them, so without this an exit leaves their child processes running and
-   * their claims held. Synchronous; returns the "interrupted, retry" thread
-   * notices still posting, for an exit that wants to wait for them.
+   * Stop work that runs outside the turn queue: detached `:cr:` reviews, audio
+   * jobs and auto-fixes. `queue.waitForAll()` never waits for them, so without
+   * this an exit leaves their child processes running. Review claims stay held
+   * until each child has closed (see ReviewRunner.drainOnShutdown).
+   * Synchronous; returns the "interrupted, retry" thread notices still
+   * posting, for an exit that wants to wait for them.
    */
+  /**
+   * Queued turns, and drained reviews until their children close and they
+   * release their claims, all inside the one drain budget.
+   */
+  private async waitForTurnsAndReviews(): Promise<void> {
+    await Promise.all([this.queue.waitForAll(), this.review.whenRunsSettle()]);
+  }
+
+  /** Refuse new reviews, audio jobs and auto-fixes; the drain below also does this. */
+  closeAdmission(): void {
+    this.review.closeAdmission();
+    this.audio.closeAdmission();
+    this.issue.closeAdmission();
+  }
+
   drainDetachedWork(label: string): Promise<void>[] {
     const reviews = this.review.drainOnShutdown(this.onLog);
     if (reviews.length > 0) this.onLog(`${label}: drained ${reviews.length} in-flight review(s)`);
