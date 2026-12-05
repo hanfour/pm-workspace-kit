@@ -32,6 +32,7 @@ fs.writeFileSync(path.join(arg('--out'), 'summary.json'), JSON.stringify({
   total_comments: 0,
   classifier_failed: Number(env.STUB_CLASSIFIER_FAILED ?? 0),
   classifier_model: env.STUB_IGNORE_MODEL ? null : arg('--model'),
+  read_at: new Date().toISOString(),
   labels: {},
   precision: { accepted: 0, denominator: 0, value: null },
   code_changed: { comments: 0, changed: 0, unchanged: 0, unknown: 0, rate: null,
@@ -75,7 +76,7 @@ function run(f, args, extraEnv = {}) {
     REVIEW_FEEDBACK_ROOT: f.feedback,
     REVIEW_SCORECARD_OUT: f.out,
     REVIEW_SCORECARD_BOT_LOGIN: 'review-bot',
-    REVIEW_SCORECARD_CLASSIFIER_MODEL: 'fixed-model',
+    REVIEW_SCORECARD_CLASSIFIER_MODEL: 'fixed-model-1',
     REVIEW_SCORECARD_NOTIFY: '0',
     STUB_CALLS: f.calls,
     ...extraEnv,
@@ -94,7 +95,7 @@ test('collects feedback for each repo posted to within a day of the window, then
   assert.equal(r.code, 0, r.stderr);
   const dir = path.join(f.feedback, '2026-11-01_2026-12-01');
   assert.deepEqual(calls(f), ['acme/api', 'acme/edge', 'acme/late', 'acme/web'].map((repo) =>
-    `--repo ${repo} --bot-login review-bot --since 2026-11-01 --until 2026-12-01 --model fixed-model `
+    `--repo ${repo} --bot-login review-bot --since 2026-11-01 --until 2026-12-01 --model fixed-model-1 `
     + `--out ${path.join(dir, repo.replace('/', '__'))} GH_TOKEN=tok-123`));
   assert.match(fs.readFileSync(path.join(dir, 'acme__api.log'), 'utf8'), /Wrote review feedback for acme\/api/);
   assert.deepEqual(snapshots(f), ['2026-12-08.json'], 'named for the 8th, the day the schedule would run');
@@ -124,15 +125,18 @@ test('defaults to the previous UTC month', () => {
   assert.deepEqual(snapshots(f), [`${isoDay(new Date(until.getTime() + 7 * 86_400_000))}.json`]);
 });
 
-test('refuses to replace a snapshot of another period that has the same date', () => {
+test('keeps an earlier measurement of the date unless --replace is passed', () => {
   const f = fixture();
-  assert.equal(run(f, [...NOVEMBER, '--date', '2026-12-08']).code, 0);
-  const r = run(f, ['--since', '2026-10-01', '--until', '2026-12-01', '--date', '2026-12-08']);
-  assert.notEqual(r.code, 0);
-  assert.match(r.stderr, /2026-12-08\.json already covers 2026-11-01 to 2026-12-01/);
-  const kept = JSON.parse(fs.readFileSync(path.join(f.out, '2026-12-08.json'), 'utf8'));
-  assert.deepEqual(kept.quality.windows, [{ since: '2026-11-01', until: '2026-12-01' }]);
-  assert.equal(run(f, [...NOVEMBER, '--date', '2026-12-08']).code, 0, 'rerunning the same period is fine');
+  assert.equal(run(f, NOVEMBER).code, 0);
+  const kept = fs.readFileSync(path.join(f.out, '2026-12-08.json'), 'utf8');
+  for (const args of [NOVEMBER, ['--since', '2026-10-01', '--until', '2026-12-01', '--date', '2026-12-08']]) {
+    const r = run(f, args);
+    assert.notEqual(r.code, 0, args.join(' '));
+    assert.match(r.stderr, /2026-12-08\.json already exists; pass --replace/);
+    assert.equal(fs.readFileSync(path.join(f.out, '2026-12-08.json'), 'utf8'), kept);
+  }
+  assert.equal(run(f, [...NOVEMBER, '--replace']).code, 0);
+  assert.notEqual(fs.readFileSync(path.join(f.out, '2026-12-08.json'), 'utf8'), kept);
 });
 
 for (const [name, env, message] of [
@@ -140,7 +144,7 @@ for (const [name, env, message] of [
   ['any reply could not be classified', { STUB_CLASSIFIER_FAILED: '2' }, /acme\/api: 2 replies could not be classified/],
   ['any PR could not be read', { STUB_PR_UNAVAILABLE: '1' }, /acme\/api: 1 PR could not be read/],
   ['mra does not record the window', { STUB_NO_WINDOW: '1' }, /does not record the window/],
-  ['mra did not use the classifier model', { STUB_IGNORE_MODEL: '1' }, /classified replies with CLI default, not fixed-model/],
+  ['mra did not use the classifier model', { STUB_IGNORE_MODEL: '1' }, /classified replies with CLI default, not fixed-model-1/],
 ]) {
   test(`writes no snapshot when ${name}`, () => {
     const f = fixture();
@@ -158,6 +162,20 @@ test('keeps the failing repo log', () => {
   assert.match(fs.readFileSync(path.join(f.feedback, '2026-11-01_2026-12-01', 'acme__web.log'), 'utf8'), /boom for acme\/web/);
 });
 
+test('refuses a period with no posted reviews even when the day either side has some', () => {
+  const f = fixture();
+  fs.rmSync(f.events, { recursive: true });
+  fs.mkdirSync(f.events);
+  fs.writeFileSync(path.join(f.events, 'events-2026-11.log'), [
+    posted('2026-10-31T12:00:00.000Z', 'acme/api'),
+    posted('2026-12-01T06:00:00.000Z', 'acme/api'),
+  ].map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const r = run(f, NOVEMBER);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /no review\.posted events between 2026-11-01 and 2026-12-01/);
+  assert.deepEqual(snapshots(f), []);
+});
+
 test('refuses a window with no posted reviews, which points at the wrong event directory', () => {
   const f = fixture();
   const r = run(f, ['--since', '2026-06-01', '--until', '2026-07-01']);
@@ -171,6 +189,7 @@ test('refuses missing settings and a malformed window before calling anything', 
   for (const [args, env, message] of [
     [NOVEMBER, { REVIEW_SCORECARD_BOT_LOGIN: '' }, /REVIEW_SCORECARD_BOT_LOGIN/],
     [NOVEMBER, { REVIEW_SCORECARD_CLASSIFIER_MODEL: '' }, /REVIEW_SCORECARD_CLASSIFIER_MODEL/],
+    [NOVEMBER, { REVIEW_SCORECARD_CLASSIFIER_MODEL: 'sonnet' }, /full model id/],
     [['--since', '2026-11-01'], {}, /--since and --until go together/],
     [['--since', '2026-11-31', '--until', '2026-12-01'], {}, /--since must be a real YYYY-MM-DD date/],
     [['--since', '2026-12-01', '--until', '2026-11-01'], {}, /--since must be before --until/],

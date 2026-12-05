@@ -4,7 +4,11 @@
 // already in the output directory.
 //
 // Usage: review-scorecard.mjs [--events DIR] [--feedback DIR] [--out DIR]
-//                             [--date YYYY-MM-DD] [--min-sample N]
+//                             [--date YYYY-MM-DD] [--min-sample N] [--replace]
+//
+// A snapshot is a measurement taken on one day and is never replaced unless
+// --replace says so: a rerun reads replies and merges later, and the
+// classifier does not label every reply the same way twice.
 //
 // An optional <out>/changes.tsv ("YYYY-MM-DD<TAB>change" per line, # for
 // comments) lists dated changes, so a reader can tell which snapshots come
@@ -44,6 +48,7 @@ function cli(argv) {
       out: { type: 'string', default: path.join(os.homedir(), '.pmk', 'review-scorecards') },
       date: { type: 'string', default: localDay(new Date()) },
       'min-sample': { type: 'string', default: '20' },
+      replace: { type: 'boolean', default: false },
     },
   });
   const { date } = values;
@@ -55,7 +60,7 @@ function cli(argv) {
   for (const [flag, dir] of [['--events', values.events], ['--feedback', values.feedback]])
     if (dir !== undefined && !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory())
       throw new InputError(`${flag} is not a directory: ${dir}`);
-  return { events: values.events, feedback: values.feedback, out: values.out, date, minSample };
+  return { events: values.events, feedback: values.feedback, out: values.out, date, minSample, replace: values.replace };
 }
 
 function localDay(d) {
@@ -173,6 +178,7 @@ function readSummary(dir, name) {
     repo: s.repo,
     window: windowOf(s.window),
     classifierModel: typeof s.classifier_model === 'string' ? s.classifier_model : null,
+    readAt: typeof s.read_at === 'string' && Number.isFinite(Date.parse(s.read_at)) ? s.read_at : null,
     totalComments: s.total_comments,
     answered: s.total_comments - labels.unanswered,
     classifierFailed: s.classifier_failed ?? 0,
@@ -202,6 +208,8 @@ function summarizeQuality(dir) {
     repos,
     windows: distinctWindows(repos),
     classifierModels: [...new Set(repos.map((r) => r.classifierModel))],
+    // Kept as a local day so a later render in another time zone shows the same date.
+    measuredOn: localDay(new Date(repos.map((r) => r.readAt).filter(Boolean).sort()[0] ?? Date.now())),
     total: {
       totalComments: sum(repos, (r) => r.totalComments),
       answered: sum(repos, (r) => r.answered),
@@ -251,11 +259,13 @@ const num = (x) => (x === null ? '—' : String(x));
 const dayBefore = (d) => new Date(Date.parse(`${d}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 
 /** The comment period, and the day its replies and merges were read: later reads see more of both. */
-function period(windows, generatedAt) {
+function period(snapshot) {
+  const windows = snapshot.quality?.windows;
   if (!windows?.length || (windows.length === 1 && windows[0] === null)) return '—';
   if (windows.length > 1) return '各 repo 不同';
   const { since, until } = windows[0];
-  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}（${localDay(new Date(generatedAt))} 量測）`;
+  const measuredOn = snapshot.quality.measuredOn ?? localDay(new Date(snapshot.generatedAt));
+  return `${since ?? '最早'} 至 ${until ? dayBefore(until) : '執行當日'}（${measuredOn} 量測）`;
 }
 
 const modelName = (m) => m ?? 'CLI 預設（未固定）';
@@ -312,7 +322,7 @@ function processSection(snapshot, min) {
 function qualitySection(quality, generatedAt, min) {
   if (!quality) return '未提供 review-feedback 目錄，這份快照沒有品質指標。';
   const row = (name, r) => [name, r.totalComments, r.answered, ...LABELS.map((l) => r.labels[l]), precisionCell(r.precision, min)];
-  const lines = [`留言期間：${period(quality.windows, generatedAt)}`,
+  const lines = [`留言期間：${period({ quality, generatedAt })}`,
     `分類模型：${(quality.classifierModels ?? [null]).map(modelName).join('、')}`, '', table(['repo', '留言', '已回覆', ...LABELS, 'precision'],
     [...quality.repos.map((r) => row(r.repo, r)), row('合計', quality.total)])];
   const changed = quality.repos.filter((r) => r.codeChanged !== undefined);
@@ -331,7 +341,7 @@ function trendSection(history, min) {
     const q = s.quality?.total;
     return [
       s.date,
-      period(s.quality?.windows, s.generatedAt),
+      period(s),
       m?.month ?? '—',
       m ? withN(sec(m.durationMs.p50), m.durationMs.n, min) : '—',
       m ? share(m.changesRequested.count, m.changesRequested.n, min) : '—',
@@ -388,6 +398,9 @@ function render(snapshot, history, min, changes) {
 
 function main() {
   const args = cli(process.argv.slice(2));
+  const target = path.join(args.out, `${args.date}.json`);
+  if (fs.existsSync(target) && !args.replace)
+    throw new InputError(`${target} already exists; pass --replace to measure that date again`);
   const cutoffMs = Math.min(Date.parse(`${args.date}T00:00:00Z`) + DAY_MS, Date.now());
   const { files, events, malformedLines } = readEvents(args.events);
   const changes = readChanges(args.out);
@@ -405,7 +418,6 @@ function main() {
     .sort((a, b) => a.date.localeCompare(b.date));
   const markdown = render(snapshot, history, args.minSample, changes);
   fs.mkdirSync(args.out, { recursive: true });
-  const target = path.join(args.out, `${args.date}.json`);
   fs.writeFileSync(`${target}.tmp`, `${JSON.stringify(snapshot, null, 2)}\n`);
   fs.renameSync(`${target}.tmp`, target);
   process.stdout.write(`${markdown}\n`);

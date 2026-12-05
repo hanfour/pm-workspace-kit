@@ -7,10 +7,10 @@
 // reply classified, every PR read), so the trend never holds a period with
 // data silently missing.
 //
-// Usage: review-scorecard-run.mjs [--since YYYY-MM-DD --until YYYY-MM-DD] [--date YYYY-MM-DD]
+// Usage: review-scorecard-run.mjs [--since YYYY-MM-DD --until YYYY-MM-DD] [--date YYYY-MM-DD] [--replace]
 // --date names the snapshot; it defaults to --until plus 7 days, the day the
 // monthly schedule runs, so a period run later lands where the schedule would
-// have put it.
+// have put it. An existing snapshot is kept unless --replace is passed.
 //
 // Env: REVIEW_SCORECARD_BOT_LOGIN  GitHub login the gateway posts reviews as (required)
 //      REVIEW_SCORECARD_CLASSIFIER_MODEL  full id of the model that classifies replies (required;
@@ -53,7 +53,10 @@ function config(argv, env) {
   const { values } = parseArgs({
     args: argv,
     strict: true,
-    options: { since: { type: 'string' }, until: { type: 'string' }, date: { type: 'string' } },
+    options: {
+      since: { type: 'string' }, until: { type: 'string' }, date: { type: 'string' },
+      replace: { type: 'boolean', default: false },
+    },
   });
   if ((values.since === undefined) !== (values.until === undefined)) throw new RunError('--since and --until go together');
   const window = values.since === undefined ? previousUtcMonth(new Date()) : { since: values.since, until: values.until };
@@ -63,10 +66,14 @@ function config(argv, env) {
   if (!env.REVIEW_SCORECARD_BOT_LOGIN) throw new RunError('REVIEW_SCORECARD_BOT_LOGIN is not set');
   if (!env.REVIEW_SCORECARD_CLASSIFIER_MODEL)
     throw new RunError('REVIEW_SCORECARD_CLASSIFIER_MODEL is not set; without it the CLI default classifies, and that can change between months');
+  // A family alias moves to a newer model while the recorded name stays the same; a full id carries its version.
+  if (!/\d/.test(env.REVIEW_SCORECARD_CLASSIFIER_MODEL))
+    throw new RunError(`REVIEW_SCORECARD_CLASSIFIER_MODEL must be a full model id with its version, not "${env.REVIEW_SCORECARD_CLASSIFIER_MODEL}"`);
   const home = os.homedir();
   return {
     window,
     date: values.date ?? addDays(window.until, SETTLE_DAYS),
+    replace: values.replace,
     botLogin: env.REVIEW_SCORECARD_BOT_LOGIN,
     ghUser: env.REVIEW_SCORECARD_GH_USER || null,
     classifierModel: env.REVIEW_SCORECARD_CLASSIFIER_MODEL,
@@ -86,16 +93,21 @@ function parseLine(line) {
   }
 }
 
-/**
- * Repos with a review.posted event in [since, until) widened by a day each side: a review
- * posted just after midnight can hold comments made just before it. mra keeps only comments
- * created inside the window, so an extra repo costs an API call and nothing else.
- */
-function reposReviewedIn(dir, { since, until }) {
-  const [from, to] = [addDays(since, -1), addDays(until, 1)];
-  const posted = fs.readdirSync(dir).filter((f) => EVENT_FILE_RE.test(f))
+function postedReviews(dir) {
+  return fs.readdirSync(dir).filter((f) => EVENT_FILE_RE.test(f))
     .flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').map(parseLine))
-    .filter((e) => e?.type === 'review.posted' && typeof e.at === 'string' && e.at >= from && e.at < to);
+    .filter((e) => e?.type === 'review.posted' && typeof e.at === 'string');
+}
+
+/**
+ * Repos with a review posted in [since, until) widened by a day each side: a review posted
+ * just after midnight can hold comments made just before it. mra keeps only comments created
+ * inside the window, so an extra repo adds a row with no comments, though its GitHub reads
+ * must still succeed for the run to.
+ */
+function reposAround(reviews, { since, until }) {
+  const [from, to] = [addDays(since, -1), addDays(until, 1)];
+  const posted = reviews.filter((e) => e.at >= from && e.at < to);
   const names = [...new Set(posted.map((e) => String(e.repo)))].sort();
   const rejected = names.filter((r) => !REPO_RE.test(r) || r.split('/').includes('..'));
   if (rejected.length)
@@ -150,30 +162,23 @@ function notify(cfg, message) {
   if (r.status !== 0) process.stderr.write(`review-scorecard-run: notification failed: ${r.stderr?.trim() || r.error?.message}\n`);
 }
 
-/** A date names one snapshot; another period on the same date would silently replace it. */
-function refuseOtherPeriod(cfg) {
-  const file = path.join(cfg.out, `${cfg.date}.json`);
-  if (!fs.existsSync(file)) return;
-  const windows = readJson(file)?.quality?.windows;
-  const [w] = Array.isArray(windows) && windows.length === 1 ? windows : [];
-  if (w?.since === cfg.window.since && w?.until === cfg.window.until) return;
-  const covered = w ? `${w.since} to ${w.until}` : 'another period';
-  throw new RunError(`${file} already covers ${covered}; pass --date to keep both`);
-}
-
 function main(cfg) {
-  refuseOtherPeriod(cfg);
-  const repos = reposReviewedIn(cfg.events, cfg.window);
-  if (repos.length === 0)
+  // review-scorecard.mjs refuses this too; checking first saves collecting a month for nothing.
+  const snapshot = path.join(cfg.out, `${cfg.date}.json`);
+  if (fs.existsSync(snapshot) && !cfg.replace)
+    throw new RunError(`${snapshot} already exists; pass --replace to measure that date again`);
+  const reviews = postedReviews(cfg.events);
+  if (!reviews.some((e) => e.at >= cfg.window.since && e.at < cfg.window.until))
     throw new RunError(`no review.posted events between ${cfg.window.since} and ${cfg.window.until} in ${cfg.events}`);
+  const repos = reposAround(reviews, cfg.window);
   const dir = path.join(cfg.feedbackRoot, `${cfg.window.since}_${cfg.window.until}`);
   fs.mkdirSync(dir, { recursive: true });
   const env = cfg.ghUser ? { ...process.env, GH_TOKEN: ghToken(cfg.ghUser) } : process.env;
   const failures = collect(cfg, repos, dir, env);
   if (failures.length)
     throw new RunError(`no scorecard written; ${failures.length} of ${repos.length} repos failed (logs in ${dir}):\n${failures.join('\n')}`);
-  const r = spawnSync(process.execPath, [SCORECARD, '--events', cfg.events, '--feedback', dir, '--out', cfg.out, '--date', cfg.date],
-    { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCORECARD, '--events', cfg.events, '--feedback', dir, '--out', cfg.out, '--date', cfg.date,
+    ...(cfg.replace ? ['--replace'] : [])], { encoding: 'utf8' });
   if (r.status !== 0) throw new RunError(`review-scorecard failed: ${r.stderr.trim()}`);
   const markdown = path.join(cfg.out, `${cfg.date}.md`);
   fs.writeFileSync(`${markdown}.tmp`, r.stdout);

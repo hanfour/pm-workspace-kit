@@ -84,8 +84,9 @@ function run(args) {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-function scorecard({ events, feedback, out, date }) {
-  const r = run(['--events', events, ...(feedback ? ['--feedback', feedback] : []), '--out', out, '--date', date]);
+function scorecard({ events, feedback, out, date, replace = false }) {
+  const r = run(['--events', events, ...(feedback ? ['--feedback', feedback] : []), '--out', out, '--date', date,
+    ...(replace ? ['--replace'] : [])]);
   assert.equal(r.code, 0, r.stderr);
   return { ...r, snapshot: JSON.parse(fs.readFileSync(path.join(out, `${date}.json`), 'utf8')) };
 }
@@ -251,15 +252,27 @@ test('names the classifier model and warns when snapshots in the trend used diff
   assert.match(stdout, /歷次快照用了不同的分類模型（model-a、CLI 預設（未固定））/);
 });
 
-test('shows the day the quality numbers were measured beside their period', () => {
+test('shows the local day mra read GitHub beside the period, kept in the snapshot', () => {
   const window = { since: '2026-07-01', until: '2026-08-01' };
   const { stdout, snapshot } = scorecard({
     events: eventsFixture(), out: tmp(), date: '2026-08-10',
-    feedback: feedbackFixture({ acme__api: summary('acme/api', {}, { window }) }),
+    feedback: feedbackFixture({
+      // 20:00 UTC is 04:00 the next day at UTC+8, where run() runs the script.
+      acme__api: summary('acme/api', {}, { window, read_at: '2026-08-07T20:00:00Z' }),
+      acme__web: summary('acme/web', {}, { window, read_at: '2026-08-07T21:30:00Z' }),
+    }),
+  });
+  assert.equal(snapshot.quality.measuredOn, '2026-08-08');
+  assert.match(stdout, /^\| 2026-08-10 \| 2026-07-01 至 2026-07-31（2026-08-08 量測） \|/m);
+});
+
+test('falls back to the day the snapshot was made when mra did not record when it read GitHub', () => {
+  const { snapshot } = scorecard({
+    events: eventsFixture(), out: tmp(), date: '2026-08-10',
+    feedback: feedbackFixture({ acme__api: summary('acme/api', {}, { window: { since: '2026-07-01', until: '2026-08-01' } }) }),
   });
   // The script runs at UTC+8 (see run()), so the day is the local one, not the UTC one.
-  const measured = new Date(Date.parse(snapshot.generatedAt) + 8 * 3_600_000).toISOString().slice(0, 10);
-  assert.match(stdout, new RegExp(`^\\| 2026-08-10 \\| 2026-07-01 至 2026-07-31（${measured} 量測） \\|`, 'm'));
+  assert.equal(snapshot.quality.measuredOn, new Date(Date.parse(snapshot.generatedAt) + 8 * 3_600_000).toISOString().slice(0, 10));
 });
 
 test('a corrupt earlier snapshot fails the run before the new one is written', () => {
@@ -280,11 +293,20 @@ test('refuses a changes.tsv line that is not a date, a tab, and a description, b
   assert.deepEqual(fs.readdirSync(out), ['changes.tsv']);
 });
 
-test('rerunning a date replaces that snapshot instead of adding a second row', () => {
+test('keeps an existing snapshot unless told to replace it, and then still lists the date once', () => {
   const events = eventsFixture();
   const out = tmp();
-  scorecard({ events, out, date: '2026-08-10' });
-  const { stdout } = scorecard({ events, out, date: '2026-08-10' });
+  const window = { since: '2026-07-01', until: '2026-08-01' };
+  const first = scorecard({ events, out, date: '2026-08-10',
+    feedback: feedbackFixture({ acme__api: summary('acme/api', { accepted: 1 }, { window }) }) });
+  const kept = fs.readFileSync(path.join(out, '2026-08-10.json'), 'utf8');
+  const refused = run(['--events', events, '--out', out, '--date', '2026-08-10']);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, /2026-08-10\.json already exists; pass --replace to measure that date again/);
+  assert.equal(fs.readFileSync(path.join(out, '2026-08-10.json'), 'utf8'), kept, 'the snapshot with quality numbers survives');
+  const { stdout, snapshot } = scorecard({ events, out, date: '2026-08-10', replace: true });
+  assert.equal(snapshot.quality, null);
+  assert.notEqual(snapshot.generatedAt, first.snapshot.generatedAt);
   assert.deepEqual(fs.readdirSync(out), ['2026-08-10.json']);
   assert.equal(stdout.slice(stdout.indexOf('趨勢')).split('\n').filter((l) => /^\| 2026-/.test(l)).length, 1);
 });
