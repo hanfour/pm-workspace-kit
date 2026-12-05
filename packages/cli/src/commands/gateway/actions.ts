@@ -6,18 +6,21 @@
 
 /**
  * The arguments one command takes, checked before its handler runs.
- * `values` are flags that consume the next token. `positionals` is the most
- * bare arguments allowed; "any" means every token is free text (a search
- * query), so nothing is refused. `literals` are positionals spelled like a
- * flag. A negative number counts as a positional, and a bare `--` is skipped,
- * as the handlers have always done.
+ *
+ * Only the tokens named in `flags` and `values` are flags; a `values` flag
+ * takes the next token. Every other token is a positional, whatever it starts
+ * with, because the handlers read positionals by index and accept any string
+ * (an id or a scope may begin with `-`). `positionals` is the most allowed;
+ * "any" is free text such as a search query.
+ *
+ * A bare `--` is a positional too, except where none is allowed: those
+ * handlers look their flags up by name and never see it.
  */
 export interface FlagSpec {
   kind: "flags";
   flags?: readonly string[];
   values?: readonly string[];
   positionals?: number | "any";
-  literals?: readonly string[];
 }
 
 /**
@@ -45,7 +48,6 @@ export interface GatewayAction {
 const NO_ARGS: FlagSpec = { kind: "flags" };
 const takes = (positionals: number): FlagSpec => ({ kind: "flags", positionals });
 const FREE_TEXT: FlagSpec = { kind: "flags", positionals: "any" };
-const ESCALATION_ENTRY: FlagSpec = { kind: "flags", positionals: 2, literals: ["--default"] };
 
 export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
   {
@@ -145,7 +147,7 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
     ],
     args: {
       kind: "subcommands",
-      subcommands: { list: NO_ARGS, add: ESCALATION_ENTRY, remove: ESCALATION_ENTRY },
+      subcommands: { list: NO_ARGS, add: takes(2), remove: takes(2) },
     },
     run: async (rest) => (await import("./escalation")).escalationCmd(rest),
   },
@@ -167,7 +169,7 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
       subcommands: {
         list: { kind: "flags", flags: ["--all", "--pending", "--approved"], values: ["--scope"] },
         show: takes(1),
-        search: FREE_TEXT,
+        search: { kind: "flags", values: ["--scope", "--limit"], positionals: "any" },
         edit: takes(1),
         approve: takes(1),
         reject: takes(1),
@@ -272,26 +274,20 @@ export type Invocation =
   | { kind: "error"; message: string }
   | { kind: "run"; action: GatewayAction };
 
-const NEGATIVE_NUMBER = /^-\d/;
-
 function wantsHelp(rest: readonly string[]): boolean {
   return rest.some((a) => a === "--help" || a === "-h");
 }
 
 function rejectedByFlags(spec: FlagSpec, rest: readonly string[]): string | undefined {
-  if (spec.positionals === "any") return undefined;
+  const limit = spec.positionals === "any" ? Infinity : (spec.positionals ?? 0);
   let positionals = 0;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (arg === "--") continue;
     if (spec.values?.includes(arg)) {
-      i++;
+      if (++i >= rest.length) return `${arg} needs a value`;
+    } else if (spec.flags?.includes(arg) || (arg === "--" && limit === 0)) {
       continue;
-    }
-    const positional = !arg.startsWith("-") || NEGATIVE_NUMBER.test(arg) || spec.literals?.includes(arg);
-    if (!positional) {
-      if (!spec.flags?.includes(arg)) return `unknown option '${arg}'`;
-    } else if (++positionals > (spec.positionals ?? 0)) {
+    } else if (++positionals > limit) {
       return `unexpected argument '${arg}'`;
     }
   }
