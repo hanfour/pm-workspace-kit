@@ -9,9 +9,12 @@ import {
   claimThreadEscalation,
   finishEscalationClaim,
   loadThreadEscalation,
+  expireThreadEscalation,
+  loadExpiredEscalation,
   recoverEscalationClaims,
   returnEscalationClaim,
   saveThreadEscalation,
+  sweepClosedEscalations,
 } from "../src/gateway/session-store";
 import { loadAtoms } from "../src/gateway/knowledge";
 import { readGatewayEvents } from "../src/gateway/events";
@@ -454,5 +457,43 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
     assert.equal(await coord.maybeAbsorbReply({
       channelId: "C-eng", threadTs: "ts-other", contributorUserId: "U-someone", answerText: "hi",
     }), false);
+  });
+});
+
+describe("sweepClosedEscalations (startup)", () => {
+  const DAY = 86_400_000;
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-esc-closed-"));
+    process.env.HOME = home;
+  });
+  const closeAt = (threadTs: string, closedAt: number) => {
+    saveThreadEscalation({
+      channelId: "C1", threadTs, question: "q", pendingSince: closedAt - 14 * DAY, mentionedUserIds: ["U-it"],
+    });
+    expireThreadEscalation("C1", threadTs);
+    const file = path.join(home, ".pmk", "gateway", "slack", "escalations", `C1__${threadTs}.json.expired`);
+    fs.utimesSync(file, new Date(closedAt), new Date(closedAt));
+  };
+
+  it("removes records of escalations closed more than 90 days ago and keeps the rest", () => {
+    const now = Date.now();
+    closeAt("old", now - 91 * DAY);
+    closeAt("recent", now - 89 * DAY);
+    saveThreadEscalation({ channelId: "C1", threadTs: "open", question: "q", pendingSince: now - 200 * DAY, mentionedUserIds: [] });
+    assert.equal(sweepClosedEscalations(now), 1);
+    assert.equal(loadExpiredEscalation("C1", "old"), undefined);
+    assert.ok(loadExpiredEscalation("C1", "recent"));
+    assert.ok(loadThreadEscalation("C1", "open"), "a pending escalation is never swept here");
+  });
+
+  it("counts the 90 days from the close, not from the question", () => {
+    const now = Date.now();
+    saveThreadEscalation({ channelId: "C1", threadTs: "t", question: "q", pendingSince: now - 400 * DAY, mentionedUserIds: [] });
+    const marker = path.join(home, ".pmk", "gateway", "slack", "escalations", "C1__t.json");
+    fs.utimesSync(marker, new Date(now - 400 * DAY), new Date(now - 400 * DAY));
+    expireThreadEscalation("C1", "t");
+    assert.equal(sweepClosedEscalations(now), 0);
+    assert.ok(loadExpiredEscalation("C1", "t"));
   });
 });

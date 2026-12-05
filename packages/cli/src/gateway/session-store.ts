@@ -482,7 +482,43 @@ export function expireThreadEscalation(channelId: string, threadTs: string): Thr
   } catch {
     return undefined;
   }
+  touchQuietly(expired);
   return readJsonFile(expired, isStoredThreadEscalation);
+}
+
+/** Long enough that a late reply to a closed escalation is still recognised. */
+const CLOSED_ESCALATION_KEEP_MS = 90 * 86_400_000;
+
+/**
+ * Remove the records of escalations closed more than 90 days ago. A record's
+ * mtime is when it closed (expireThreadEscalation touches it) or when a late
+ * reply was last acknowledged. Returns how many were removed.
+ */
+export function sweepClosedEscalations(now: number = Date.now()): number {
+  const dir = escalationsDir();
+  if (!fs.existsSync(dir)) return 0;
+  let removed = 0;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json.expired")) continue;
+    const file = path.join(dir, f);
+    try {
+      if (now - fs.statSync(file).mtimeMs <= CLOSED_ESCALATION_KEEP_MS) continue;
+      fs.unlinkSync(file);
+      removed += 1;
+    } catch {
+      /* gone already */
+    }
+  }
+  return removed;
+}
+
+function touchQuietly(file: string): void {
+  try {
+    const now = new Date();
+    fs.utimesSync(file, now, now);
+  } catch {
+    /* the sweep then counts from the last write instead */
+  }
 }
 
 export function loadExpiredEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {

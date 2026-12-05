@@ -32,7 +32,7 @@ import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { makeTerminate } from "./terminate";
-import { recoverEscalationClaims } from "./session-store";
+import { recoverEscalationClaims, sweepClosedEscalations } from "./session-store";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -179,6 +179,8 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   if (recoveredEscalations > 0) {
     log(`made ${recoveredEscalations} escalation(s) pending again after an interrupted reply`);
   }
+  const sweptEscalations = sweepClosedEscalations();
+  if (sweptEscalations > 0) log(`removed ${sweptEscalations} escalation record(s) closed over 90 days ago`);
 
   const dryRunStats = opts.dryRun ? createDryRunStats() : undefined;
   // Nothing calls terminate before the adapter below exists: the signal and
