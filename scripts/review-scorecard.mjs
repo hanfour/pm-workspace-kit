@@ -209,7 +209,7 @@ function summarizeQuality(dir) {
     windows: distinctWindows(repos),
     classifierModels: [...new Set(repos.map((r) => r.classifierModel))],
     // Kept as a local day so a later render in another time zone shows the same date.
-    measuredOn: localDay(new Date(repos.map((r) => r.readAt).filter(Boolean).sort()[0] ?? Date.now())),
+    measuredOn: localDay(new Date(Math.min(...repos.map((r) => Date.parse(r.readAt)).filter(Number.isFinite), Date.now()))),
     total: {
       totalComments: sum(repos, (r) => r.totalComments),
       answered: sum(repos, (r) => r.answered),

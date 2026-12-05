@@ -266,6 +266,19 @@ test('shows the local day mra read GitHub beside the period, kept in the snapsho
   assert.match(stdout, /^\| 2026-08-10 \| 2026-07-01 至 2026-07-31（2026-08-08 量測） \|/m);
 });
 
+test('picks the earliest read by time, not by how the timestamp is written', () => {
+  const window = { since: '2026-07-01', until: '2026-08-01' };
+  const { snapshot } = scorecard({
+    events: eventsFixture(), out: tmp(), date: '2026-08-10',
+    feedback: feedbackFixture({
+      // 23:30 at +08:00 is 15:30 UTC, an hour before the other read.
+      acme__api: summary('acme/api', {}, { window, read_at: '2026-08-07T16:30:00Z' }),
+      acme__web: summary('acme/web', {}, { window, read_at: '2026-08-07T23:30:00+08:00' }),
+    }),
+  });
+  assert.equal(snapshot.quality.measuredOn, '2026-08-07');
+});
+
 test('falls back to the day the snapshot was made when mra did not record when it read GitHub', () => {
   const { snapshot } = scorecard({
     events: eventsFixture(), out: tmp(), date: '2026-08-10',
