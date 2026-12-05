@@ -65,30 +65,6 @@ describe("resolveReviewTarget", () => {
     if (!res.ok) assert.equal(res.reason, "pr-head");
   });
 
-  // An approve authorised one commit. If a new one landed since, the approve
-  // must not silently apply to code nobody reviewed.
-  it("refuses when a new commit landed after the approve authorisation", async () => {
-    const res = await resolveReviewTarget(
-      ref,
-      ctx({ authorizedHeads: new Map([["o/r#7", "b".repeat(40)]]) }),
-      gw(),
-    );
-    assert.equal(res.ok, false);
-    if (!res.ok) {
-      assert.equal(res.reason, "approval-head-changed");
-      assert.match(res.message, /未 approve/);
-    }
-  });
-
-  it("accepts when the authorised head still matches", async () => {
-    const res = await resolveReviewTarget(
-      ref,
-      ctx({ authorizedHeads: new Map([["o/r#7", head.sha]]) }),
-      gw(),
-    );
-    assert.equal(res.ok, true);
-  });
-
   it("refuses a repo outside the allowlist", async () => {
     const res = await resolveReviewTarget(
       ref,

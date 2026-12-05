@@ -14,7 +14,6 @@ export interface ReviewRef {
   repo: string;
   pr: number;
   headSha: string;
-  intent?: "review" | "approve";
   /**
    * The PR's `updated_at` at trigger time. Carried for callers that record it,
    * but DELIBERATELY NOT part of the claim key — see {@link reviewClaimKey}.
@@ -56,7 +55,7 @@ function sanitize(s: string): string {
 }
 
 /**
- * The identity of one review: (owner, repo, pr, headSha) plus intent.
+ * The identity of one review: (owner, repo, pr, headSha).
  *
  * `contextVersion` (the PR's `updated_at`) is deliberately EXCLUDED. Including
  * it silently defeated the whole mechanism: the gateway's own review post bumps
@@ -72,9 +71,7 @@ function sanitize(s: string): string {
  * updatedAt); the claim key simply never followed.
  */
 export function reviewClaimKey(r: ReviewRef): string {
-  const base = [sanitize(r.owner), sanitize(r.repo), String(r.pr), sanitize(r.headSha)];
-  const intent = r.intent ?? "review";
-  return (intent === "review" ? base : [...base, sanitize(intent)]).join("__");
+  return [sanitize(r.owner), sanitize(r.repo), String(r.pr), sanitize(r.headSha)].join("__");
 }
 
 function reviewsDir(): string {
@@ -90,8 +87,9 @@ function claimPath(r: ReviewRef): string {
 /**
  * A sanitized ISO instant, i.e. the shape a legacy `contextVersion` segment
  * takes on disk (`2026-07-13T08_42_44Z`). Matching the SHAPE rather than any
- * `key__…` suffix matters: the approve key is the review key plus `__approve`,
- * so a loose prefix match would let an approve claim block a review claim.
+ * `key__…` suffix matters: older versions also wrote approve claims as the
+ * review key plus `__approve`, and those files are still on disk, so a loose
+ * prefix match would let one of them block a review claim.
  */
 const LEGACY_CONTEXT_SUFFIX = /^\d{4}-\d{2}-\d{2}T[\d_]+Z$/;
 

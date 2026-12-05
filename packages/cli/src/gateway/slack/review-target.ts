@@ -1,8 +1,8 @@
 /**
  * The pre-claim decision: may this PR be reviewed at all, and against what?
  *
- * Six guards run in order — workspace membership, GitHub slug, PR head, the
- * approve-time head authorisation, the repo allowlist, and repo visibility.
+ * Five guards run in order — workspace membership, GitHub slug, PR head, the
+ * repo allowlist, and repo visibility.
  * Two of them are containment controls rather than conveniences: the allowlist,
  * and the refusal to review a public repo (which would publish internal
  * analysis into a public PR).
@@ -33,11 +33,6 @@ export interface ReviewTargetContext {
   workspace: string;
   review: { repoAllowlist?: string[]; allowPublicRepos?: boolean };
   token?: string;
-  /**
-   * Head SHAs an admin authorised at approve time, keyed `owner/repo#number`.
-   * Present only on the approve path.
-   */
-  authorizedHeads?: Map<string, string>;
 }
 
 export type ReviewTarget =
@@ -80,17 +75,6 @@ export async function resolveReviewTarget(
       ok: false,
       reason: "pr-head",
       message: `:warning: 取不到 PR #${ref.number} 的 head，略過`,
-    };
-  }
-
-  // The approve path authorised ONE commit. A newer one means the admin would
-  // be approving code nobody reviewed.
-  const authorizedHead = ctx.authorizedHeads?.get(`${ref.owner}/${ref.repo}#${ref.number}`);
-  if (authorizedHead && authorizedHead !== head.sha) {
-    return {
-      ok: false,
-      reason: "approval-head-changed",
-      message: `:warning: PR #${ref.number} 在 approve 授權後已有新 commit；未 approve，請重新執行 :cr:。`,
     };
   }
 

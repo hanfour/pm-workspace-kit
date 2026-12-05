@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
-import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, approveResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
+import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
 
 // Never point HOME back at the operator's home. Test files run in separate
@@ -2134,26 +2134,6 @@ describe("review/approve result text (pure)", () => {
     assert.equal(canConfirmApproveFromReview({ status: "COMMENT", commentCount: 0 }), false);
     assert.equal(canConfirmApproveFromReview({ status: "CHANGES_REQUESTED", commentCount: 1 }), false);
     assert.equal(canConfirmApproveFromReview({ status: "COMMENT", incomplete: true }), false);
-  });
-  it("approveResultText: APPROVED → 已 approve", () => {
-    assert.match(approveResultText("onead/OnePixel", ref, { status: "APPROVED", commentCount: 1 } as never), /已 approve/);
-  });
-  it("approveResultText: CHANGES_REQUESTED → 未 approve / 已請求修改", () => {
-    assert.match(approveResultText("onead/OnePixel", ref, { status: "CHANGES_REQUESTED", commentCount: 2 } as never), /未 approve.*已請求修改/);
-  });
-  it("approveResultText: undefined status → informational, no false '發現重大問題'", () => {
-    const t = approveResultText("onead/OnePixel", ref, { status: undefined, commentCount: 0 } as never);
-    assert.doesNotMatch(t, /發現重大問題/);
-    assert.match(t, /確認是否已 approve|未回報 approve/);
-  });
-  it("approveResultText: REVIEW_INCOMPLETE → honest 未完成/未 approve/重試, NOT the ambiguous '確認是否已 approve'", () => {
-    // status reads COMMENT on the incomplete path — without the incomplete flag this
-    // would fall through to the misleading "請至 PR 確認是否已 approve" (the live bug).
-    const t = approveResultText("onead/OnePixel", ref, { status: "COMMENT", commentCount: 0, incomplete: true } as never);
-    assert.match(t, /未完成|REVIEW_INCOMPLETE/);
-    assert.match(t, /未 approve/);
-    assert.match(t, /重試|手動 review/);
-    assert.doesNotMatch(t, /確認是否已 approve/);
   });
   it("reviewResultText: REVIEW_INCOMPLETE → honest 未完成 note, not a plain '已貼 review'", () => {
     const t = reviewResultText("onead/OnePixel", ref, { status: "COMMENT", commentCount: 0, incomplete: true } as never);

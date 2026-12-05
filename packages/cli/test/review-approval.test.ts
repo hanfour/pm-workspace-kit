@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { consumeApprovalOffer, consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, markApprovalPosting, recoverApprovalReservations, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review-approval";
+import { consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, markApprovalPosting, recoverApprovalReservations, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review-approval";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -24,11 +24,11 @@ afterEach(() => {
 });
 
 describe("review approval offers", () => {
-  it("persists refs and consumes the offer exactly once", () => {
+  it("persists refs and hands the offer to one reservation only", () => {
     const ref = { owner: "o", repo: "r", number: 3, url: "https://github.com/o/r/pull/3", headSha: "abc", baseRef: "main", artifactSha256: "digest" };
     saveApprovalOffer("C1", "1.1", ref);
-    assert.deepEqual(consumeApprovalOffer("C1", "1.1"), [ref]);
-    assert.equal(consumeApprovalOffer("C1", "1.1"), undefined);
+    assert.deepEqual(reserveApprovalOffer("C1", "1.1")?.refs, [ref]);
+    assert.equal(reserveApprovalOffer("C1", "1.1"), undefined);
   });
 
   it("peeks a pending offer without spending it", () => {
@@ -36,7 +36,7 @@ describe("review approval offers", () => {
     saveApprovalOffer("C1", "1.1", ref);
     assert.deepEqual(peekApprovalOffer("C1", "1.1"), [ref]);
     assert.deepEqual(
-      consumeApprovalOffer("C1", "1.1"),
+      reserveApprovalOffer("C1", "1.1")?.refs,
       [ref],
       "peeking must leave the offer claimable — it only decides what to say",
     );
@@ -59,7 +59,7 @@ describe("review approval offers", () => {
 
   it("rejects an expired offer", () => {
     saveApprovalOffer("C1", "1.1", { owner: "o", repo: "r", number: 3, url: "u", headSha: "abc", baseRef: "main", artifactSha256: "digest" }, -1);
-    assert.equal(consumeApprovalOffer("C1", "1.1"), undefined);
+    assert.equal(reserveApprovalOffer("C1", "1.1"), undefined);
   });
 
   it("releases a reservation after preflight failure and consumes only after publish", () => {
@@ -91,7 +91,7 @@ describe("review approval offers", () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(), refs: [newRef],
     }), { mode: 0o600 });
     releaseApprovalReservation(reservation);
-    assert.deepEqual(consumeApprovalOffer("C1", "1.1"), [newRef]);
+    assert.deepEqual(peekApprovalOffer("C1", "1.1"), [newRef]);
   });
   it("recovers a confirmed-absent pending publication exactly once", () => {
     const ref = { owner: "o", repo: "r", number: 3, url: "u", headSha: "a".repeat(40), baseRef: "main", artifactSha256: "b".repeat(64) };
@@ -102,7 +102,7 @@ describe("review approval offers", () => {
     const [pending] = listPendingApprovalReconciliations("C1", "1.1");
     assert.ok(pending);
     resolveApprovalReconciliation(pending, "absent");
-    assert.deepEqual(consumeApprovalOffer("C1", "1.1"), [ref]);
+    assert.deepEqual(peekApprovalOffer("C1", "1.1"), [ref]);
   });
 });
 

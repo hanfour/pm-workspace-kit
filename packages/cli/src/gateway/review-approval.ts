@@ -138,32 +138,13 @@ export function saveApprovalOffer(
 
 /**
  * Read a thread's live offer WITHOUT touching it — the read-only counterpart to
- * consume/reserve, used to decide what a message should say ("reply `approve`")
+ * reserve, used to decide what a message should say ("reply `approve`")
  * rather than to act. A reserved offer (an approve already in flight) is not
  * available and reads as absent, so nothing invites a second reply to it.
  */
 export function peekApprovalOffer(channelId: string, threadTs: string): ApprovalOfferRef[] | undefined {
   try {
     const offer = JSON.parse(fs.readFileSync(offerPath(channelId, threadTs), "utf8")) as ApprovalOffer;
-    if (offer.channelId !== channelId || offer.threadTs !== threadTs) return undefined;
-    if (Date.parse(offer.expiresAt) <= Date.now()) return undefined;
-    return offer.refs;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Consume exactly once by renaming before reading. */
-export function consumeApprovalOffer(channelId: string, threadTs: string): ApprovalOfferRef[] | undefined {
-  const p = offerPath(channelId, threadTs);
-  const consumed = `${p}.consumed.${Date.now()}.${process.pid}`;
-  try {
-    fs.renameSync(p, consumed);
-  } catch {
-    return undefined;
-  }
-  try {
-    const offer = JSON.parse(fs.readFileSync(consumed, "utf8")) as ApprovalOffer;
     if (offer.channelId !== channelId || offer.threadTs !== threadTs) return undefined;
     if (Date.parse(offer.expiresAt) <= Date.now()) return undefined;
     return offer.refs;
