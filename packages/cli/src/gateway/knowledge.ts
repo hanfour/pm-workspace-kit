@@ -10,6 +10,7 @@
  * (atoms small enough that a fancier index isn't worth the cost yet).
  */
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -139,6 +140,22 @@ export function generateAtomId(question: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "").slice(0, 15);
   const suffix = Math.random().toString(16).slice(2, 6);
   return `${stamp}-${suffix}-${slugifyQuestion(question, 30)}`;
+}
+
+/**
+ * The atom id for the answer to one escalation: the same escalation always
+ * gives the same id, so saving its answer twice replaces the atom and a
+ * restart can tell whether the answer was already saved. Same shape as
+ * generateAtomId, stamped with when the question was escalated.
+ */
+export function escalationAtomId(esc: { channelId: string; threadTs: string; pendingSince: number; question: string }): string {
+  const stamp = new Date(esc.pendingSince).toISOString().replace(/[:.]/g, "").slice(0, 15);
+  const suffix = createHash("sha256").update(`${esc.channelId}:${esc.threadTs}:${esc.pendingSince}`).digest("hex").slice(0, 4);
+  return `${stamp}-${suffix}-${slugifyQuestion(esc.question, 30)}`;
+}
+
+export function atomExists(id: string, scope: string): boolean {
+  return fs.existsSync(atomFile({ id, scope }));
 }
 
 interface AtomFrontMatter {

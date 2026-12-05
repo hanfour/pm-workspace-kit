@@ -33,6 +33,7 @@ import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { GRACEFUL_DRAIN_MS, makeTerminate } from "./terminate";
 import { recoverEscalationClaims, sweepClosedEscalations } from "./session-store";
+import { isEscalationAbsorbed } from "./slack/escalation";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -175,7 +176,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
 
   // A process killed while absorbing an escalation reply left its claim
   // behind; nothing can claim yet, so each one is pending again.
-  const recoveredEscalations = recoverEscalationClaims();
+  const recoveredEscalations = recoverEscalationClaims(isEscalationAbsorbed);
   if (recoveredEscalations > 0) {
     log(`made ${recoveredEscalations} escalation(s) pending again after an interrupted reply`);
   }

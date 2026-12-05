@@ -385,74 +385,99 @@ export function clearThreadEscalation(
   }
 }
 
+/** A claimed escalation and the file that holds it while the reply is absorbed. */
+export interface EscalationClaim {
+  readonly marker: ThreadEscalation;
+  readonly file: string;
+}
+
+const CLAIM_SUFFIX = ".claiming";
+
 /**
  * Atomically claim a pending-escalation marker. `fs.renameSync` is
  * atomic on POSIX, so when two tagged contributors reply to the same
  * escalated thread at once (different inflight-queue keys → genuinely
  * parallel), only ONE wins the rename — the loser gets ENOENT and bails.
  * This is what stops a duplicate atom being extracted from a single
- * escalation. Returns the marker on a successful claim, or undefined if
- * there's no marker / another caller already claimed it.
+ * escalation. Returns the claim, or undefined if there's no marker /
+ * another caller already claimed it.
  *
- * The marker waits aside as `.claiming` until the caller ends the claim with
- * finishEscalationClaim (the reply was absorbed) or returnEscalationClaim (it
- * was not). A process killed in between leaves the file for
- * recoverEscalationClaims at the next start, so the escalation is not lost.
+ * The marker waits aside under a name of its own until the caller ends the
+ * claim with finishEscalationClaim (the reply was absorbed) or
+ * returnEscalationClaim (it was not). The name is unique per claim because a
+ * thread can be escalated again while an earlier claim is still open. A
+ * process killed in between leaves the file for recoverEscalationClaims.
  */
 export function claimThreadEscalation(
   channelId: string,
   threadTs: string,
-): ThreadEscalation | undefined {
-  const file = escalationFile(channelId, threadTs);
-  const claimed = `${file}.claiming`;
+): EscalationClaim | undefined {
+  const pending = escalationFile(channelId, threadTs);
+  const file = `${pending}.${Date.now()}-${Math.random().toString(16).slice(2, 10)}${CLAIM_SUFFIX}`;
   try {
-    fs.renameSync(file, claimed);
+    fs.renameSync(pending, file);
   } catch {
     // ENOENT: no marker, or a sibling reply already won the rename.
     return undefined;
   }
-  const esc = readJsonFile(claimed, isStoredThreadEscalation);
-  if (!esc) removeQuietly(claimed);
-  return esc;
+  const marker = readJsonFile(file, isStoredThreadEscalation);
+  if (!marker) {
+    removeQuietly(file);
+    return undefined;
+  }
+  return { marker, file };
 }
 
-export function finishEscalationClaim(channelId: string, threadTs: string): void {
-  removeQuietly(`${escalationFile(channelId, threadTs)}.claiming`);
+export function finishEscalationClaim(claim: EscalationClaim): void {
+  removeQuietly(claim.file);
 }
 
 /** Make a claimed escalation pending again. Returns false if it could not be. */
-export function returnEscalationClaim(channelId: string, threadTs: string): boolean {
-  return restoreClaimed(escalationFile(channelId, threadTs));
+export function returnEscalationClaim(claim: EscalationClaim): boolean {
+  return restoreClaimed(claim.file);
 }
 
 /**
- * At startup, before anything can claim: every `.claiming` file belongs to a
- * process that died mid-claim, so make each escalation pending again.
- * Returns how many were restored.
+ * At startup, before anything can claim: every claim file belongs to a
+ * process that died mid-claim. A claim whose reply was already saved
+ * (`isAbsorbed`) is dropped; otherwise the newest claim per thread becomes
+ * pending again, unless the thread already has a pending escalation, which is
+ * newer than any claim. Returns how many were made pending.
  */
-export function recoverEscalationClaims(): number {
+export function recoverEscalationClaims(isAbsorbed: (esc: ThreadEscalation) => boolean): number {
   const dir = escalationsDir();
   if (!fs.existsSync(dir)) return 0;
-  let restored = 0;
+  const claims: EscalationClaim[] = [];
   for (const f of fs.readdirSync(dir)) {
-    if (!f.endsWith(".json.claiming")) continue;
-    if (restoreClaimed(path.join(dir, f.slice(0, -".claiming".length)))) restored += 1;
+    if (!f.endsWith(CLAIM_SUFFIX)) continue;
+    const file = path.join(dir, f);
+    const marker = readJsonFile(file, isStoredThreadEscalation);
+    if (!marker || isAbsorbed(marker)) removeQuietly(file);
+    else claims.push({ marker, file });
+  }
+  claims.sort((a, b) => b.marker.pendingSince - a.marker.pendingSince);
+  let restored = 0;
+  for (const claim of claims) {
+    if (restoreClaimed(claim.file)) restored += 1;
   }
   return restored;
 }
 
-/**
- * A newer escalation raised in the same thread while this one was claimed
- * wins: it is the question still open.
- */
-function restoreClaimed(file: string): boolean {
-  const claimed = `${file}.claiming`;
-  if (fs.existsSync(file)) {
-    removeQuietly(claimed);
+/** `<thread>.json.<nonce>.claiming` → `<thread>.json` */
+function pendingFileOf(claimFile: string): string {
+  const withoutSuffix = claimFile.slice(0, -CLAIM_SUFFIX.length);
+  return withoutSuffix.slice(0, withoutSuffix.lastIndexOf("."));
+}
+
+/** A pending escalation already in the thread is the newer question and wins. */
+function restoreClaimed(claimFile: string): boolean {
+  const pending = pendingFileOf(claimFile);
+  if (fs.existsSync(pending)) {
+    removeQuietly(claimFile);
     return false;
   }
   try {
-    fs.renameSync(claimed, file);
+    fs.renameSync(claimFile, pending);
     return true;
   } catch {
     return false;

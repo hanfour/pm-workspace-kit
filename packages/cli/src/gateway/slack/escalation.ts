@@ -38,11 +38,14 @@ import {
   markEscalationReminded,
   saveExpiredEscalation,
   saveThreadEscalation,
+  type EscalationClaim,
   type ThreadEscalation,
 } from "../session-store";
 import { appendGatewayEvent } from "../events";
 import { extractKnowledgeAtom } from "../extractor";
 import {
+  atomExists,
+  escalationAtomId,
   saveAtom,
   type KnowledgeAtom,
 } from "../knowledge";
@@ -76,6 +79,11 @@ const DAY_MS = 86_400_000;
 const ESCALATION_REMIND_MS = 3 * DAY_MS;
 /** When an unanswered escalation closes. */
 const ESCALATION_EXPIRE_MS = 14 * DAY_MS;
+
+/** Whether the answer to this escalation is already saved as knowledge. */
+export function isEscalationAbsorbed(esc: ThreadEscalation): boolean {
+  return atomExists(escalationAtomId(esc), esc.scope ?? "general");
+}
 
 export class EscalationCoordinator {
   constructor(private readonly opts: EscalationCoordinatorOptions) {}
@@ -238,8 +246,9 @@ export class EscalationCoordinator {
     // extraction the old load-then-clear allowed can't happen. A loser
     // (or a Slack envelope retry of this same reply) returns true so the
     // caller still treats it as absorbed and doesn't run a normal turn.
-    const esc = claimThreadEscalation(channelId, threadTs);
-    if (!esc) return true;
+    const claim = claimThreadEscalation(channelId, threadTs);
+    if (!claim) return true;
+    const esc = claim.marker;
     onLog(
       `escalation reply received from ${contributorUserId} in ${channelId}/${threadTs}; extracting`,
     );
@@ -255,12 +264,12 @@ export class EscalationCoordinator {
       });
     } catch (err) {
       onLog(`extractor failed: ${(err as Error).message}`);
-      await this.returnClaimForRetry(esc);
+      await this.returnClaimForRetry(claim);
       return true;
     }
     if (!atom) {
       onLog("extractor returned no atom (parse failure?); skipping save");
-      await this.returnClaimForRetry(esc);
+      await this.returnClaimForRetry(claim);
       return true;
     }
     let atomSaved = false;
@@ -270,13 +279,15 @@ export class EscalationCoordinator {
       // human approval gate is the backstop, but this surfaces the risk.
       // Scan the question/title too, not just the body — both are injected.
       const scan = scanAtomFields({ question: atom.question, answer: atom.answer });
-      const atomToSave = scan.flagged ? { ...atom, flagged: true } : atom;
+      // One id per escalation: a second save of its answer replaces the atom,
+      // and a restart can see the answer was saved (isEscalationAbsorbed).
+      const keyed = { ...atom, id: escalationAtomId(esc) };
+      const atomToSave = scan.flagged ? { ...keyed, flagged: true } : keyed;
       if (scan.flagged) onLog(`escalation atom flagged for injection: ${scan.reasons.join("; ")}`);
       // First save: atom in pending without approval anchor.
       const file = saveAtom(atomToSave);
       atomSaved = true;
-      // From here a retry would save a second atom.
-      finishEscalationClaim(channelId, threadTs);
+      finishEscalationClaim(claim);
       onLog(`absorbed knowledge atom (pending) → ${file}`);
       appendGatewayEvent({
         type: "escalate.absorbed",
@@ -314,7 +325,7 @@ export class EscalationCoordinator {
     } catch (err) {
       onLog(`failed to save atom: ${(err as Error).message}`);
       // Once the atom is on disk a retry would write a second one.
-      if (!atomSaved) await this.returnClaimForRetry(esc);
+      if (!atomSaved) await this.returnClaimForRetry(claim);
       return true;
     }
     // Synthesised follow-up: tag the original asker with the answer
@@ -409,9 +420,10 @@ export class EscalationCoordinator {
    * thread: otherwise the contributor's reply vanishes with no answer and no
    * way to try again.
    */
-  private async returnClaimForRetry(esc: ThreadEscalation): Promise<void> {
+  private async returnClaimForRetry(claim: EscalationClaim): Promise<void> {
     const { web, onLog } = this.opts;
-    if (!returnEscalationClaim(esc.channelId, esc.threadTs)) {
+    const esc = claim.marker;
+    if (!returnEscalationClaim(claim)) {
       onLog(`could not make escalation ${esc.channelId}/${esc.threadTs} pending again`);
       return;
     }
