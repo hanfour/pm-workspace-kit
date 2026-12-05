@@ -38,6 +38,9 @@
     <key>PATH</key>
     <string>/path/to/claude/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>HOME</key><string>/path/to/home</string>
+    <!-- The claude CLI finds its sign-in by user name; without USER it reports "Not logged in". -->
+    <key>USER</key><string>your-login-name</string>
+    <key>LOGNAME</key><string>your-login-name</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict><key>Day</key><integer>8</integer><key>Hour</key><integer>5</integer><key>Minute</key><integer>17</integer></dict>
