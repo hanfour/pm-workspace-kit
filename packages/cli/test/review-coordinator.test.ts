@@ -1757,6 +1757,20 @@ describe("ReviewCoordinator forced rerun", () => {
     await c.rerunInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
     assert.equal(calls, 2);
   });
+
+  // `:a:` hands over to the same review. The handover dropped `forced`, so the
+  // admin's rerun was logged as forced and then answered "already reviewed".
+  it("forces the rerun in a thread that was started with `:a:` too", async () => {
+    const web = new FakeWebClient();
+    let calls = 0;
+    const c = coord(web, gw({ runMraReview: async () => { calls++; return { ok: true, status: "COMMENT", commentCount: 0, stdout: "", stderr: "" }; } } as unknown as Partial<ReviewGateway>));
+    const root = ":a: https://github.com/onead/OnePixel/pull/12";
+    await c.fromApproveMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: root });
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: root }] };
+    await c.rerunInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    assert.equal(calls, 2, "the same commit is reviewed again");
+    assert.ok(!web.posted.some((m) => /已經 review 過了|不重複審/.test(m.text ?? "")));
+  });
 });
 
 // 2026-08-14 live: `rerun` in a PUBLIC channel answered "這個 thread 沒有可重跑的

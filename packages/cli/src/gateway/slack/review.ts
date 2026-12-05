@@ -345,6 +345,7 @@ export class ReviewCoordinator {
       actorUserId,
       text: text.replace(":a:", ":cr:"),
       origin: "a",
+      forced: args.forced,
     });
   }
 
