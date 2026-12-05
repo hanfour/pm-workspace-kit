@@ -126,3 +126,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/test-pkb-refresh.sh
+
+  review-scorecard:
+    name: Review scorecard script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node --test scripts/review-scorecard.test.mjs scripts/review-scorecard-run.test.mjs
