@@ -434,6 +434,7 @@ export class SlackAdapter {
           presence: this.presence,
           admins: this.config.admins,
           onLog: this.onLog,
+          closeAdmission: () => this.closeAdmission(),
           exit: () => this.onWatchdogExit(),
         }),
       );

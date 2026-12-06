@@ -27,6 +27,8 @@ export interface SocketWatchdogDeps {
   reconnect: () => Promise<void>;
   /** Loud-exit alert (adapter: presence.watchdogTerminate(...)). */
   terminate: () => Promise<void>;
+  /** Refuse new detached work; runs before the alert's wait (adapter: closeAdmission). */
+  closeAdmission: () => void;
   exit: (code: number) => void;
   now: () => number;
   onLog: (msg: string) => void;
@@ -47,6 +49,7 @@ export interface AdapterWatchdogWiring {
   };
   admins: string[];
   onLog: (msg: string) => void;
+  closeAdmission: () => void;
   /**
    * The loud exit, after the admin alert: the gateway's terminate("watchdog"),
    * which drains in-flight work and waits for its thread notices first.
@@ -78,6 +81,7 @@ export function makeAdapterWatchdogDeps(
         attempts: REUNHEALTHY_ATTEMPTS,
         alertTimeoutMs: WATCHDOG_ALERT_TIMEOUT_MS,
       }),
+    closeAdmission: w.closeAdmission,
     exit: w.exit,
     now: w.now ?? (() => Date.now()),
     onLog: w.onLog,
@@ -138,6 +142,13 @@ export class SocketWatchdog {
       this.deps.onLog(
         `watchdog: Socket-Mode unrecoverable after ${this.failedReconnects} reconnects; loud exit`,
       );
+      // Before the alert's wait: a review that claims during it would start a
+      // child that the exit then orphans.
+      try {
+        this.deps.closeAdmission();
+      } catch {
+        /* the exit below still runs */
+      }
       try {
         await withTimeout(this.deps.terminate(), WATCHDOG_ALERT_TIMEOUT_MS);
       } catch (err) {

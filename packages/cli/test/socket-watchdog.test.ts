@@ -20,6 +20,7 @@ function harness(overrides: Partial<{ reconnect: () => Promise<void> }> = {}) {
       health,
       reconnect: overrides.reconnect ?? (async () => { /* success */ }),
       terminate: async () => { terminated += 1; },
+      closeAdmission: () => {},
       exit: (code: number) => { exited = code; },
       now: () => now,
       onLog: (m: string) => events.push(m),
@@ -126,6 +127,7 @@ describe("makeAdapterWatchdogDeps", () => {
       presence: { watchdogTerminate: async () => {} },
       admins: ["U1"],
       onLog: () => {},
+      closeAdmission: () => {},
       exit: () => {},
     });
     await deps.reconnect();
@@ -142,6 +144,7 @@ describe("makeAdapterWatchdogDeps", () => {
       presence: { watchdogTerminate: async (o) => { arg = o; } },
       admins: ["U1", "U2"],
       onLog: () => {},
+      closeAdmission: () => {},
       exit: () => {},
     });
     await deps.terminate();
@@ -160,13 +163,14 @@ describe("makeAdapterWatchdogDeps", () => {
       presence: { watchdogTerminate: async () => {} },
       admins: [],
       onLog: () => {},
+      closeAdmission: () => {},
       exit: () => {},
     };
     assert.equal(makeAdapterWatchdogDeps({ ...wiring, now: () => 12_345 }).now(), 12_345);
     assert.ok(makeAdapterWatchdogDeps(wiring).now() >= Date.now() - 1_000);
   });
 
-  it("the loud exit reaches the gateway's terminate only after the admin alert settles", async () => {
+  it("closes admission before the admin alert, and reaches terminate only after it settles", async () => {
     const { SocketWatchdog, makeAdapterWatchdogDeps } = await import("../src/gateway/slack/socket-watchdog");
     const order: string[] = [];
     const health = new SocketHealth(0);
@@ -183,6 +187,7 @@ describe("makeAdapterWatchdogDeps", () => {
         },
         admins: ["U1"],
         onLog: () => {},
+        closeAdmission: () => order.push("closeAdmission"),
         exit: (code) => order.push(`terminate:${code}`),
         now: () => now,
       }),
@@ -193,6 +198,6 @@ describe("makeAdapterWatchdogDeps", () => {
       now += 61_000;
       await wd.tick();
     }
-    assert.deepEqual(order, ["alert", "terminate:1"]);
+    assert.deepEqual(order, ["closeAdmission", "alert", "terminate:1"]);
   });
 });
