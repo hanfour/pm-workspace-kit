@@ -1,0 +1,179 @@
+import { createHash } from "node:crypto";
+import {
+  classifySlackError,
+  describeFailure,
+  type KnowledgeWebClient,
+  type SlackFailure,
+  type SlackMessage,
+} from "./slack-api";
+
+export type MessageOrigin = "human" | "bot" | "gateway";
+
+export interface CapturedMessage {
+  ts: string;
+  user?: string;
+  botId?: string;
+  subtype?: string;
+  origin: MessageOrigin;
+  text: string;
+  editedTs?: string;
+  /** Names and types only; contents are never fetched. */
+  files: Array<{ name: string; filetype: string; read: false }>;
+  sha256: string;
+}
+
+export type ReadStatus = { state: "complete" } | { state: "partial"; missing: string[] };
+
+export interface PageStatus {
+  page: number;
+  ok: boolean;
+  messages: number;
+  retries: number;
+  error?: string;
+}
+
+export type ThreadRead =
+  | { kind: "read"; threadTs: string; status: ReadStatus; pages: PageStatus[]; messages: CapturedMessage[] }
+  | { kind: "not_a_thread" }
+  | { kind: "unavailable"; failure: SlackFailure; pages: PageStatus[] };
+
+/** The gateway's own identity, so its messages are never taken for a person's. */
+export interface SelfIdentity {
+  userId?: string;
+  botId?: string;
+}
+
+export interface ReaderDeps {
+  client: KnowledgeWebClient;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const PAGE_LIMIT = 200;
+const MAX_PAGES = 100;
+const MAX_RETRIES = 3;
+const MAX_WAIT_SEC = 30;
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function originOf(m: SlackMessage, self: SelfIdentity): MessageOrigin {
+  if ((self.userId && m.user === self.userId) || (self.botId && m.bot_id === self.botId)) return "gateway";
+  if (m.bot_id || m.subtype === "bot_message") return "bot";
+  return "human";
+}
+
+function toCaptured(m: SlackMessage & { ts: string }, self: SelfIdentity): CapturedMessage {
+  const files = (m.files ?? []).map((f) => ({
+    name: f.name ?? f.title ?? "(unnamed)",
+    filetype: f.filetype ?? "unknown",
+    read: false as const,
+  }));
+  const text = m.text ?? "";
+  const editedTs = m.edited?.ts;
+  const sha256 = createHash("sha256")
+    .update(JSON.stringify([m.ts, m.user ?? null, m.bot_id ?? null, m.subtype ?? null, text, editedTs ?? null, files]))
+    .digest("hex");
+  return {
+    ts: m.ts,
+    ...(m.user ? { user: m.user } : {}),
+    ...(m.bot_id ? { botId: m.bot_id } : {}),
+    ...(m.subtype ? { subtype: m.subtype } : {}),
+    origin: originOf(m, self),
+    text,
+    ...(editedTs ? { editedTs } : {}),
+    files,
+    sha256,
+  };
+}
+
+type PageResult =
+  | { ok: true; messages: SlackMessage[]; nextCursor?: string; retries: number }
+  | { ok: false; failure: SlackFailure; retries: number };
+
+async function fetchPage(
+  deps: ReaderDeps,
+  channel: string,
+  ts: string,
+  cursor: string | undefined,
+): Promise<PageResult> {
+  const sleep = deps.sleep ?? defaultSleep;
+  for (let retries = 0; ; retries++) {
+    try {
+      const res = await deps.client.conversations.replies({
+        channel,
+        ts,
+        limit: PAGE_LIMIT,
+        ...(cursor ? { cursor } : {}),
+      });
+      const next = res.response_metadata?.next_cursor;
+      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), retries };
+    } catch (err) {
+      const failure = classifySlackError(err);
+      if (failure.kind !== "rate_limited" || retries >= MAX_RETRIES) return { ok: false, failure, retries };
+      await sleep(Math.min(Math.max(failure.retryAfterSec, 1), MAX_WAIT_SEC) * 1000);
+    }
+  }
+}
+
+/** The ts of the thread a first page belongs to, or undefined when it is no thread. */
+function threadOf(first: SlackMessage | undefined, requested: string): string | undefined {
+  if (!first?.ts) return undefined;
+  if (first.thread_ts) return first.thread_ts;
+  return (first.reply_count ?? 0) > 0 ? requested : undefined;
+}
+
+/**
+ * Read every reply Slack shows for a thread, page by page. "complete" means
+ * every page Slack offered at this moment was read; it says nothing about
+ * messages deleted earlier.
+ */
+export async function readThread(
+  deps: ReaderDeps,
+  channel: string,
+  ts: string,
+  self: SelfIdentity,
+): Promise<ThreadRead> {
+  let threadTs = ts;
+  const pages: PageStatus[] = [];
+  const byTs = new Map<string, CapturedMessage>();
+  let cursor: string | undefined;
+  let missing: string[] = [];
+  for (let page = 1; ; page++) {
+    const result = await fetchPage(deps, channel, threadTs, cursor);
+    if (!result.ok) {
+      pages.push({ page, ok: false, messages: 0, retries: result.retries, error: describeFailure(result.failure) });
+      if (page === 1) return { kind: "unavailable", failure: result.failure, pages };
+      const last = [...byTs.keys()].pop();
+      missing = [`replies after ${last} (page ${page}): ${describeFailure(result.failure)}`];
+      break;
+    }
+    if (page === 1) {
+      const parent = threadOf(result.messages[0], threadTs);
+      if (!parent) return { kind: "not_a_thread" };
+      if (parent !== threadTs && threadTs === ts) {
+        threadTs = parent;
+        page = 0;
+        continue;
+      }
+    }
+    pages.push({ page, ok: true, messages: result.messages.length, retries: result.retries });
+    for (const m of result.messages) {
+      if (m.ts && !byTs.has(m.ts)) byTs.set(m.ts, toCaptured({ ...m, ts: m.ts }, self));
+    }
+    cursor = result.nextCursor;
+    if (!cursor) break;
+    if (page >= MAX_PAGES) {
+      missing = [`replies after page ${page}: stopped at the ${MAX_PAGES}-page limit`];
+      break;
+    }
+  }
+  // Slack ts strings share one fixed width, so text order is time order; as
+  // numbers they exceed double precision.
+  const messages = [...byTs.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  return {
+    kind: "read",
+    threadTs,
+    status: missing.length ? { state: "partial", missing } : { state: "complete" },
+    pages,
+    messages,
+  };
+}
