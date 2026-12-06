@@ -167,7 +167,11 @@ function describe(capture: ThreadCapture): string {
   return `${capture.messages.length} messages, ${statusOf(capture)}`;
 }
 
-function describeSaved(capture: ThreadCapture, saved: SaveResult): string {
+function forgetCommandFor(deps: KnowledgeOpsDeps, link: string): string {
+  return deps.surface === "slack" ? `/pmk admin knowledge forget ${link}` : `pmk knowledge forget-thread ${link}`;
+}
+
+function describeSaved(deps: KnowledgeOpsDeps, capture: ThreadCapture, saved: SaveResult): string {
   const where = `${capture.channel.id}/${capture.threadTs}`;
   switch (saved.outcome) {
     case "unchanged":
@@ -176,6 +180,8 @@ function describeSaved(capture: ThreadCapture, saved: SaveResult): string {
       return `not saved ${where}: forgotten after this capture started`;
     case "superseded":
       return `not saved ${where}: a newer read is already stored${saved.previous ? ` (${describe(saved.previous)})` : ""}`;
+    case "damaged":
+      return `not saved ${where}: a damaged capture is stored at ${saved.file}; run \`${forgetCommandFor(deps, capture.permalink)}\` to remove it, then capture again`;
     case "kept-complete":
       return `kept ${where}: the earlier complete capture stays; this read was ${statusOf(capture)}`;
     default:
@@ -239,7 +245,7 @@ async function captureOne(
   }
   const { outcome } = saved.value;
   log(deps, "capture", true, `${ref.channel}/${read.threadTs}`, outcome);
-  return { ok: outcome !== "forgotten" && outcome !== "superseded", lines: [...lines, describeSaved(capture, saved.value)] };
+  return { ok: outcome !== "forgotten" && outcome !== "superseded" && outcome !== "damaged", lines: [...lines, describeSaved(deps, capture, saved.value)] };
 }
 
 function couldNotSave(deps: KnowledgeOpsDeps, where: string, err: unknown): { ok: false; lines: string[] } {

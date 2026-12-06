@@ -594,13 +594,17 @@ describe("a damaged capture on disk", () => {
     fs.writeFileSync(threadFile(), text);
   }
 
-  it("is replaced by a capture and never copied aside", async () => {
+  const refused = () => `not saved C0123ABCD/${PARENT}: a damaged capture is stored at ${threadFile()}; run \`pmk knowledge forget-thread ${LINK}\` to remove it, then capture again`;
+
+  it("is never replaced by a capture, and never copied aside", async () => {
     writeConfig(listed);
-    writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');
+    const damaged = '{"schema":1,"messages":[{"text":"campaign ran outsi';
+    writeDamaged(damaged);
     const out = await captureLinks(deps().d, [LINK]);
-    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+    assert.deepEqual(out.lines, [refused()]);
+    assert.equal(out.failed, 1);
     assert.deepEqual(threadFiles(), [`${PARENT}.json`]);
-    assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).messages.length, 3);
+    assert.equal(fs.readFileSync(threadFile(), "utf8"), damaged);
   });
 
   for (const [name, change] of [
@@ -608,18 +612,38 @@ describe("a damaged capture on disk", () => {
     ["with a message that is not an object", (doc: Record<string, unknown>) => { doc.messages = [null]; }],
     ["with a message without a ts", (doc: Record<string, unknown>) => { doc.messages = [{ text: "x" }]; }],
   ] as const) {
-    it(`${name} counts as damaged and a capture replaces it`, async () => {
+    it(`${name} counts as damaged, and neither a complete nor an older partial read replaces it`, async () => {
       writeConfig(listed);
       await captureLinks(deps().d, [LINK]);
       const doc = JSON.parse(fs.readFileSync(threadFile(), "utf8"));
       change(doc);
       doc.ticket = 1_000_000;
       fs.writeFileSync(threadFile(), JSON.stringify(doc));
-      const out = await captureLinks(deps().d, [LINK]);
-      assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
-      assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).messages.length, 3);
+      const before = fs.readFileSync(threadFile(), "utf8");
+      const partial = [{ ...incident[0], reply_count: 5 }, ...incident.slice(1)];
+      const complete = await captureLinks(deps().d, [LINK]);
+      const older = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: partial } }).d, [LINK]);
+      assert.deepEqual([...complete.lines, ...older.lines], [refused(), refused()]);
+      assert.equal(fs.readFileSync(threadFile(), "utf8"), before);
     });
   }
+
+  it("names the Slack forget command on the Slack surface", async () => {
+    writeConfig(listed);
+    writeDamaged("{");
+    const out = await captureLinks(deps({}, "slack").d, [LINK]);
+    assert.deepEqual(out.lines, [
+      `not saved C0123ABCD/${PARENT}: a damaged capture is stored at ${threadFile()}; run \`/pmk admin knowledge forget ${LINK}\` to remove it, then capture again`,
+    ]);
+  });
+
+  it("is deleted by a forget, after which a capture saves", async () => {
+    writeConfig(listed);
+    writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');
+    assert.match((await forgetLink(deps().d, LINK)).text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted ${threadFile()}$`));
+    const out = await captureLinks(deps().d, [LINK]);
+    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+  });
 
   it("is not copied aside by a forget that Slack refuses", async () => {
     writeConfig(listed);
@@ -627,6 +651,7 @@ describe("a damaged capture on disk", () => {
     await forgetLink(deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("ratelimited")) }).d, REPLY_LINK);
     assert.deepEqual(threadFiles().filter((f) => f.includes(".corrupt-")), []);
   });
+});
 });
 
 describe("a capture written before tickets existed", () => {

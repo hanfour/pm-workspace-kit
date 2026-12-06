@@ -123,36 +123,39 @@ function isStoredCapture(v: unknown): v is StoredCapture {
 }
 
 /**
- * The stored capture, or undefined when there is none or it is damaged. A
- * damaged file stays where it is and is never copied, so the thread's text
- * never gains a second name that a forget could miss: the next capture
- * replaces it and a forget deletes it.
+ * What is stored for a thread. A damaged file has an unknown ticket and
+ * completeness, so no capture saves over it: only a forget removes it. It is
+ * never copied, so the thread's text never gains a second name a forget could miss.
  */
-function readStoredCapture(file: string): StoredCapture | undefined {
+type Stored = { kind: "none" } | { kind: "damaged" } | { kind: "capture"; capture: ThreadCapture };
+
+function readStored(file: string): Stored {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    const { code, message } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT") return { kind: "none" };
+    throw Object.assign(new Error(`${message} ${file}`), { code, path: file });
+  }
   let value: unknown;
   try {
-    value = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    value = undefined;
+    value = JSON.parse(text);
+  } catch {
+    return { kind: "damaged" };
   }
-  if (isStoredCapture(value)) return value;
-  console.warn(`[pmk] ${file} is not a readable thread capture; the next capture of this thread replaces it, a forget deletes it`);
-  return undefined;
-}
-
-/** A capture without a ticket counts as ticket 0: older than any ticketed read. */
-function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
-  const stored = readStoredCapture(threadCaptureFile(channel, threadTs));
-  return stored && { ...stored, ticket: stored.ticket ?? (0 as Ticket) };
+  if (!isStoredCapture(value)) return { kind: "damaged" };
+  // A capture without a ticket counts as ticket 0: older than any ticketed read.
+  return { kind: "capture", capture: { ...value, ticket: value.ticket ?? (0 as Ticket) } };
 }
 
 /**
  * - `forgotten`: the thread was forgotten after this capture took its ticket.
  * - `superseded`: a capture with a later ticket is already stored.
  * - `kept-complete`: this read was partial and a complete one is stored.
+ * - `damaged`: the stored file is not a readable capture; a forget must remove it first.
  */
-export type SaveOutcome = "created" | "updated" | "unchanged" | "kept-complete" | "forgotten" | "superseded";
+export type SaveOutcome = "created" | "updated" | "unchanged" | "kept-complete" | "forgotten" | "superseded" | "damaged";
 
 export interface SaveResult {
   outcome: SaveOutcome;
@@ -293,8 +296,8 @@ function forgottenAt(file: string, d: LockDeps): Locked<Ticket> {
 
 /**
  * Converges on the read with the latest ticket: a capture is dropped when the
- * thread was forgotten after its ticket, or a capture with a later ticket is
- * stored; a partial read never replaces a complete one; same content keeps
+ * thread was forgotten after its ticket, a capture with a later ticket is
+ * stored, or the stored file is damaged; a partial read never replaces a complete one; same content keeps
  * the first capture time and moves only `checkedAt`. Written atomically under
  * the thread's lock.
  */
@@ -305,7 +308,9 @@ export function saveCapture(next: ThreadCapture, lock: LockDeps = realLockDeps()
     if (forgot.kind === "held") return forgot;
     const done = (r: SaveResult): Locked<SaveResult> => ({ kind: "ran", value: r });
     if (forgot.value > next.ticket) return done({ outcome: "forgotten", file });
-    const previous = loadCapture(next.channel.id, next.threadTs);
+    const stored = readStored(file);
+    if (stored.kind === "damaged") return done({ outcome: "damaged", file });
+    const previous = stored.kind === "capture" ? stored.capture : undefined;
     if (previous && previous.ticket > next.ticket) return done({ outcome: "superseded", file, previous });
     if (previous && previous.status.state === "complete" && next.status.state !== "complete") {
       return done({ outcome: "kept-complete", file, previous });
