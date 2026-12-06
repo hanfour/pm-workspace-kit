@@ -1,0 +1,59 @@
+# Incident threads as evidence
+
+Companion to mra's change-knowledge design (`docs/superpowers/specs/2026-12-06-change-knowledge-design.md` in multi-repo-agent), which answers "why is the code like this" from the pull requests that produced the lines.
+
+## Goal
+
+People ask the gateway what a senior engineer on the project would know: why a report showed a completion rate over 100%, why an ad ran outside its targeted region, whether a fix is live. An evaluation set of 30 real questions about one product showed that most of those answers are not in pull requests: they are in the Slack thread where the problem was reported, investigated and resolved ("fixed in the new version, reports from 07/14 are correct"). This design keeps those threads as evidence, linked to the code changes they mention, and lets answers quote them with the same rules as PR evidence.
+
+## Premise
+
+Same as the change-knowledge design: **store evidence, not conclusions.** A thread is kept verbatim; nothing summarises it at capture time. An answer quotes it with attribution the program assembles, keeps "what the thread says" apart from "what the code does now", and says when it read only part of a thread. Atoms (LLM-extracted question/answer pairs) are not used for this and are unchanged.
+
+## Which threads, and who decides
+
+A thread becomes evidence only when a person marks it. Classifying threads as "resolved incidents" automatically would decide what is true by guess.
+
+- **Reaction.** A 📚 reaction on any human message in a thread, in a channel the gateway is configured for, captures that thread. (Today 📚 only saves a bot audio summary as an atom; that keeps working unchanged: on a bot audio summary 📚 still means "save as atom".) The gateway replies in the thread with what it captured and how to remove it.
+- **Admin command, for backfill.** `pmk knowledge capture-thread <permalink>` (CLI, and an admin-only Slack command) captures a thread by link; used to load the threads behind an evaluation set and older incidents.
+- **Removal.** Removing the reaction, or `pmk knowledge forget-thread <permalink>`, deletes the capture.
+
+## What is stored
+
+Per thread, under `~/.pmk/knowledge/threads/<channel-id>/<thread-ts>.json`:
+
+- `channel` (id and name), `threadTs`, `permalink`, `capturedAt`, `capturedBy` (who reacted or ran the command), `schema`.
+- Every message: `ts`, author id and display name, `origin` (`human`; `bot` for bot users and app messages; `gateway` for this gateway's own messages, which never support a claim on their own), text as Slack returned it, edits (`edited.ts`), files referenced (names and types, not contents), and a content hash.
+- `status`: `complete`, or `partial` with what is missing (a page of replies that failed, messages the bot cannot read), or `unavailable` with the error.
+- **Links found in the text**, recognised by the program: GitHub PR, commit and issue URLs (repo, number or SHA), and identifiers the workspace configures patterns for (campaign, placement, order numbers). These are the anchors that connect a thread to code.
+- `project`: from a linked PR or commit's repository when there is exactly one; else from the channel's configured project; else none. Never guessed from the text.
+
+The capture re-reads the thread when its latest reply is newer than the capture, so a correction later in the thread is kept. Captures are idempotent (same hash, no rewrite) and written atomically.
+
+## Linking to code
+
+- **Thread → change.** A thread that links a PR or commit is attached to it: `mra why` output for lines that PR produced lists the threads that mention it ("discussed in <permalink>"), quoted by the same rules.
+- **Change → thread.** When a question names an identifier (a campaign number) or a symptom, retrieval searches thread texts as well as PR evidence; a thread found this way is reported as "a thread that mentions X", not as the cause, unless it links the change that produced the code in question.
+- A thread that links nothing is still evidence of what people said and when, and is quoted as such.
+
+## Answering
+
+The answer rules of the change-knowledge design apply unchanged, with threads as one more source kind:
+
+- Attribution and permalinks are built by the program from stored messages; the model never paraphrases a reason as fact.
+- `gateway` and `bot` origin messages never support a claim alone; a human's message saying "fixed" is reported as what that person said on that date, not as proof the fix is live. Whether the fix is in the code at the answer's SHA is checked through the linked change (is the commit an ancestor of the SHA?), and said either way.
+- A question that needs runtime data (what a report showed on a day) is answered with how the number is computed, where to look and what the thread recorded; the answer says the current data was not read.
+
+## Access
+
+- Only channels configured for the gateway are captured, and capture needs the Slack `channels:history` scope (and `groups:history` for private channels), which the app does not have today: adding it is a prerequisite.
+- A captured thread is quoted only to people who can read its channel: in that channel, or in a DM to a member of it (checked with `conversations.members`, cached briefly, fail-closed when the check fails).
+- Thread texts stay on this machine; they are never sent to GitHub and never written into a repository.
+
+## Evaluation
+
+The 30-question set for the first pilot product is scored with the sources behind each question as ground truth (the threads the question came from, captured with `capture-thread`). Scored separately: found the right thread or PR, quote fidelity, whether the answer separates what was said from what the code does now, and whether a runtime-data question is answered with how to check instead of a number.
+
+## Not in this design
+
+Automatic detection of resolved threads; summarising threads; converting atoms to evidence; reading DMs.
