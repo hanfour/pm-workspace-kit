@@ -50,12 +50,32 @@ describe("knowledge config", () => {
     assert.ok(cfg.problems.some((p) => p.includes("order")));
   });
 
-  it("treats a missing or malformed knowledge block as empty", () => {
-    for (const raw of [undefined, null, "x", [], { threadChannels: "x" }]) {
+  it("treats a missing knowledge block as empty without a problem", () => {
+    for (const raw of [undefined, {}]) {
+      assert.deepEqual(resolveKnowledgeConfig(raw), { threadChannels: [], identifierPatterns: [], problems: [] });
+    }
+  });
+
+  it("reports a knowledge block or list of the wrong type instead of reading it as empty", () => {
+    const cases: Array<[unknown, string[]]> = [
+      [null, ["knowledge is not an object (found null)"]],
+      ["x", ["knowledge is not an object (found string)"]],
+      [[], ["knowledge is not an object (found array)"]],
+      [{ threadChannels: "C0123ABCD" }, ["threadChannels is not a list (found string)"]],
+      [{ threadChannels: { C0123ABCD: "acme-ads" }, identifierPatterns: 3 },
+        ["threadChannels is not a list (found object)", "identifierPatterns is not a list (found number)"]],
+    ];
+    for (const [raw, problems] of cases) {
       const cfg = resolveKnowledgeConfig(raw);
       assert.deepEqual(cfg.threadChannels, []);
-      assert.deepEqual(cfg.identifierPatterns, []);
+      assert.deepEqual(cfg.problems, problems, JSON.stringify(raw));
     }
+  });
+
+  it("refuses to rewrite a threadChannels that is not a list", () => {
+    const text = writeConfig({ version: 1, admins: [], slack: {}, knowledge: { threadChannels: { C0123ABCD: "acme-ads" } } });
+    assert.throws(() => updateThreadChannels((c) => [...c, { channel: "C0456EFGH", project: "acme-web" }]), /threadChannels is not a list/);
+    assert.equal(fs.readFileSync(gatewayConfigPath(), "utf8"), text);
   });
 
   it("survives an unrelated admin save, including entries that do not validate", () => {

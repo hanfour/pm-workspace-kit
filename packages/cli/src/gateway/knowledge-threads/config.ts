@@ -52,11 +52,23 @@ function parseIdentifierPattern(raw: unknown): IdentifierPattern | string {
   }
 }
 
-function partition<T>(raw: unknown, parse: (v: unknown) => T | string): { valid: T[]; problems: string[]; rejected: unknown[] } {
+function typeName(v: unknown): string {
+  return v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+}
+
+/** `name` must be a list when present; anything else is a problem, never an empty list. */
+function partition<T>(
+  name: string,
+  raw: unknown,
+  parse: (v: unknown) => T | string,
+): { valid: T[]; problems: string[]; rejected: unknown[]; notAList: boolean } {
   const valid: T[] = [];
   const problems: string[] = [];
   const rejected: unknown[] = [];
-  for (const entry of Array.isArray(raw) ? raw : []) {
+  if (raw !== undefined && !Array.isArray(raw)) {
+    return { valid, problems: [`${name} is not a list (found ${typeName(raw)})`], rejected, notAList: true };
+  }
+  for (const entry of raw ?? []) {
     const parsed = parse(entry);
     if (typeof parsed === "string") {
       problems.push(parsed);
@@ -65,14 +77,17 @@ function partition<T>(raw: unknown, parse: (v: unknown) => T | string): { valid:
       valid.push(parsed);
     }
   }
-  return { valid, problems, rejected };
+  return { valid, problems, rejected, notAList: false };
 }
 
 /** Validate the raw `knowledge` block of gateway.json. Called on every use. */
 export function resolveKnowledgeConfig(raw: unknown): KnowledgeConfig {
-  const block = isRecord(raw) ? raw : {};
-  const channels = partition(block.threadChannels, parseThreadChannel);
-  const patterns = partition(block.identifierPatterns, parseIdentifierPattern);
+  if (raw !== undefined && !isRecord(raw)) {
+    return { threadChannels: [], identifierPatterns: [], problems: [`knowledge is not an object (found ${typeName(raw)})`] };
+  }
+  const block = raw ?? {};
+  const channels = partition("threadChannels", block.threadChannels, parseThreadChannel);
+  const patterns = partition("identifierPatterns", block.identifierPatterns, parseIdentifierPattern);
   return {
     threadChannels: channels.valid,
     identifierPatterns: patterns.valid,
@@ -109,8 +124,14 @@ export function updateThreadChannels(
     if (!isRecord(doc) || doc.version !== GATEWAY_CONFIG_VERSION) {
       throw new Error(`${file} is not a version ${GATEWAY_CONFIG_VERSION} gateway config; not changing it`);
     }
-    const knowledge = isRecord(doc.knowledge) ? doc.knowledge : {};
-    const current = partition(knowledge.threadChannels, parseThreadChannel);
+    if (doc.knowledge !== undefined && !isRecord(doc.knowledge)) {
+      throw new Error(`knowledge is not an object in ${file}; fix it by hand before changing channels`);
+    }
+    const knowledge = doc.knowledge ?? {};
+    const current = partition("threadChannels", knowledge.threadChannels, parseThreadChannel);
+    if (current.notAList) {
+      throw new Error(`knowledge.threadChannels is not a list in ${file}; fix it by hand before changing channels`);
+    }
     const next = change(current.valid);
     writeJsonFile(
       file,

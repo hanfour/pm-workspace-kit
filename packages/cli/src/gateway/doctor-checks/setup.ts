@@ -28,14 +28,50 @@ const FEATURE_SCOPES: ReadonlyArray<{
   },
 ];
 
-async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[]): Promise<string[]> {
+export interface SetupLimits {
+  /** Longest wait for one Slack or mra answer. */
+  requestMs: number;
+  /** Longest the whole section may take; what it has not reached by then is listed as not checked. */
+  totalMs: number;
+}
+
+const DEFAULT_LIMITS: SetupLimits = { requestMs: 10_000, totalMs: 30_000 };
+
+type Answer<T> = { ok: true; value: T } | { ok: false; reason: string };
+
+/** Calls that share one deadline; each also stops at `requestMs`. Never rejects. */
+function budget(limits: SetupLimits) {
+  const deadline = Date.now() + limits.totalMs;
+  return async <T>(call: () => Promise<T>): Promise<Answer<T>> => {
+    const wait = Math.min(limits.requestMs, deadline - Date.now());
+    if (wait <= 0) return { ok: false, reason: "timeout" };
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<Answer<T>>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), wait);
+    });
+    const answer = (async (): Promise<Answer<T>> => ({ ok: true, value: await call() }))().catch(
+      (err: unknown): Answer<T> => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }),
+    );
+    try {
+      return await Promise.race([answer, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+type Ask = ReturnType<typeof budget>;
+
+async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], ask: Ask): Promise<string[]> {
   const token = ctx.config?.slack?.botToken;
   if (!token) return ["no Slack bot token to read the listed channels with: run `pmk gateway init`"];
   const items: string[] = [];
-  const auth = await ctx.runners.slackBotAuth(token);
-  if (!auth.ok) items.push(`Slack refused the bot token (${auth.error ?? "unknown"}): fix slack.botToken in ~/.pmk/gateway.json`);
+  const answer = await ask(() => ctx.runners.slackBotAuth(token));
+  const auth = answer.ok ? answer.value : undefined;
+  if (!answer.ok) items.push(`Slack bot token: not checked: ${answer.reason}`);
+  else if (!answer.value.ok) items.push(`Slack refused the bot token (${answer.value.error ?? "unknown"}): fix slack.botToken in ~/.pmk/gateway.json`);
   const missingScopes = new Set<string>();
-  if (auth.ok && auth.scopes) {
+  if (auth?.ok && auth.scopes) {
     const granted = new Set(auth.scopes);
     for (const need of FEATURE_SCOPES) {
       const channels = need.channels(listed);
@@ -45,9 +81,14 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[]):
       }
     }
   }
-  const botName = auth.user ?? "pmk";
+  const botName = auth?.user ?? "pmk";
   for (const { channel, project } of listed) {
-    const check = await ctx.runners.knowledgeReadCheck(token, channel);
+    const read = await ask(() => ctx.runners.knowledgeReadCheck(token, channel));
+    if (!read.ok) {
+      items.push(`channel ${channel} (project ${project}): not checked: ${read.reason}`);
+      continue;
+    }
+    const check = read.value;
     if (check.ok) continue;
     const f = check.failure;
     // Already listed above with the channels it blocks.
@@ -57,13 +98,15 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[]):
   return items;
 }
 
-async function projectItems(ctx: DoctorContext, listed: readonly ThreadChannel[]): Promise<string[]> {
+async function projectItems(ctx: DoctorContext, listed: readonly ThreadChannel[], ask: Ask): Promise<string[]> {
   const projects = [...new Set(listed.map((c) => c.project))];
   const workspace = ctx.config?.mraWorkspace;
   if (!workspace) {
     return [`project${projects.length > 1 ? "s" : ""} ${projects.join(", ")} need${projects.length > 1 ? "" : "s"} ${projects.length > 1 ? "their repositories" : "its repository"} in an mra workspace: set mraWorkspace in ~/.pmk/gateway.json to the directory holding .collab/repos.json`];
   }
-  const res = await ctx.runners.mraList(workspace);
+  const answer = await ask(() => ctx.runners.mraList(workspace));
+  if (!answer.ok) return [`mra workspace ${workspace}: not checked: ${answer.reason}`];
+  const res = answer.value;
   if (!res.ok) return [`cannot read the mra workspace ${workspace} (${res.error ?? "unknown"}): fix mraWorkspace in ~/.pmk/gateway.json`];
   const repos = new Set(res.repos);
   return projects
@@ -71,20 +114,33 @@ async function projectItems(ctx: DoctorContext, listed: readonly ThreadChannel[]
     .map((p) => `project ${p} has no repository named ${p} in the mra workspace ${workspace}: add the repo to the mra workspace`);
 }
 
-export async function setupCheck(ctx: DoctorContext): Promise<DoctorCheckResult> {
+async function setupItems(ctx: DoctorContext, limits: SetupLimits): Promise<{ items: string[]; listed: number }> {
   const knowledge = resolveKnowledgeConfig(ctx.config?.knowledge);
   const listed = knowledge.threadChannels;
+  const ask = budget(limits);
   const items = [
     ...knowledge.problems.map((p) => `gateway.json knowledge: ${p}: fix or remove the entry`),
-    ...(listed.length ? await slackItems(ctx, listed) : []),
-    ...(listed.length ? await projectItems(ctx, listed) : []),
+    ...(listed.length ? await slackItems(ctx, listed, ask) : []),
+    ...(listed.length ? await projectItems(ctx, listed, ask) : []),
   ];
+  return { items, listed: listed.length };
+}
+
+/** Read-only and never fails doctor: anything that goes wrong is a warning item. */
+export async function setupCheck(ctx: DoctorContext, limits: SetupLimits = DEFAULT_LIMITS): Promise<DoctorCheckResult> {
+  let found: { items: string[]; listed: number };
+  try {
+    found = await setupItems(ctx, limits);
+  } catch (err) {
+    found = { items: [`setup could not finish: ${err instanceof Error ? err.message : String(err)}`], listed: 0 };
+  }
+  const { items, listed } = found;
   if (items.length === 0) {
     return {
       name: "setup",
       severity: "pass",
-      message: listed.length
-        ? `${listed.length} knowledge channel(s) readable; nothing waits on you`
+      message: listed
+        ? `${listed} knowledge channel(s) readable; nothing waits on you`
         : "nothing waits on you",
     };
   }

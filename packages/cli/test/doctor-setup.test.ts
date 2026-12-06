@@ -86,6 +86,51 @@ describe("doctor setup section", () => {
     ]);
   });
 
+  it("lists a threadChannels of the wrong type", async () => {
+    const { ctx, seen } = ctxWith({ knowledge: { threadChannels: { C0123ABCD: "acme-ads" } } });
+    const r = await setupCheck(ctx);
+    assert.equal(r.severity, "warn");
+    assert.deepEqual(r.items, ["gateway.json knowledge: threadChannels is not a list (found object): fix or remove the entry"]);
+    assert.deepEqual(seen, []);
+  });
+
+  const hang = () => new Promise<never>(() => {});
+  const listed = { mraWorkspace: "/work/mra", knowledge: { threadChannels: [{ channel: "C0999ZZZZ", project: "acme-ads" }, { channel: "C0123ABCD", project: "acme-ads" }] } };
+
+  it("lists a Slack request that does not answer in time as not checked and goes on", { timeout: 5_000 }, async () => {
+    const { ctx } = ctxWith(listed, {
+      knowledgeReadCheck: async (_t, channel) => (channel === "C0999ZZZZ" ? hang() : { ok: true, checked: "replies" }),
+    });
+    const r = await setupCheck(ctx, { requestMs: 50, totalMs: 2_000 });
+    assert.deepEqual(r.items, ["channel C0999ZZZZ (project acme-ads): not checked: timeout"]);
+  });
+
+  it("past the section's total budget lists what it did not reach as not checked", { timeout: 5_000 }, async () => {
+    const slow = () => new Promise<{ ok: true; checked: "replies" }>((resolve) => setTimeout(() => resolve({ ok: true, checked: "replies" }), 300));
+    const { ctx } = ctxWith(listed, { knowledgeReadCheck: slow, mraList: hang });
+    const r = await setupCheck(ctx, { requestMs: 1_000, totalMs: 100 });
+    assert.deepEqual(r.items, [
+      "channel C0999ZZZZ (project acme-ads): not checked: timeout",
+      "channel C0123ABCD (project acme-ads): not checked: timeout",
+      "mra workspace /work/mra: not checked: timeout",
+    ]);
+  });
+
+  it("turns a runner that throws into a warning item, never a failed doctor", async () => {
+    const { ctx } = ctxWith(listed, {
+      slackBotAuth: async () => { throw new Error("socket hang up"); },
+      mraList: async () => { throw new Error("spawn mra ENOENT"); },
+    });
+    const report = await runDoctor(ctx, [setupCheck]);
+    assert.equal(report.failed, 0);
+    assert.equal(report.results[0].severity, "warn");
+    assert.deepEqual(report.results[0].items, [
+      "Slack bot token: not checked: socket hang up",
+      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: type `/invite @pmk` in that channel",
+      "mra workspace /work/mra: not checked: spawn mra ENOENT",
+    ]);
+  });
+
   it("never fails the run, and the report prints every item", async () => {
     const { ctx } = ctxWith({
       knowledge: { threadChannels: [{ channel: "C0999ZZZZ", project: "acme-ads" }] },
