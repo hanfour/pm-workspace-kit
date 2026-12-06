@@ -197,16 +197,19 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
     });
   }
 
-  it("a known Slack error code without its own step is quoted verbatim", { timeout: 10_000 }, async () => {
-    writeConfig();
-    const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: "no_permission" })));
-    try {
-      const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
-      assert.equal(r.value.text, "not added: Slack answered `no_permission`");
-    } finally {
-      slack.close();
-    }
-  });
+  const quoted = ["no_permission", "restricted_action", "channel_is_limited_access", "list_record_comment_fetch_failed", "external_channel_migrating"];
+  for (const code of quoted) {
+    it(`a known Slack error code without its own step (${code}) is quoted verbatim`, { timeout: 10_000 }, async () => {
+      writeConfig();
+      const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: code })));
+      try {
+        const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
+        assert.equal(r.value.text, `not added: Slack answered \`${code}\``);
+      } finally {
+        slack.close();
+      }
+    });
+  }
 
   it("capture: a parent whose thread_ts is not a Slack ts is never quoted", { timeout: 10_000 }, async () => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
