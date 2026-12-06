@@ -215,34 +215,27 @@ describe("describeGhFailure", () => {
   });
 });
 
-describe("findPostedReview", () => {
-  const args = { slug: "o/r", pr: 12, commitId: "a".repeat(40), artifactSha256: "b".repeat(64), actor: "pmk-bot" };
+describe("findReviewByRunId", () => {
+  const RUN_ID = "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f";
+  const args = { slug: "o/r", pr: 12, runId: RUN_ID };
   const deps = (stdout: string | Error) => ({
     findBinary: () => "/usr/bin/gh",
     exec: async () => { if (stdout instanceof Error) throw stdout; return { stdout }; },
   });
 
-  it("returns the newest matching non-approval review", async () => {
-    const { findPostedReview } = await import("../src/adapters/github");
-    assert.deepEqual(await findPostedReview(args, deps("5 COMMENTED\n9 CHANGES_REQUESTED\n")), { reviewId: 9, state: "CHANGES_REQUESTED" });
-  });
-
   it("returns null when GitHub has none, undefined when it cannot tell", async () => {
-    const { findPostedReview } = await import("../src/adapters/github");
-    assert.equal(await findPostedReview(args, deps("")), null);
-    assert.equal(await findPostedReview(args, deps(new Error("gh down"))), undefined);
-    assert.equal(await findPostedReview({ ...args, commitId: "not-a-sha" }, deps("5 COMMENTED\n")), undefined);
+    const { findReviewByRunId } = await import("../src/adapters/github");
+    assert.deepEqual(await findReviewByRunId(args, deps("9 CHANGES_REQUESTED\n")), { reviewId: 9, state: "CHANGES_REQUESTED" });
+    assert.equal(await findReviewByRunId(args, deps("")), null);
+    assert.equal(await findReviewByRunId(args, deps(new Error("gh down"))), undefined);
+    assert.equal(await findReviewByRunId({ ...args, runId: "not-a-uuid" }, deps("5 COMMENTED\n")), undefined);
   });
 
-  it("matches on commit, author and artifact, and never counts an approval", async () => {
-    const { buildGhArgs_findPostedReview } = await import("../src/adapters/github");
-    const jq = buildGhArgs_findPostedReview(args).at(-1) ?? "";
-    assert.ok(jq.includes(`.commit_id == "${"a".repeat(40)}"`));
-    assert.ok(jq.includes(`.user.login == "pmk-bot"`));
-    assert.match(jq, new RegExp("b".repeat(64)));
-    assert.match(jq, /COMMENTED/);
-    assert.match(jq, /CHANGES_REQUESTED/);
-    assert.doesNotMatch(jq, /APPROVED/);
+  it("reads every page of the PR's reviews", async () => {
+    const { buildGhArgs_findReviewByRunId } = await import("../src/adapters/github");
+    const argv = buildGhArgs_findReviewByRunId(args);
+    assert.ok(argv.includes("--paginate"));
+    assert.ok(argv.includes("repos/o/r/pulls/12/reviews"));
   });
 });
 
@@ -288,20 +281,20 @@ describe("jq filters compile and select what they claim (real jq)", () => {
     );
   });
 
-  it("findPostedReview", { skip: !jqAvailable }, async () => {
-    const { findPostedReview } = await import("../src/adapters/github");
-    const a = "a".repeat(40), b = "b".repeat(64);
+  // The run id is the whole identity: no account, commit or time is compared.
+  it("findReviewByRunId", { skip: !jqAvailable }, async () => {
+    const { findReviewByRunId, reviewRunMarker } = await import("../src/adapters/github");
+    const runId = "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f";
+    const other = "11111111-2222-4333-8444-555555555555";
     const reviews = [
-      { id: 1, state: "APPROVED", commit_id: a, user: { login: "pmk-bot" }, body: `PMK approval for MRA artifact ${b}` },
-      { id: 2, state: "COMMENTED", commit_id: a, user: { login: "someone" }, body: b },
-      { id: 3, state: "COMMENTED", commit_id: "c".repeat(40), user: { login: "pmk-bot" }, body: b },
-      { id: 4, state: "CHANGES_REQUESTED", commit_id: a, user: { login: "pmk-bot" }, body: `x\n\nMRA artifact: ${b}` },
-      { id: 5, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: null },
+      { id: 1, state: "COMMENTED", user: { login: "pmk-bot" }, body: `Summary\n\n${reviewRunMarker(other)}` },
+      { id: 2, state: "COMMENTED", user: { login: "pmk-bot" }, body: null },
+      { id: 3, state: "CHANGES_REQUESTED", user: { login: "someone-else" }, body: `Summary\n\nMRA artifact: x\n\n${reviewRunMarker(runId)}` },
     ];
-    assert.deepEqual(
-      await findPostedReview({ slug: "o/r", pr: 1, commitId: a, artifactSha256: b, actor: "pmk-bot" }, { findBinary: () => "gh", exec: viaJq(reviews) as never }),
-      { reviewId: 4, state: "CHANGES_REQUESTED" },
-    );
+    const lookup = (input: unknown[]) =>
+      findReviewByRunId({ slug: "o/r", pr: 1, runId }, { findBinary: () => "gh", exec: viaJq(input) as never });
+    assert.deepEqual(await lookup(reviews), { reviewId: 3, state: "CHANGES_REQUESTED" });
+    assert.equal(await lookup(reviews.slice(0, 2)), null);
   });
 
   it("findMraReviewOnCommit counts only mra's own complete review from this run", { skip: !jqAvailable }, async () => {

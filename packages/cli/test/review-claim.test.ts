@@ -241,7 +241,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
     fs.writeFileSync(claimPath, JSON.stringify({ ...record, ownerPid: 999_999_999 }));
     ageFile(claimPath, 60 * 60 * 1000); // 1h old (orphaned mid-review)
     const warns: string[] = [];
-    const n = await recoverReviewClaims(10 * 60 * 1000, (m) => warns.push(m), async () => null); // 10m window
+    const n = await recoverReviewClaims(10 * 60 * 1000, (m) => warns.push(m), async () => ({ kind: "none" as const })); // 10m window
     assert.equal(n, 1);
     assert.match(warns[0], /recovered orphaned review claim/);
     assert.equal(claimReview(r), true); // released → a fresh claim now succeeds
@@ -254,14 +254,14 @@ describe("recoverReviewClaims (B self-heal)", () => {
     claimReview(r);
     finalizeReview(r, { status: "APPROVED" });
     ageFile(await claimFilePath(), 60 * 60 * 1000);
-    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => null), 0);
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => ({ kind: "none" as const })), 0);
     assert.equal(isReviewDone(r), true);
   });
 
   it("keeps a RECENT non-finalized claim (orphaned mra may still be finishing)", async () => {
     const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
     claimReview(r); // mtime ~ now
-    assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, async () => null), 0); // 45m window
+    assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, async () => ({ kind: "none" as const })), 0); // 45m window
     assert.equal(claimReview(r), false); // still claimed
   });
 
@@ -269,12 +269,12 @@ describe("recoverReviewClaims (B self-heal)", () => {
     const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
     claimReview(r);
     ageFile(await claimFilePath(), 60 * 60 * 1000);
-    assert.equal(await recoverReviewClaims(1000, () => {}, async () => null), 0);
+    assert.equal(await recoverReviewClaims(1000, () => {}, async () => ({ kind: "none" as const })), 0);
   });
 
   it("returns 0 safely when no claims exist", async () => {
     const { recoverReviewClaims } = await import("../src/gateway/review-claim");
-    assert.equal(await recoverReviewClaims(1000, () => {}, async () => null), 0);
+    assert.equal(await recoverReviewClaims(1000, () => {}, async () => ({ kind: "none" as const })), 0);
   });
 
   const orphanedHourAgo = async (): Promise<void> => {
@@ -284,28 +284,57 @@ describe("recoverReviewClaims (B self-heal)", () => {
     ageFile(claimPath, 60 * 60 * 1000);
   };
 
+  const RUN = { runId: "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f", path: "legacy" as const, poster: "host-user" };
+
   // Released, the claim would let the next trigger review the commit again.
   it("records a stale orphan whose run had posted as reviewed instead of releasing it", async () => {
     const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
-    claimReview(r, { poster: "host-user" });
+    claimReview(r, { run: RUN });
     await orphanedHourAgo();
     const asked: unknown[] = [];
-    const n = await recoverReviewClaims(10 * 60 * 1000, () => {}, async (c) => {
-      asked.push({ ref: c.ref, poster: c.poster });
-      return { reviewId: 1, state: "CHANGES_REQUESTED" };
+    const n = await recoverReviewClaims(10 * 60 * 1000, () => {}, async (run) => {
+      asked.push({ ref: run.ref, runId: run.runId, poster: run.poster });
+      return { kind: "found", state: "CHANGES_REQUESTED" };
     });
     assert.equal(n, 0);
-    assert.deepEqual(asked, [{ ref: { owner: "o", repo: "rr", pr: 9, headSha: "sha9" }, poster: "host-user" }]);
+    assert.deepEqual(asked, [{ ref: { owner: "o", repo: "rr", pr: 9, headSha: "sha9" }, runId: RUN.runId, poster: "host-user" }]);
     const state = readReviewClaimState(r);
     assert.equal(state.kind === "finalized" && state.prior.status, "CHANGES_REQUESTED");
   });
 
-  it("keeps a stale orphan when GitHub cannot say whether its run posted", async () => {
-    const { claimReview, recoverReviewClaims, isReviewDone } = await import("../src/gateway/review-claim");
-    claimReview(r, { poster: "host-user" });
+  it("marks a stale orphan unconfirmed when GitHub cannot say whether its run posted", async () => {
+    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r, { run: RUN });
     await orphanedHourAgo();
-    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => undefined), 0);
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => ({ kind: "unknown" })), 0);
     assert.equal(claimReview(r), false, "still claimed");
-    assert.equal(isReviewDone(r), false);
+    const state = readReviewClaimState(r);
+    assert.equal(state.kind === "unsettled" && state.ready, true, "the next trigger asks again");
+  });
+
+  // Only the gateway posts on the protocol path, and it is gone: nothing can
+  // post after the answer, so there is no age to wait out.
+  it("asks about a protocol orphan at once, and releases it on a definite none", async () => {
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    claimReview(r, { run: { runId: RUN.runId, path: "protocol" } });
+    const claimPath = await claimFilePath();
+    const record = JSON.parse(fs.readFileSync(claimPath, "utf8"));
+    fs.writeFileSync(claimPath, JSON.stringify({ ...record, ownerPid: 999_999_999 }));
+    let asked = 0;
+    const n = await recoverReviewClaims(45 * 60 * 1000, () => {}, async () => { asked += 1; return { kind: "none" }; });
+    assert.equal(asked, 1);
+    assert.equal(n, 1);
+    assert.equal(claimReview(r), true);
+  });
+
+  // Claims written before run ids existed keep the age rule and are never
+  // asked about: they record nothing GitHub could be asked with.
+  it("releases a claim without a run id on age alone, without asking GitHub", async () => {
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    claimReview(r);
+    await orphanedHourAgo();
+    let asked = 0;
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => { asked += 1; return { kind: "unknown" }; }), 1);
+    assert.equal(asked, 0);
   });
 });

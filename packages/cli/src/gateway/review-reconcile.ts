@@ -1,19 +1,20 @@
 /**
  * Asking GitHub whether a review run left a review behind that the gateway
  * never heard about: a child stopped by a shutdown, one that failed or timed
- * out after posting, or a run cut off by a crash. A claim is released only on
- * a definite "none", so a retry never puts a second review on the commit.
+ * out after posting, a POST whose answer was lost, or a run cut off by a
+ * crash. A claim is released only on a definite "none", so a retry never puts
+ * a second review on the commit.
  */
-import type { findMraReviewOnCommit } from "../adapters/github";
+import type { findMraReviewOnCommit, findReviewByRunId } from "../adapters/github";
 import { strippedChildEnv } from "../adapters/mra-env";
+import type { ReviewRun, RunOutcome } from "./review-claim";
 
 /**
- * How far before a run's start a review may be dated and still count as the
- * run's own. GitHub stamps `submitted_at` with its clock and the run's start
- * comes from the host's. An NTP-synced host is within a second; two minutes
- * covers a badly drifted clock and stays short enough that a review from an
- * earlier run of the same commit (whose claim was finalized, so this run is a
- * forced rerun) is not mistaken for this one.
+ * Legacy path only: how far before a run's start a review may be dated and
+ * still count as the run's own. GitHub stamps `submitted_at` with its clock
+ * and the run's start comes from the host's. Two minutes covers a badly
+ * drifted clock and stays short enough that a review from an earlier run of
+ * the same commit is not mistaken for this one.
  */
 export const REVIEW_CLOCK_SKEW_MS = 2 * 60 * 1000;
 
@@ -26,35 +27,41 @@ export function mraChildGhEnv(): NodeJS.ProcessEnv {
   return strippedChildEnv();
 }
 
-/** A review child that ran for this commit, and who it would have posted as. */
-export interface MraRun {
-  slug: string;
-  pr: number;
-  headSha: string;
-  /** The ambient gh login, read with mraChildGhEnv when the run started. Unknown → no answer. */
-  poster: string | undefined;
-  /** When the run claimed the commit (epoch ms). */
-  startedAt: number;
+export interface ReconcileGithub {
+  findReviewByRunId: typeof findReviewByRunId;
+  findMraReviewOnCommit: typeof findMraReviewOnCommit;
 }
 
-/** `null`: GitHub answered and holds none. `undefined`: no answer. */
-export type GithubReviewAnswer = { reviewId: number; state: string } | null | undefined;
-
-export async function findMraRunReview(
-  lookup: typeof findMraReviewOnCommit,
-  run: MraRun,
-): Promise<GithubReviewAnswer> {
+/**
+ * What GitHub holds from this run.
+ *
+ * Protocol path: PMK posts the review itself and marks it with the run id,
+ * so the answer is exact: the PR's reviews either carry the marker or not. A
+ * run that never reached `posting` sent no POST and posted nothing.
+ *
+ * Legacy path: mra posts, and PMK cannot mark its review. The run is matched
+ * by inference instead (the account it posts as, the commit, mra's heading,
+ * a time window; see findMraReviewOnCommit). Its limits: a review the same
+ * account posted by hand with mra's heading inside the window counts as the
+ * run's, and an unknown poster gives no answer at all. The legacy path is not
+ * used in production.
+ */
+export async function reconcileRun(gh: ReconcileGithub, run: ReviewRun, opts: { token?: string } = {}): Promise<RunOutcome> {
+  const slug = `${run.ref.owner}/${run.ref.repo}`;
+  if (run.path === "protocol" && run.phase !== "posting") return { kind: "none" };
+  if (run.path === "legacy" && run.phase === "claimed") return { kind: "none" };
   const { poster } = run;
-  if (!poster) return undefined;
+  if (run.path === "legacy" && !poster) return { kind: "unknown" };
   // Via then(): a lookup that throws, even synchronously, is "no answer".
-  return Promise.resolve()
-    .then(() => lookup({
-      slug: run.slug,
-      pr: run.pr,
-      commitId: run.headSha,
-      actor: poster,
-      since: run.startedAt - REVIEW_CLOCK_SKEW_MS,
-      env: mraChildGhEnv(),
-    }))
+  const answer = await Promise.resolve()
+    .then(() => run.path === "protocol"
+      ? gh.findReviewByRunId({ slug, pr: run.ref.pr, runId: run.runId, token: opts.token })
+      : gh.findMraReviewOnCommit({
+          slug, pr: run.ref.pr, commitId: run.ref.headSha, actor: poster!,
+          since: Date.parse(run.claimedAt) - REVIEW_CLOCK_SKEW_MS, env: mraChildGhEnv(),
+        }))
     .catch(() => undefined);
+  if (answer === null) return { kind: "none" };
+  if (answer === undefined) return { kind: "unknown" };
+  return { kind: "found", state: answer.state };
 }

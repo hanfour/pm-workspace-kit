@@ -35,7 +35,9 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     getPrHead: async () => ({ sha: REF.headSha, baseRef: "main" }),
     repoVisibility: async () => "private",
     getAuthUser: async () => "review-bot",
+    resolveReviewPath: () => "protocol",
     findMraReviewOnCommit: async () => null,
+    findReviewByRunId: async () => null,
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "widgets"), baseRef: "main" }),
     runMraReview: async () => ({ ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" }),
@@ -127,15 +129,15 @@ describe("a stopped review settles only after everything it started is gone", ()
   });
 });
 
-/** Reviews on the PR as GitHub holds them, and the reconcile question asked of it. */
+/** Reviews on the PR as GitHub holds them, and the reconcile questions asked of it. */
 function github() {
-  const reviews: Array<{ actor: string; commitId: string; at: number }> = [];
+  const reviews: Array<{ actor: string; commitId: string; at: number; body: string }> = [];
   const asked: Array<{ actor: string; since: number; env?: NodeJS.ProcessEnv }> = [];
   return {
     reviews,
     asked,
-    post(actor: string): void {
-      reviews.push({ actor, commitId: REF.headSha, at: Date.now() });
+    post(actor: string, body = "## MRA Code Review Summary"): void {
+      reviews.push({ actor, commitId: REF.headSha, at: Date.now(), body });
     },
     findMraReviewOnCommit: async (a: { commitId: string; actor: string; since: number; env?: NodeJS.ProcessEnv }) => {
       asked.push({ actor: a.actor, since: a.since, env: a.env });
@@ -143,15 +145,27 @@ function github() {
         ? { reviewId: 1, state: "COMMENTED" }
         : null;
     },
+    findReviewByRunId: async (a: { runId: string }) =>
+      reviews.some((r) => r.body.includes(`<!-- pmk-review-run: ${a.runId} -->`)) ? { reviewId: 2, state: "COMMENTED" } : null,
+    /** A protocol POST that GitHub accepts but whose answer never reaches the gateway. */
+    createPullRequestReview: async (a: { body: string }) => {
+      reviews.push({ actor: "review-bot", commitId: REF.headSha, at: Date.now(), body: a.body });
+      throw new Error("GitHub review post failed (exit ?, timed out)");
+    },
   };
 }
 
-async function runToEnd(c: ReviewCoordinator): Promise<void> {
-  await c.fromMessage(TRIGGER);
+const PROTOCOL_RESULT = {
+  ok: true, status: "COMMENT", commentCount: 0, blockerCount: 0, protocolVersion: "1.0",
+  artifactSha256: "b".repeat(64), analyzedHeadSha: REF.headSha, stdout: "", stderr: "",
+};
+
+async function runToEnd(c: ReviewCoordinator, trigger = TRIGGER): Promise<void> {
+  await c.fromMessage(trigger);
   await c.whenRunsSettle();
 }
 
-describe("a run asks GitHub, as the account that posts, before it lets a claim go", () => {
+describe("legacy path: a run asks GitHub, as the account mra posts as, before it lets a claim go", () => {
   let oldGhToken: string | undefined;
   beforeEach(() => {
     oldGhToken = process.env.GH_TOKEN;
@@ -166,12 +180,13 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
   // ambient gh account, not as the pinned review token.
   const whoAmI = async (o: { token?: string; env?: NodeJS.ProcessEnv }) =>
     o.token === "pinned-token" ? "pinned-bot" : (o.env ?? process.env).GH_TOKEN ? "env-token-bot" : "host-user";
+  const legacy = (over: Partial<ReviewGateway> = {}) => gw({ resolveReviewPath: () => "legacy", ...over } as Partial<ReviewGateway>);
 
   it("a stopped run finds the review mra posted as the ambient account", async () => {
     const gh = github();
     let started!: () => void;
     const startedP = new Promise<void>((r) => (started = r));
-    const c = coord(gw({
+    const c = coord(legacy({
       getAuthUser: whoAmI as never,
       findMraReviewOnCommit: gh.findMraReviewOnCommit as never,
       runMraReview: ((args: { signal?: AbortSignal }) => new Promise((resolve) => {
@@ -179,7 +194,7 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
         started();
         args.signal?.addEventListener("abort", () => resolve({ ok: false, reason: "aborted (gateway shutdown)", stdout: "", stderr: "" }));
       })) as never,
-    }), { ghToken: "pinned-token", expectedGhUser: "pinned-bot" });
+    }), { ghToken: "pinned-token", expectedGhUser: "host-user" });
     const run = c.fromMessage(TRIGGER);
     await startedP;
     c.drainOnShutdown(() => {});
@@ -190,10 +205,22 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
     assert.equal(gh.asked[0].env?.GH_TOKEN, undefined, "asked with the child's environment, not the gateway's token");
   });
 
+  // expectedGhUser guards the account the review is posted as. On the legacy
+  // path that is the ambient account, whatever the pinned token says.
+  it("expectedGhUser is checked against the account mra posts as, not the pinned token", async () => {
+    let calls = 0;
+    await runToEnd(coord(legacy({
+      getAuthUser: whoAmI as never,
+      runMraReview: (async () => { calls += 1; return { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" }; }) as never,
+    }), { ghToken: "pinned-token", expectedGhUser: "pinned-bot" }));
+    assert.equal(calls, 0, "mra would have posted as host-user");
+    assert.equal(readReviewClaimState(REF).kind, "none");
+  });
+
   it("a child that posted and then exited non-zero is not retried, and the commit stays reviewed", async () => {
     const gh = github();
     let calls = 0;
-    await runToEnd(coord(gw({
+    await runToEnd(coord(legacy({
       findMraReviewOnCommit: gh.findMraReviewOnCommit as never,
       runMraReview: (async () => {
         calls += 1;
@@ -208,7 +235,7 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
 
   it("a child that posted and then timed out keeps the commit reviewed", async () => {
     const gh = github();
-    await runToEnd(coord(gw({
+    await runToEnd(coord(legacy({
       findMraReviewOnCommit: gh.findMraReviewOnCommit as never,
       runMraReview: (async () => {
         gh.post("review-bot");
@@ -218,22 +245,9 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
     assert.equal(readReviewClaimState(REF).kind, "finalized");
   });
 
-  it("when GitHub cannot answer, a failed run neither retries nor lets the claim go", async () => {
-    let calls = 0;
-    await runToEnd(coord(gw({
-      findMraReviewOnCommit: async () => undefined,
-      runMraReview: (async () => {
-        calls += 1;
-        return { ok: false, reason: "mra exited with code=1: boom", stdout: "", stderr: "" };
-      }) as never,
-    })));
-    assert.equal(calls, 1);
-    assert.equal(readReviewClaimState(REF).kind, "running");
-  });
-
   it("when GitHub has nothing, a failed run retries once and a second failure lets the claim go", async () => {
     let calls = 0;
-    await runToEnd(coord(gw({
+    await runToEnd(coord(legacy({
       runMraReview: (async () => {
         calls += 1;
         return { ok: false, reason: "mra exited with code=1: boom", stdout: "", stderr: "" };
@@ -242,34 +256,142 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
     assert.equal(calls, 2);
     assert.equal(readReviewClaimState(REF).kind, "none");
   });
+});
 
-  it("a review POST whose outcome GitHub cannot confirm keeps the claim", async () => {
-    await runToEnd(coord(gw({
-      getAuthUser: async () => "review-bot",
-      runMraReview: (async () => ({
-        ok: true, status: "COMMENT", commentCount: 0, blockerCount: 0, protocolVersion: "1.0",
-        artifactSha256: "b".repeat(64), analyzedHeadSha: REF.headSha, stdout: "", stderr: "",
+describe("protocol path: a run is found on GitHub by its run id, and by nothing else", () => {
+  // An earlier review of the same commit by the same account, a minute old:
+  // it says nothing about whether THIS run posted.
+  it("a rerun stopped before it posted is released, whatever earlier reviews of the commit exist", async () => {
+    const { claimReview, finalizeReview } = await import("../src/gateway/review-claim");
+    claimReview(REF);
+    finalizeReview(REF, { status: "COMMENTED" });
+    const gh = github();
+    gh.post("review-bot");
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const c = coord(gw({
+      findMraReviewOnCommit: gh.findMraReviewOnCommit as never,
+      findReviewByRunId: gh.findReviewByRunId as never,
+      runMraReview: ((args: { signal?: AbortSignal }) => new Promise((resolve) => {
+        started();
+        args.signal?.addEventListener("abort", () => resolve({ ok: false, reason: "aborted (gateway shutdown)", stdout: "", stderr: "" }));
       })) as never,
+    }));
+    const run = c.rerunInThread({ ...TRIGGER, text: "rerun https://github.com/acme/widgets/pull/7" });
+    await startedP;
+    c.drainOnShutdown(() => {});
+    await run;
+    await c.whenRunsSettle();
+    assert.equal(readReviewClaimState(REF).kind, "none", "this run posted nothing, so `retry` may run it");
+  });
+
+  it("a POST whose answer was lost is found by its marker, and the commit stays reviewed", async () => {
+    const gh = github();
+    await runToEnd(coord(gw({
+      runMraReview: (async () => PROTOCOL_RESULT) as never,
       getPrDiffHunks: async () => undefined,
-      createPullRequestReview: async () => { throw new Error("GitHub review post failed (timed out)"); },
-      findPostedReview: async () => undefined,
+      createPullRequestReview: gh.createPullRequestReview as never,
+      findReviewByRunId: gh.findReviewByRunId as never,
     } as never)));
-    assert.equal(readReviewClaimState(REF).kind, "running");
+    assert.equal(gh.reviews.length, 1);
+    assert.match(gh.reviews[0].body, /<!-- pmk-review-run: [0-9a-f-]{36} -->$/);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
   });
 });
 
-describe("taking over an interrupted claim asks GitHub first", () => {
+describe("a run whose outcome nobody could confirm is unconfirmed, not running", () => {
+  const unconfirmedRun = async (): Promise<void> => {
+    await runToEnd(coord(gw({
+      runMraReview: (async () => PROTOCOL_RESULT) as never,
+      getPrDiffHunks: async () => undefined,
+      createPullRequestReview: async () => { throw new Error("GitHub review post failed (exit ?, timed out)"); },
+      findReviewByRunId: async () => undefined,
+    } as never)));
+  };
+
+  it("a review POST whose outcome GitHub cannot confirm leaves the claim unconfirmed", async () => {
+    await unconfirmedRun();
+    const state = readReviewClaimState(REF);
+    assert.equal(state.kind, "unsettled");
+    assert.equal(state.kind === "unsettled" && state.ready, true);
+  });
+
+  it("the next trigger asks GitHub again and runs once GitHub holds nothing from that run", async () => {
+    await unconfirmedRun();
+    const web = new FakeWebClient();
+    let calls = 0;
+    const config = {
+      version: 1 as const, admins: ["U1"], blocklist: [], audience: {} as never,
+      escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
+      review: { enabled: true, approval: { enabled: false } },
+    } as never;
+    const c = new ReviewCoordinator({
+      web: web as never, config, onLog: () => {}, sleep: async () => {},
+      gateway: gw({ runMraReview: (async () => { calls += 1; return { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" }; }) as never }),
+    });
+    await runToEnd(c, { ...TRIGGER, threadTs: "2.2" });
+    assert.equal(calls, 1, web.posted.map((p) => p.text).join("\n"));
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+
+  it("the next trigger reports the commit reviewed when GitHub finds that run's review", async () => {
+    await unconfirmedRun();
+    const web = new FakeWebClient();
+    let calls = 0;
+    const c = new ReviewCoordinator({
+      web: web as never, onLog: () => {}, sleep: async () => {},
+      config: {
+        version: 1 as const, admins: ["U1"], blocklist: [], audience: {} as never,
+        escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
+        review: { enabled: true, approval: { enabled: false } },
+      } as never,
+      gateway: gw({
+        findReviewByRunId: (async () => ({ reviewId: 5, state: "COMMENTED" })) as never,
+        runMraReview: (async () => { calls += 1; return PROTOCOL_RESULT; }) as never,
+      }),
+    });
+    await runToEnd(c, { ...TRIGGER, threadTs: "2.2" });
+    assert.equal(calls, 0);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+    assert.ok(web.posted.some((p) => /完成 review/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
+  });
+
+  it("the next trigger does not run while GitHub still cannot answer, and says why", async () => {
+    await unconfirmedRun();
+    const web = new FakeWebClient();
+    let calls = 0;
+    const c = new ReviewCoordinator({
+      web: web as never, onLog: () => {}, sleep: async () => {},
+      config: {
+        version: 1 as const, admins: ["U1"], blocklist: [], audience: {} as never,
+        escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
+        review: { enabled: true, approval: { enabled: false } },
+      } as never,
+      gateway: gw({
+        findReviewByRunId: (async () => undefined) as never,
+        runMraReview: (async () => { calls += 1; return PROTOCOL_RESULT; }) as never,
+      }),
+    });
+    await runToEnd(c, { ...TRIGGER, threadTs: "2.2" });
+    assert.equal(calls, 0);
+    assert.ok(web.posted.some((p) => /無法向 GitHub 確認/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
+    assert.equal(readReviewClaimState(REF).kind, "unsettled");
+  });
+});
+
+describe("a claim left by a dead gateway is settled by its run id", () => {
   const HOUR = 60 * 60 * 1000;
   const RERUN = { ...TRIGGER, threadTs: "2.2", text: "rerun https://github.com/acme/widgets/pull/7" };
+  const RUN_ID = "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f";
 
-  /** A claim left by a gateway that died an hour ago, mid-review. */
-  async function interruptedClaim(): Promise<number> {
+  /** A claim whose gateway died `ago` ms ago, mid-run. */
+  async function orphanedClaim(path_: "protocol" | "legacy", phase: string, ago: number): Promise<number> {
     const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
-    claimReview(REF, { poster: "review-bot" });
+    claimReview(REF, { run: { runId: RUN_ID, path: path_, poster: "review-bot" } });
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
-    const claimedAt = Date.now() - HOUR;
+    const claimedAt = Date.now() - ago;
     const record = JSON.parse(fs.readFileSync(p, "utf8"));
-    fs.writeFileSync(p, JSON.stringify({ ...record, ownerPid: 999_999_999, claimedAt: new Date(claimedAt).toISOString() }));
+    fs.writeFileSync(p, JSON.stringify({ ...record, phase, ownerPid: 999_999_999, claimedAt: new Date(claimedAt).toISOString() }));
     return claimedAt;
   }
 
@@ -288,10 +410,22 @@ describe("taking over an interrupted claim asks GitHub first", () => {
     return { c, web, calls: () => calls };
   }
 
-  it("a forced rerun of an interrupted run that had posted does not review again", async () => {
-    const claimedAt = await interruptedClaim();
+  // Only the gateway posts on the protocol path; with it gone, GitHub's
+  // answer is final at once and there is nothing to wait out.
+  it("a trigger right after a crash finds the protocol review the dead gateway posted", async () => {
+    await orphanedClaim("protocol", "posting", 60_000);
     const gh = github();
-    gh.reviews.push({ actor: "review-bot", commitId: REF.headSha, at: claimedAt + 5 * 60 * 1000 });
+    gh.post("another-account", `Summary\n\n<!-- pmk-review-run: ${RUN_ID} -->`);
+    const { c, calls } = reviewer({ findReviewByRunId: gh.findReviewByRunId as never });
+    await runToEnd(c);
+    assert.equal(calls(), 0);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+
+  it("a forced rerun of an interrupted legacy run that had posted does not review again", async () => {
+    const claimedAt = await orphanedClaim("legacy", "child-started", HOUR);
+    const gh = github();
+    gh.reviews.push({ actor: "review-bot", commitId: REF.headSha, at: claimedAt + 5 * 60 * 1000, body: "" });
     const { c, web, calls } = reviewer({ findMraReviewOnCommit: gh.findMraReviewOnCommit as never });
     await c.rerunInThread(RERUN);
     await c.whenRunsSettle();
@@ -302,32 +436,32 @@ describe("taking over an interrupted claim asks GitHub first", () => {
     assert.ok(web.posted.some((p) => /完成 review/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
   });
 
-  it("a plain trigger on an interrupted run that had posted reports it reviewed", async () => {
-    const claimedAt = await interruptedClaim();
-    const gh = github();
-    gh.reviews.push({ actor: "review-bot", commitId: REF.headSha, at: claimedAt + 60_000 });
-    const { c, calls } = reviewer({ findMraReviewOnCommit: gh.findMraReviewOnCommit as never });
-    await c.fromMessage(TRIGGER);
-    await c.whenRunsSettle();
-    assert.equal(calls(), 0);
-    assert.equal(readReviewClaimState(REF).kind, "finalized");
-  });
-
-  it("a forced rerun waits when GitHub cannot say whether the interrupted run posted", async () => {
-    await interruptedClaim();
+  it("a forced rerun does not run when GitHub cannot say whether the interrupted run posted", async () => {
+    await orphanedClaim("legacy", "child-started", HOUR);
     const { c, calls } = reviewer({ findMraReviewOnCommit: async () => undefined });
     await c.rerunInThread(RERUN);
     await c.whenRunsSettle();
     assert.equal(calls(), 0);
-    assert.equal(readReviewClaimState(REF).kind, "interrupted");
+    assert.equal(readReviewClaimState(REF).kind, "unsettled");
   });
 
   it("a forced rerun takes over when GitHub holds nothing from the interrupted run", async () => {
-    await interruptedClaim();
+    await orphanedClaim("legacy", "child-started", HOUR);
     const { c, calls } = reviewer();
     await c.rerunInThread(RERUN);
     await c.whenRunsSettle();
     assert.equal(calls(), 1);
     assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+
+  it("a recent legacy interruption waits: its orphaned mra could still post", async () => {
+    await orphanedClaim("legacy", "child-started", 60_000);
+    let asked = 0;
+    const { c, web, calls } = reviewer({ findMraReviewOnCommit: (async () => { asked += 1; return null; }) as never });
+    await c.rerunInThread(RERUN);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 0);
+    assert.equal(asked, 0);
+    assert.ok(web.posted.some((p) => /20 分鐘/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
   });
 });

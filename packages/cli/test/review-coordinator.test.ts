@@ -32,7 +32,9 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     reviewGateStatus: async () => true,
     createPullRequestApproval: async (a: { commitId: string }) => ({ reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" }),
     createPullRequestReview: async (a: { commitId: string; event: string }) => ({ reviewId: 98, state: a.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED", commitId: a.commitId, actor: "expected-bot" }),
+    resolveReviewPath: () => "protocol",
     findMraReviewOnCommit: async () => null,
+    findReviewByRunId: async () => null,
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "proj"), baseRef: "main" }),
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
@@ -930,6 +932,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     const first = coord(
       new FakeWebClient(),
       gw({
+        resolveReviewPath: () => "legacy",
         resolveRepoSlug: async () => "acme/widgets",
         findMraReviewOnCommit: findMraReviewOnCommit as never,
         runMraReview: ((args: { signal?: AbortSignal }) =>
@@ -960,6 +963,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     const second = coord(
       web,
       gw({
+        resolveReviewPath: () => "legacy",
         resolveRepoSlug: async () => "acme/widgets",
         findMraReviewOnCommit: findMraReviewOnCommit as never,
         runMraReview: (async () => {
@@ -975,13 +979,14 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     assert.equal(reviewsOnGithub().length, 1, "GitHub holds one review of the commit");
   });
 
-  it("a stopped run whose post cannot be confirmed keeps its claim", async () => {
+  it("a stopped run whose post cannot be confirmed keeps its claim, unconfirmed", async () => {
     const { readReviewClaimState } = await import("../src/gateway/review-claim");
     let started!: () => void;
     const startedP = new Promise<void>((r) => (started = r));
     const c = coord(
       new FakeWebClient(),
       gw({
+        resolveReviewPath: () => "legacy",
         resolveRepoSlug: async () => "acme/widgets",
         findMraReviewOnCommit: async () => undefined,
         runMraReview: ((args: { signal?: AbortSignal }) =>
@@ -996,7 +1001,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     c.drainOnShutdown(() => {});
     await run;
     await c.whenRunsSettle();
-    assert.equal(readReviewClaimState({ owner: "acme", repo: "widgets", pr: 3, headSha: "headsha" }).kind, "running");
+    assert.equal(readReviewClaimState({ owner: "acme", repo: "widgets", pr: 3, headSha: "headsha" }).kind, "unsettled");
   });
 
   it("refuses a review that reaches its claim after admission closed: no claim, no child", async () => {
@@ -2475,10 +2480,13 @@ describe("ReviewCoordinator once the review is on GitHub", () => {
     const { reviewClaimKey } = await import("../src/gateway/review-claim");
     const claimFile = path.join(tmp, ".pmk", "gateway", "reviews",
       `${reviewClaimKey({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" })}.json`);
-    const gateway = gw({ runMraReview: async () => {
-      fs.chmodSync(claimFile, 0o400); // finalizeReview's write will fail
-      return eligibleReviewResult();
-    } } as unknown as Partial<ReviewGateway>);
+    const gateway = gw({
+      runMraReview: async () => eligibleReviewResult(),
+      createPullRequestReview: async (a: { commitId: string }) => {
+        fs.chmodSync(claimFile, 0o400); // finalizeReview's write will fail
+        return { reviewId: 98, state: "COMMENTED", commitId: a.commitId, actor: "expected-bot" };
+      },
+    } as unknown as Partial<ReviewGateway>);
     await cr(coord(web, gateway));
     fs.chmodSync(claimFile, 0o600);
 

@@ -26,6 +26,7 @@ import { parsePrRefs } from "../pr-ref";
 import {
   resolveProjectByRemote as resolveProjectByRemoteImpl,
   runMraReview as runMraReviewImpl,
+  resolveReviewPath as resolveReviewPathImpl,
   runMraAnalyze as runMraAnalyzeImpl,
   readMraPkbStatus as readMraPkbStatusImpl,
 } from "../../adapters/mra";
@@ -46,7 +47,7 @@ import {
   createPullRequestApproval as createPullRequestApprovalImpl,
   hasPullRequestApproval as hasPullRequestApprovalImpl,
   createPullRequestReview as createPullRequestReviewImpl,
-  findPostedReview as findPostedReviewImpl,
+  findReviewByRunId as findReviewByRunIdImpl,
   findMraReviewOnCommit as findMraReviewOnCommitImpl,
   getPrDiffHunks as getPrDiffHunksImpl,
 } from "../../adapters/github";
@@ -91,6 +92,8 @@ export type MessageTextRead =
 export interface ReviewGateway {
   resolveProjectByRemote: typeof resolveProjectByRemoteImpl;
   runMraReview: typeof runMraReviewImpl;
+  /** Who will post a review with this provider: PMK (`protocol`) or mra (`legacy`). */
+  resolveReviewPath: typeof resolveReviewPathImpl;
   runMraAnalyze: typeof runMraAnalyzeImpl;
   resolveRepoSlug: typeof resolveRepoSlugImpl;
   repoVisibility: typeof repoVisibilityImpl;
@@ -102,7 +105,7 @@ export interface ReviewGateway {
   createPullRequestApproval: typeof createPullRequestApprovalImpl;
   hasPullRequestApproval: typeof hasPullRequestApprovalImpl;
   createPullRequestReview: typeof createPullRequestReviewImpl;
-  findPostedReview: typeof findPostedReviewImpl;
+  findReviewByRunId: typeof findReviewByRunIdImpl;
   findMraReviewOnCommit: typeof findMraReviewOnCommitImpl;
   getPrDiffHunks: typeof getPrDiffHunksImpl;
   prepareReviewClone: typeof prepareReviewCloneImpl;
@@ -113,6 +116,7 @@ export interface ReviewGateway {
 export const realReviewGateway: ReviewGateway = {
   resolveProjectByRemote: resolveProjectByRemoteImpl,
   runMraReview: runMraReviewImpl,
+  resolveReviewPath: resolveReviewPathImpl,
   runMraAnalyze: runMraAnalyzeImpl,
   resolveRepoSlug: resolveRepoSlugImpl,
   repoVisibility: repoVisibilityImpl,
@@ -124,7 +128,7 @@ export const realReviewGateway: ReviewGateway = {
   createPullRequestApproval: createPullRequestApprovalImpl,
   hasPullRequestApproval: hasPullRequestApprovalImpl,
   createPullRequestReview: createPullRequestReviewImpl,
-  findPostedReview: findPostedReviewImpl,
+  findReviewByRunId: findReviewByRunIdImpl,
   findMraReviewOnCommit: findMraReviewOnCommitImpl,
   getPrDiffHunks: getPrDiffHunksImpl,
   prepareReviewClone: prepareReviewCloneImpl,

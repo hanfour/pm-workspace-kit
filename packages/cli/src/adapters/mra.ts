@@ -38,6 +38,7 @@ import {
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
+  type ReviewPath,
 } from "./mra-review-protocol";
 export {
   buildReviewArgv,
@@ -46,6 +47,7 @@ export {
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
+  type ReviewPath,
 } from "./mra-review-protocol";
 
 /**
@@ -120,6 +122,16 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
   } catch { /* legacy or unavailable */ }
   integrationCapabilityCache.set(key, { expiresAt: Date.now() + 60_000, value });
   return value;
+}
+
+function protocolCapabilities(binary: string, providerMode: ReviewProviderMode | undefined): MraIntegrationCapabilities | undefined {
+  return providerMode === "codex" || providerMode === undefined ? mraIntegrationCapabilities(binary) : undefined;
+}
+
+/** Which path a review with this provider takes on the installed mra. */
+export function resolveReviewPath(providerMode?: ReviewProviderMode): ReviewPath {
+  const binary = findMraBinary();
+  return binary && protocolCapabilities(binary, providerMode) ? "protocol" : "legacy";
 }
 
 export function mraSupportsReviewProvider(binary: string): boolean {
@@ -816,6 +828,12 @@ export async function runMraReview(
     /** Abort to stop the review child and its descendants (gateway shutdown / drain). */
     signal?: AbortSignal;
     providerMode?: ReviewProviderMode;
+    /**
+     * Who posts, decided before the run claimed (see resolveReviewPath). When
+     * set, the run never falls back to the other path: a run claimed as
+     * `protocol` must not end up posted by mra without PMK's run marker.
+     */
+    path?: ReviewPath;
     expectedHeadSha?: string;
     baseRef?: string;
     baseSha?: string;
@@ -827,9 +845,10 @@ export async function runMraReview(
   if (!binary) {
     return { ok: false, stdout: "", stderr: "", reason: "`mra` binary not found on PATH" };
   }
-  const protocol = args.providerMode === "codex" || args.providerMode === undefined
-    ? mraIntegrationCapabilities(binary)
-    : undefined;
+  const protocol = args.path === "legacy" ? undefined : protocolCapabilities(binary, args.providerMode);
+  if (args.path === "protocol" && !protocol) {
+    return { ok: false, stdout: "", stderr: "", reason: "installed `mra` no longer offers the review protocol this run was claimed for" };
+  }
   if (protocol) {
     const checkout = path.join(args.workspace, args.project);
     const expectedHead = args.expectedHeadSha ?? "";

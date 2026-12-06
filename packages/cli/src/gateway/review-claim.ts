@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { gatewayDir } from "./config"; // SAME base as issue-candidate.ts (imports gatewayDir from ./config)
+import type { ReviewPath } from "../adapters/mra-review-protocol";
 
 export interface ReviewRef {
   owner: string;
@@ -21,18 +22,39 @@ export interface ReviewRef {
   contextVersion?: string;
 }
 
+/**
+ * How far a run got. `child-started`: a review child ran, which on the legacy
+ * path may post. `posting`: PMK may have sent its own review POST.
+ */
+export type RunPhase = "claimed" | "child-started" | "posting";
+
+/** What a claim knows about the run that holds it. Absent on claims from older builds. */
+export interface ReviewRun {
+  runId: string;
+  path: ReviewPath;
+  phase: RunPhase;
+  ref: { owner: string; repo: string; pr: number; headSha: string };
+  /** Legacy path: the ambient gh login mra posts as, when it was known. */
+  poster?: string;
+  claimedAt: string;
+}
+
 interface ClaimRecord {
   key: string;
   claimedAt: string;
   ownerPid?: number;
   ownerId?: string;
-  /**
-   * The commit, unsanitized, and the gh login a review child posts as: what
-   * a later process needs to ask GitHub whether an interrupted run posted.
-   * Absent on claims written by older builds.
-   */
   ref?: { owner: string; repo: string; pr: number; headSha: string };
+  runId?: string;
+  path?: ReviewPath;
+  phase?: RunPhase;
   poster?: string;
+  /**
+   * The run has ended and nobody could tell whether it posted. The claim is
+   * no longer running, whatever its owner pid says; the next trigger asks
+   * GitHub again by run id.
+   */
+  unconfirmed?: boolean;
   done?: boolean;
   status?: string;
   reviewUrl?: string;
@@ -134,10 +156,9 @@ function hasFinalizedLegacyClaim(key: string): boolean {
   return false;
 }
 
-/** What a claim records about the run that will hold it. */
+/** The run a new claim belongs to. */
 export interface ClaimOptions {
-  /** The gh login the review child posts as, when known. */
-  poster?: string;
+  run?: { runId: string; path: ReviewPath; poster?: string };
 }
 
 export function claimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
@@ -146,8 +167,13 @@ export function claimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
   const ownerId = randomUUID();
   const rec: ClaimRecord = {
     key, claimedAt: nowIso(), ownerPid: process.pid, ownerId,
-    ref: { owner: r.owner, repo: r.repo, pr: r.pr, headSha: r.headSha },
-    ...(opts.poster ? { poster: opts.poster } : {}),
+    ...(opts.run
+      ? {
+          ref: { owner: r.owner, repo: r.repo, pr: r.pr, headSha: r.headSha },
+          runId: opts.run.runId, path: opts.run.path, phase: "claimed" as const,
+          ...(opts.run.poster ? { poster: opts.run.poster } : {}),
+        }
+      : {}),
   };
   try {
     fs.writeFileSync(claimPath(r), JSON.stringify(rec), { flag: "wx", mode: 0o600 });
@@ -159,10 +185,40 @@ export function claimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
   }
 }
 
+/** This process's own claim, or undefined when it no longer holds it. */
+function readOwnClaim(r: ReviewRef): ClaimRecord | undefined {
+  const ownerId = activeOwners.get(reviewClaimKey(r));
+  if (!ownerId) return undefined;
+  try {
+    const rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
+    return rec.ownerId === ownerId ? rec : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Archive a completed claim and atomically claim the same SHA again. The
- * caller asks GitHub first when the claim is interrupted (see
- * finalizeInterruptedReview): this only checks what the file says.
+ * Record how far this process's run got, before it takes the step. Throws
+ * when the write fails: a run must not post past a phase it could not record.
+ */
+export function setRunPhase(r: ReviewRef, phase: RunPhase): void {
+  const rec = readOwnClaim(r);
+  if (!rec) throw new Error(`review claim ${reviewClaimKey(r)} is no longer held`);
+  fs.writeFileSync(claimPath(r), JSON.stringify({ ...rec, phase }), { mode: 0o600 });
+}
+
+/** This process's run ended and GitHub could not say whether it posted. */
+export function markReviewUnconfirmed(r: ReviewRef): void {
+  const rec = readOwnClaim(r);
+  if (!rec) return;
+  fs.writeFileSync(claimPath(r), JSON.stringify({ ...rec, unconfirmed: true }), { mode: 0o600 });
+  activeOwners.delete(reviewClaimKey(r));
+}
+
+/**
+ * Archive a completed claim and atomically claim the same SHA again. This
+ * only checks what the file says; a claim with a run id is settled with
+ * GitHub first (settleRunClaim).
  */
 export function forceClaimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
   const p = claimPath(r);
@@ -173,12 +229,11 @@ export function forceClaimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean
     return claimReview(r, opts);
   }
   // An unfinalized claim normally belongs to a review that is still running and
-  // must not be stolen. One whose owner process is gone is an interrupted run:
-  // nothing will ever finalize it, and the startup sweep only releases it at
-  // the next restart, so without this a forced rerun stays locked out. It still
-  // waits out INTERRUPTED_TAKEOVER_MIN_AGE_MS so the orphaned child cannot post
-  // a second review alongside the rerun.
-  if (rec.done !== true && !(isInterrupted(rec) && isForceable(rec, Date.now()))) return false;
+  // must not be stolen. A claim from an older build (no run id) whose owner is
+  // gone is taken over on age alone: INTERRUPTED_TAKEOVER_MIN_AGE_MS outlasts
+  // its orphaned child. A claim with a run id is settled by asking GitHub
+  // (settleRunClaim) and never taken over here.
+  if (rec.done !== true && !(!rec.runId && ownerGone(rec) && isForceable(rec, Date.now()))) return false;
   const archive = path.join(
     reviewsDir(),
     `${reviewClaimKey(r)}.history.${Date.now()}.${process.pid}.json`,
@@ -214,28 +269,22 @@ function writeFinalized(p: string, rec: ClaimRecord, info: FinalizeInfo): void {
 }
 
 export function finalizeReview(r: ReviewRef, info: FinalizeInfo): void {
-  const p = claimPath(r);
-  const key = reviewClaimKey(r);
-  const ownerId = activeOwners.get(key);
-  if (!ownerId) return;
-  let rec: ClaimRecord;
-  try {
-    rec = JSON.parse(fs.readFileSync(p, "utf8")) as ClaimRecord;
-  } catch {
-    return;
-  }
-  if (rec.ownerId !== ownerId) return;
-  writeFinalized(p, rec, info);
-  activeOwners.delete(key);
+  const rec = readOwnClaim(r);
+  if (!rec) return;
+  writeFinalized(claimPath(r), rec, info);
+  activeOwners.delete(reviewClaimKey(r));
 }
 
+/** What GitHub says about one run, asked by its run id. */
+export type RunOutcome = { kind: "found"; state: string } | { kind: "none" } | { kind: "unknown" };
+
 /**
- * Record an interrupted run's claim as reviewed, once GitHub showed the
- * review it posted before its gateway died. Only the claim that was read
- * (same `claimedAt`) and only while its owner is still gone. Returns whether
- * it wrote.
+ * Settle the claim of a run this process does not hold, once GitHub answered
+ * for it: found records the commit as reviewed, none removes the claim,
+ * unknown marks it unconfirmed. Only the claim of that same run is touched.
+ * Returns whether it wrote.
  */
-export function finalizeInterruptedReview(r: ReviewRef, claimedAt: string, info: FinalizeInfo): boolean {
+export function settleRunClaim(r: ReviewRef, runId: string, outcome: RunOutcome, info: { reviewUrl?: string } = {}): boolean {
   const p = claimPath(r);
   let rec: ClaimRecord;
   try {
@@ -243,8 +292,10 @@ export function finalizeInterruptedReview(r: ReviewRef, claimedAt: string, info:
   } catch {
     return false;
   }
-  if (rec.claimedAt !== claimedAt || !isInterrupted(rec)) return false;
-  writeFinalized(p, rec, info);
+  if (rec.done === true || rec.runId !== runId) return false;
+  if (outcome.kind === "found") writeFinalized(p, rec, { status: outcome.state, reviewUrl: info.reviewUrl });
+  else if (outcome.kind === "none") fs.rmSync(p, { force: true });
+  else if (rec.unconfirmed !== true) fs.writeFileSync(p, JSON.stringify({ ...rec, unconfirmed: true }), { mode: 0o600 });
   return true;
 }
 
@@ -271,23 +322,29 @@ export function readFinalizedReview(r: ReviewRef): FinalizedReview | undefined {
 }
 
 /**
- * How long an interrupted claim must sit before a forced rerun may take it
- * over. A review child started by a build without process-leash was not
- * killed with the gateway: after a hard kill it was reparented and could
- * still post to GitHub until its own 20-minute budget ran out. With the leash
- * it stops within seconds of the gateway; the wait is kept for children from
- * older builds, and a takeover also asks GitHub first (see the runner).
+ * How long an interrupted legacy claim must sit before it is asked about or
+ * taken over. Legacy mra posts by itself, and a child left running by a
+ * gateway that died could still post until its own 20-minute budget ran out.
+ * A protocol run has no such wait: only the gateway posts, and it is gone.
  */
 export const INTERRUPTED_TAKEOVER_MIN_AGE_MS = 20 * 60 * 1000;
 
 /**
- * Where one review of one commit stands. `interrupted` means the owner process
- * is gone; it becomes `forceable` once the orphaned child can no longer post.
+ * Where one review of one commit stands.
+ *
+ * `unsettled`: a run with a run id whose outcome nobody recorded, because it
+ * ended unconfirmed or its gateway died. It is `ready` once GitHub's answer
+ * is final: always for a protocol run or an unconfirmed one, and for a legacy
+ * run cut off by a dead gateway once INTERRUPTED_TAKEOVER_MIN_AGE_MS passed.
+ *
+ * `interrupted`: a claim from an older build, with no run id, whose owner is
+ * gone. It becomes `forceable` on age alone.
  */
 export type ReviewClaimState =
   | { kind: "none" }
   | { kind: "running"; claimedAt: string }
-  | { kind: "interrupted"; claimedAt: string; forceable: boolean; poster?: string }
+  | { kind: "unsettled"; run: ReviewRun; ready: boolean }
+  | { kind: "interrupted"; claimedAt: string; forceable: boolean }
   | { kind: "finalized"; prior: FinalizedReview };
 
 export function readReviewClaimState(r: ReviewRef, now: number = Date.now()): ReviewClaimState {
@@ -299,9 +356,20 @@ export function readReviewClaimState(r: ReviewRef, now: number = Date.now()): Re
   } catch {
     return { kind: "none" };
   }
-  if (!isInterrupted(rec)) return { kind: "running", claimedAt: rec.claimedAt };
+  const run = runOf(rec);
+  if (run) {
+    if (rec.unconfirmed === true) return { kind: "unsettled", run, ready: true };
+    if (!ownerGone(rec)) return { kind: "running", claimedAt: rec.claimedAt };
+    return { kind: "unsettled", run, ready: run.path === "protocol" || isForceable(rec, now) };
+  }
+  if (!ownerGone(rec)) return { kind: "running", claimedAt: rec.claimedAt };
+  return { kind: "interrupted", claimedAt: rec.claimedAt, forceable: isForceable(rec, now) };
+}
+
+function runOf(rec: ClaimRecord): ReviewRun | undefined {
+  if (!rec.runId || !rec.ref || (rec.path !== "protocol" && rec.path !== "legacy")) return undefined;
   return {
-    kind: "interrupted", claimedAt: rec.claimedAt, forceable: isForceable(rec, now),
+    runId: rec.runId, path: rec.path, phase: rec.phase ?? "claimed", ref: rec.ref, claimedAt: rec.claimedAt,
     ...(rec.poster ? { poster: rec.poster } : {}),
   };
 }
@@ -311,7 +379,7 @@ export function readReviewClaimState(r: ReviewRef, now: number = Date.now()): Re
  * A claim without a pid (written by an older build) counts as live: taking it
  * over on a guess could duplicate a review that is still posting.
  */
-function isInterrupted(rec: ClaimRecord): boolean {
+function ownerGone(rec: ClaimRecord): boolean {
   if (rec.done === true) return false;
   if (!rec.ownerPid || rec.ownerPid <= 0) return false;
   try {
@@ -329,14 +397,10 @@ function isForceable(rec: ClaimRecord, now: number): boolean {
 }
 
 export function releaseReview(r: ReviewRef): void {
-  const key = reviewClaimKey(r);
-  const ownerId = activeOwners.get(key);
-  if (!ownerId) return;
+  if (!readOwnClaim(r)) return;
   try {
-    const rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
-    if (rec.ownerId !== ownerId) return;
     fs.rmSync(claimPath(r), { force: true });
-    activeOwners.delete(key);
+    activeOwners.delete(reviewClaimKey(r));
   } catch {
     /* best-effort */
   }
@@ -351,43 +415,29 @@ export function isReviewDone(r: ReviewRef): boolean {
   }
 }
 
-/** An orphaned claim's run, as the startup sweep asks GitHub about it. */
-export interface OrphanedRun {
-  ref: { owner: string; repo: string; pr: number; headSha: string };
-  /** The login its review child posted as; absent when the run never learned it. */
-  poster?: string;
-  claimedAt: string;
-}
-
-/** `null`: GitHub holds no review from the run. `undefined`: no answer. */
-export type OrphanReviewLookup = (run: OrphanedRun) => Promise<{ state: string } | null | undefined>;
-
 /**
- * Self-heal orphaned review claims (B). A claim that was created but never
- * finalized (`done !== true`) is the signature of a gateway that
- * crashed/restarted mid-review: the awaiting process died, finalizeReview
- * never ran, and the lingering claim would otherwise make a re-`:cr:` falsely
- * report "already reviewed" instead of re-reviewing.
+ * Self-heal review claims left by a gateway that crashed or restarted
+ * mid-review (B): claimed, never finalized, so a re-`:cr:` would otherwise
+ * report "already reviewed" or "running" forever. Run at startup. Finalized
+ * claims (`done:true`) are always kept: they are the idempotency record of a
+ * completed review.
  *
- * Run at startup, when ALL non-finalized claims belong to a now-dead previous
- * instance. We still gate on `staleMs` — it MUST exceed the longest a real
- * review can run (on-demand PKB build + debate) so an orphaned mra that is
- * still finishing (and may yet post to GitHub) isn't released out from under
- * it, which would risk a duplicate review. Finalized claims (`done:true`) are
- * always kept — they are the idempotency record of a completed review.
+ * A claim with a run id is settled by asking GitHub about that run
+ * (`reconcile`): found records the commit as reviewed, none releases the
+ * claim, no answer marks it unconfirmed so the next trigger asks again. A
+ * legacy run cut off by its gateway is asked only once older than `staleMs`,
+ * which exceeds the longest a review can run, so an orphaned mra cannot post
+ * after the answer. A protocol run is asked at once: only the gateway posts.
  *
- * Before releasing, it asks GitHub (`findReview`) whether the run posted
- * before it was cut off: a review found there finalizes the claim, no answer
- * keeps it for the next startup. A claim written by an older build records
- * neither the commit nor the poster and is released on age alone, as before.
- *
- * Returns the number of claims released. Best-effort: unreadable files are
- * treated as orphaned; a file that vanishes mid-sweep is skipped, never fatal.
+ * A claim from an older build (no run id) is released on age alone, as
+ * before: `staleMs`. Returns the number of claims released. Best-effort:
+ * unreadable files are treated as old-build orphans; a file that vanishes
+ * mid-sweep is skipped, never fatal.
  */
 export async function recoverReviewClaims(
   staleMs: number,
   onWarn: (msg: string) => void,
-  findReview: OrphanReviewLookup,
+  reconcile: (run: ReviewRun) => Promise<RunOutcome>,
 ): Promise<number> {
   let dir: string;
   try {
@@ -412,12 +462,8 @@ export async function recoverReviewClaims(
       record = undefined; // unreadable / malformed — treat as a non-finalized orphan
     }
     if (record?.done === true) continue; // completed review — keep (idempotency record)
-    if (record?.ownerPid && record.ownerPid > 0) {
-      try {
-        process.kill(record.ownerPid, 0);
-        continue; // another live gateway still owns this review
-      } catch { /* owner exited; age gate below still applies */ }
-    }
+    const unconfirmed = record?.unconfirmed === true;
+    if (!unconfirmed && record && !ownerGone(record) && record.ownerPid) continue; // another live gateway still owns it
     let ageMs: number;
     try {
       // clamp to 0 against sub-ms / future-skew, mirroring recoverIssueClaims
@@ -425,24 +471,24 @@ export async function recoverReviewClaims(
     } catch {
       continue; // vanished between listing and stat — skip, don't abort the sweep
     }
-    if (ageMs < staleMs) continue; // too recent — an orphaned mra may still be finishing
-    if (record?.ref) {
-      const found = await findReview({ ref: record.ref, poster: record.poster, claimedAt: record.claimedAt })
-        .catch(() => undefined);
-      if (found === undefined) {
-        onWarn(`kept orphaned review claim ${name}: could not tell whether its run posted`);
-        continue;
+    const run = record ? runOf(record) : undefined;
+    if (run && record) {
+      if (!unconfirmed && run.path === "legacy" && ageMs < staleMs) continue;
+      const outcome = await reconcile(run).catch((): RunOutcome => ({ kind: "unknown" }));
+      try {
+        settleRunClaim(run.ref, run.runId, outcome);
+      } catch {
+        continue; // concurrent removal / permission — skip, don't abort the sweep
       }
-      if (found) {
-        try {
-          writeFinalized(p, record, { status: found.state });
-          onWarn(`orphaned review claim ${name} had posted before its gateway stopped — recorded as reviewed`);
-        } catch {
-          /* concurrent removal / permission — skip, don't abort the sweep */
-        }
-        continue;
+      if (outcome.kind === "found") onWarn(`review claim ${name}: its run had posted before its gateway stopped — recorded as reviewed`);
+      else if (outcome.kind === "unknown") onWarn(`kept review claim ${name} as unconfirmed: GitHub could not say whether its run posted`);
+      else {
+        released += 1;
+        onWarn(`released review claim ${name}: GitHub holds no review from its run — PR can be re-reviewed`);
       }
+      continue;
     }
+    if (ageMs < staleMs) continue; // too recent — an orphaned mra may still be finishing
     try {
       fs.rmSync(p, { force: true });
       released += 1;
