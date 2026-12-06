@@ -31,11 +31,14 @@ export type UninstallAction =
   | { kind: "delete"; foreignJob?: string }
   | { kind: "bootout-then-delete" };
 
-/** Rows shared by stop and restart: unknown and foreign refuse before anything else. */
+/**
+ * Rows shared by stop and restart: an unknown or foreign job refuses first.
+ * Proc is read only where a decision depends on it, so a job launchd runs is
+ * still stopped or restarted when runtime.json cannot be verified.
+ */
 function refusal(o: Observation): Refusal | undefined {
   if (o.job.kind === "unknown") return "unknown";
   if (o.job.kind === "loaded" && o.job.owner === "foreign") return "foreign-job";
-  if (o.proc.kind === "unknown") return "unknown";
   return undefined;
 }
 
@@ -48,6 +51,7 @@ export function decideStop(o: Observation): StopAction {
   const refused = refusal(o);
   if (refused) return { kind: "refuse", outcome: refused };
   if (o.job.kind === "loaded") return { kind: "bootout" };
+  if (o.proc.kind === "unknown") return { kind: "refuse", outcome: "unknown" };
   const proc = gateway(o);
   if (proc?.supervised === "launchd") return { kind: "report", outcome: "stopping" };
   if (proc) return { kind: "sigterm", proc };
@@ -57,7 +61,14 @@ export function decideStop(o: Observation): StopAction {
 export function decideRestart(o: Observation): RestartAction {
   const refused = refusal(o);
   if (refused) return { kind: "refuse", outcome: refused };
-  if (o.job.kind === "loaded") return { kind: "kickstart" };
+  if (o.job.kind === "loaded") {
+    // kickstart -k replaces launchd's own process. For a job with none (after
+    // crashes, or throttled) it starts one, which is safe only when no other
+    // gateway is recorded.
+    if (o.job.pid !== undefined || o.proc.kind === "none" || o.proc.kind === "foreign") return { kind: "kickstart" };
+    return { kind: "refuse", outcome: o.proc.kind === "gateway" && o.proc.supervised === null ? "standalone-running" : "unknown" };
+  }
+  if (o.proc.kind === "unknown") return { kind: "refuse", outcome: "unknown" };
   const proc = gateway(o);
   if (proc?.supervised === "launchd") return { kind: "refuse", outcome: "stopping" };
   if (o.plist === "ours") return proc ? { kind: "refuse", outcome: "standalone-running" } : { kind: "bootstrap" };

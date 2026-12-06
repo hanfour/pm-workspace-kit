@@ -42,8 +42,8 @@ const SPEC = {
   stop(o: Observation): string {
     if (o.job.kind === "unknown") return "refuse unknown";
     if (foreignJob(o)) return "refuse foreign-job";
-    if (o.proc.kind === "unknown") return "refuse unknown";
     if (loaded(o)) return "bootout";
+    if (o.proc.kind === "unknown") return "refuse unknown";
     if (gw(o)?.supervised === "launchd") return "report stopping";
     if (gw(o)) return "sigterm";
     return "report not-running";
@@ -51,8 +51,10 @@ const SPEC = {
   restart(o: Observation): string {
     if (o.job.kind === "unknown") return "refuse unknown";
     if (foreignJob(o)) return "refuse foreign-job";
+    if (o.job.kind === "loaded" && (o.job.pid !== undefined || o.proc.kind === "none" || o.proc.kind === "foreign")) return "kickstart";
+    if (loaded(o) && gw(o)?.supervised === null) return "refuse standalone-running";
+    if (loaded(o)) return "refuse unknown";
     if (o.proc.kind === "unknown") return "refuse unknown";
-    if (loaded(o)) return "kickstart";
     if (gw(o)?.supervised === "launchd") return "refuse stopping";
     if (o.plist === "ours" && gw(o)) return "refuse standalone-running";
     if (o.plist === "ours") return "bootstrap";
@@ -137,8 +139,13 @@ for (const [command, decide] of Object.entries(COMMANDS)) {
         if (o.job.kind === "unknown" || foreignJob(o)) {
           assert.deepEqual(e, { launchd: [], signals: [], spawns: 0 }, "never act on an unknown or foreign job");
         }
-        if (o.proc.kind === "unknown" && command !== "uninstall") {
-          assert.deepEqual(e, { launchd: [], signals: [], spawns: 0 }, "never act on an unknown process");
+        if (o.proc.kind === "unknown") {
+          assert.equal(e.signals.length + e.spawns, 0, "never signal or start beside an unknown process");
+          assert.ok(!e.launchd.includes("bootstrap"), "never bootstrap beside an unknown process");
+        }
+        if (e.launchd.includes("kickstart") && o.job.kind === "loaded" && o.job.pid === undefined) {
+          // launchd starts a process for a job without one: only safe when no other gateway is recorded.
+          assert.ok(o.proc.kind === "none" || o.proc.kind === "foreign", "kickstart a pid-less job only with no other gateway");
         }
         for (const pid of e.signals) {
           assert.ok(o.proc.kind === "gateway" && o.proc.pid === pid, "only a confirmed gateway pid is signalled");

@@ -8,7 +8,7 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
-## [Unreleased] — Gateway service commands decide from what they observe
+## [Unreleased] — Gateway service commands tell the truth and decide from what they observe
 
 ### Fixed
 
@@ -18,15 +18,6 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 - **`launchctl print` exit 113 alone means "not loaded".** 112 (no such domain), 64 (bad argument) and other exits were taken as "not loaded"; they are now "could not tell".
 - **`activate` reports `activated` only when the new process reports the new release**, and judges whether launchd runs `releases/current` from the loaded job's arguments, not the plist on disk. When `current` already names the release but the gateway runs another one, it restarts instead of returning `already-current`. When `restart` refuses, it puts the links back and reports `refused`. After a failed start it rolls back without a restart when the previous release is still ready.
 - **The gateway records its own process start time as `startedAt`**, which `ps` also reports, so commands can tell it from a later process with the same pid.
-
-### Added
-
-- **One command at a time.** The commands above hold `~/.pmk/gateway/control.lock` (pid and start time) for their whole run, including `activate`'s restarts and recovery. A second command refuses with the holder's pid; a lock whose holder no longer runs is replaced, and the command says so.
-
-## [Unreleased] — Gateway operations output tells the truth
-
-### Fixed
-
 - **Tests can no longer change the live launchd service.** launchd ignores `$HOME`, so a test with an isolated home still reaches the operator's real `com.pmk.gateway` when it ends up with the real dependencies. On 2026-12-06 a test written against a newer `stop` signature ran against the old one, its injected fakes were dropped, and `launchctl bootout` took the production gateway down. Inside a `node --test` process, PMK now refuses every launchctl subcommand but `print`, any signal but the signal-0 probe from `stop` and `restart`, and starting a detached gateway. A test fails if a new file names launchctl as a command.
 - **No hint says `bootout && bootstrap` any more.** Run back to back, `bootout` returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down. `install-service` now checks with `launchctl print` (read-only) whether the service is loaded after writing the plist. When it is, or when `print` does not answer, it says `kickstart` will not pick up the change and prints the steps: `bootout`, wait until `launchctl print` reports the service is not found, then `bootstrap` (retry on `Input/output error`). `activate`'s links-only note, the onboarding guide and the release-dir spec and plan say the same.
 - **The plist sets `ExitTimeOut` 60 s, and the drain fits inside it.** Measured with `launchctl print`: launchd loads an unset ExitTimeOut as 5 s, so every stop, restart and activate killed the gateway 5 s into its 90 s drain, and it loads any value above 60 as 60. Under launchd the drain is now 50 s and a timer forces the exit at 58 s; a standalone gateway keeps its 90 s drain, and `stop`/`restart` still wait 95 s for it. `activate` waits up to 90 s for `ready`, so a normal drain is not judged a failed start and rolled back. An installed service picks up the new plist only after `install-service --force` and one reload of the LaunchAgent.
@@ -34,6 +25,7 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ### Added
 
+- **One command at a time.** The commands above hold `~/.pmk/gateway/control.lock` (pid and start time) for their whole run, including `activate`'s restarts and recovery. A second command refuses with the holder's pid; a lock whose holder no longer runs is replaced, and the command says so.
 - **The gateway records which release it runs** in `runtime.json` (`release`).
 - **`gateway status` shows the phase and the running release** next to the release `current` names, with one warning line pointing at `pmk gateway doctor` when they differ. `status --json` prints `level`, `pid`, `phase`, `supervised`, `serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release` (`running`, `current`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`. `status` still always exits 0.
 - **`gateway doctor` `service-definition` check** warns when the definition launchd loaded differs from the plist on disk (program arguments, environment variable names, exit timeout), and when the plist or the `launchctl print` output cannot be read. It only runs `launchctl print`.

@@ -194,7 +194,7 @@ service can be loaded but not live if launchd is between restart attempts.
 | Observed | Values |
 |---|---|
 | **Job** (`launchctl print`, 5 s timeout) | `absent` (exit 113, "Could not find service"); `loaded` from our plist or from another one (*foreign*), with its program arguments and pid; `unknown` (any other exit, a timeout, output that does not parse) |
-| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and started within 2 s of the recorded start time); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read) |
+| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and started within 2 s of the recorded start time); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read, or the pid runs a gateway that started at another time than recorded; never signalled, and nothing starts beside it) |
 | **Plist** | `~/Library/LaunchAgents/com.pmk.gateway.plist` exists or not |
 
 Each command changes launchd at most once, and never runs `bootout` and
@@ -287,8 +287,9 @@ pmk gateway stop
 
 | Observed | What it does | Outcome (exit) |
 |---|---|---|
-| Job unknown, Job foreign, or Proc unknown | nothing | `unknown` / `foreign-job` (1) |
+| Job unknown or Job foreign | nothing | `unknown` / `foreign-job` (1) |
 | Job loaded from our plist | `launchctl bootout` once; waits until launchd no longer lists the job and the gateway it ran has exited | `stopped` (0); `stopping` (1) if not both within 70 s; `failed` (1) if bootout failed and launchd still lists the job; `standalone-running` (1) if a standalone gateway still runs |
+| Job absent, Proc unknown | nothing | `unknown` (1) |
 | Job absent, a launchd gateway still exiting | nothing | `stopping` (1) |
 | Job absent, a standalone gateway | `SIGTERM`; waits up to 95 s for it to exit (it drains for up to 90 s; a timer forces the exit at 94 s) | `stopped` (0) or `still-running` (1) |
 | Job absent, no gateway | nothing | `not-running` (0) |
@@ -310,8 +311,10 @@ pmk gateway restart
 
 | Observed | What it does | Outcome (exit) |
 |---|---|---|
-| Job unknown, Job foreign, or Proc unknown | nothing | `unknown` / `foreign-job` (1) |
+| Job unknown or Job foreign | nothing | `unknown` / `foreign-job` (1) |
+| Job loaded from our plist with no pid, and a standalone gateway or an unverified process | nothing: launchd would start a second gateway | `standalone-running` / `unknown` (1) |
 | Job loaded from our plist | `launchctl kickstart -k` once; waits up to 90 s, also when kickstart reported an error | `restarted` (0); `not-ready` (1), saying whether the old process still runs and is ready |
+| Job absent, Proc unknown | nothing | `unknown` (1) |
 | Job absent, a launchd gateway still exiting | nothing | `stopping` (1): wait for `status` to show no process |
 | Job absent, plist installed, a standalone gateway | nothing: starting launchd beside it would run two bots | `standalone-running` (1): `stop` it first |
 | Job absent, plist installed, no gateway | `launchctl bootstrap` once; waits up to 90 s | `restarted` (0); `not-ready` (1); `failed` (1) if bootstrap failed and launchd still does not list the job (on `Input/output error` the job was still unloading: run `restart` again) |

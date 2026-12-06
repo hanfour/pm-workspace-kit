@@ -59,9 +59,14 @@ describe("Proc from runtime.json and ps", () => {
     assert.equal(p.kind === "gateway" && p.release, "r");
   });
 
-  it("alive but another command or another start time (pid reuse): foreign", () => {
+  it("alive but running another command (pid reuse): foreign, so no gateway is recorded", () => {
     assert.equal(procFrom({ kind: "ok", state }, ps({ kind: "running", startMs: 1_000_000, command: "vim" })).kind, "foreign");
-    assert.equal(procFrom({ kind: "ok", state }, ps({ kind: "running", startMs: 1_004_000, command: "/n /e gateway start" })).kind, "foreign");
+  });
+
+  it("a gateway that started at another time than recorded: unknown, never treated as no gateway", () => {
+    const p = procFrom({ kind: "ok", state }, ps({ kind: "running", startMs: 1_004_000, command: "/n /e gateway start" }));
+    assert.equal(p.kind, "unknown");
+    assert.match(p.kind === "unknown" ? p.reason : "", /runs a gateway that started at/);
   });
 
   it("ps cannot answer: unknown", () => {

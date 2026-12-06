@@ -21,6 +21,7 @@ export type Proc =
       supervised: "launchd" | null;
       release?: string;
     }
+  /** runtime.json's pid now runs something other than a gateway: no gateway is recorded. */
   | { kind: "foreign"; pid: number }
   | { kind: "unknown"; reason: string };
 
@@ -80,8 +81,15 @@ export function procFrom(read: RunStateRead, ps: (pid: number) => PsResult): Pro
   const seen = ps(s.pid);
   if (seen.kind === "gone") return { kind: "none" };
   if (seen.kind === "failed") return { kind: "unknown", reason: `ps could not check pid ${s.pid}: ${seen.reason}` };
-  if (!GATEWAY_START.test(seen.command) || Math.abs(seen.startMs - s.startedAt) > SAME_START_MS) {
-    return { kind: "foreign", pid: s.pid };
+  if (!GATEWAY_START.test(seen.command)) return { kind: "foreign", pid: s.pid };
+  if (Math.abs(seen.startMs - s.startedAt) > SAME_START_MS) {
+    // A gateway, but not provably the one runtime.json recorded (pid reuse by
+    // another gateway, or a record from a build that stamped startedAt late).
+    // Not signalled, and nothing starts beside it.
+    return {
+      kind: "unknown",
+      reason: `pid ${s.pid} runs a gateway that started at ${new Date(seen.startMs).toISOString()}, not at runtime.json's ${new Date(s.startedAt).toISOString()}`,
+    };
   }
   return {
     kind: "gateway",

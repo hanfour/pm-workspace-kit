@@ -24,8 +24,9 @@ Proc  = none                           no runtime.json, or its pid is not alive
       | gateway { pid, startedAt, phase, supervised, release? }
                                        runtime.json pid alive AND `ps -o lstart=,command=` shows it runs
                                        `gateway start` and started within 2 s of runtime.json startedAt
-      | foreign { pid }                pid alive but ps shows another command or start time (pid reuse)
-      | unknown                        runtime.json exists but cannot be read or parsed
+      | foreign { pid }                pid alive but ps shows a command other than `gateway start` (pid reuse)
+      | unknown                        runtime.json cannot be read or parsed, ps cannot answer, or the pid
+                                       runs `gateway start` but started at another time than recorded
 
 Plist = ours                           ~/Library/LaunchAgents/com.pmk.gateway.plist exists
       | none
@@ -35,7 +36,7 @@ Measured `launchctl print` exits on macOS: 113 for a label not loaded (`Could no
 
 `Job.loaded` is **ours** when `path` equals the installed plist path, **foreign** otherwise (another HOME, a test, a second checkout).
 
-`Proc.foreign` is treated as `none` for every decision, and is never signalled. `Proc.unknown` refuses every action, like `Job.unknown`.
+`Proc.foreign` is treated as `none` for every decision, and is never signalled. `Proc.unknown` is never signalled and nothing is started beside it. A job launchd runs is still stopped or restarted through launchd when Proc is unknown: launchd acts on its own process, so runtime.json is not needed there.
 
 Job `args` decide whether launchd runs `releases/current`: the plist on disk can differ from what launchd loaded until a reload.
 
@@ -68,8 +69,8 @@ Each row is checked top to bottom; the first that matches decides. "Refuse" chan
 |---|---|---|
 | Job unknown | refuse | `unknown` (1) |
 | Job loaded, foreign | refuse | `foreign-job` (1) |
-| Proc unknown | refuse | `unknown` (1) |
 | Job loaded, ours | bootout once; wait until Job absent AND the gateway process observed before the action has exited | `stopped` (0) · either not true at deadline: `stopping` (1) · bootout failed and Job still loaded: `failed` (1) · Job absent but a standalone gateway still runs: `standalone-running` (1) |
+| Proc unknown | refuse | `unknown` (1) |
 | Job absent, Proc gateway supervised by launchd | none (launchd is unloading it) | `stopping` (1) |
 | Job absent, Proc gateway standalone | SIGTERM; wait for exit | `stopped` (0) · `still-running` (1) |
 | Job absent, Proc none | none | `not-running` (0) |
@@ -80,8 +81,10 @@ Each row is checked top to bottom; the first that matches decides. "Refuse" chan
 |---|---|---|
 | Job unknown | refuse | `unknown` (1) |
 | Job loaded, foreign | refuse | `foreign-job` (1) |
-| Proc unknown | refuse | `unknown` (1) |
+| Job loaded, ours, no pid, Proc gateway standalone | refuse: launchd would start a second gateway beside it | `standalone-running` (1) |
+| Job loaded, ours, no pid, Proc gateway (launchd) or unknown | refuse: cannot confirm no other gateway runs | `unknown` (1) |
 | Job loaded, ours | kickstart -k once; wait for readiness until the deadline, also when the kickstart call errored or timed out | `restarted` (0) · `not-ready` (1), which says whether the old process is still running and ready |
+| Proc unknown | refuse | `unknown` (1) |
 | Job absent, Proc gateway supervised by launchd | refuse (launchd is still unloading it) | `stopping` (1) |
 | Job absent, Plist ours, Proc gateway standalone | refuse: starting launchd beside it would run two bots | `standalone-running` (1) |
 | Job absent, Plist ours, Proc none | bootstrap once; wait for readiness | `restarted` (0) · `not-ready` (1) · bootstrap failed and Job still absent: `failed` (1) |
@@ -125,7 +128,7 @@ It does not wait for readiness; it says `pmk gateway status` shows when the gate
 ## Guarantees, checked against the tables
 
 1. **Never down without saying so.** The actions that stop the service are `stop` and `uninstall` (asked for), `kickstart -k` (launchd starts the job again itself), and the standalone restart, which says before it stops the process how to start it if interrupted. No command boots out and then depends on its own bootstrap.
-2. **Never two bots.** launchd is started (bootstrap) only when Proc is none; a standalone process is spawned only when Job is absent, Plist is none and the old process is confirmed gone.
+2. **Never two bots.** launchd is started (bootstrap, or kickstart of a job with no pid) only when no other gateway is recorded; a standalone process is spawned only when Job is absent, Plist is none and the old process is confirmed gone.
 3. **No false success.** `stopped`, `restarted`, `loaded` and `uninstalled` are reported only from observation.
 4. **Interrupt-safe.** Each command makes at most one launchd change, so an interrupt leaves an observable state, which `status` and `doctor` report.
 5. **Never someone else's job.** A foreign job and a foreign pid are never acted on.
