@@ -14,24 +14,45 @@ export interface LockDeps {
   self: Holder;
   ps: (pid: number) => PsResult;
   say: (line: string) => void;
+  /** Called before each file operation; tests interleave other commands here. */
+  beforeFs?: (op: string) => void;
 }
 
 export type Locked<T> = { kind: "ran"; value: T } | { kind: "held"; message: string };
 
-function readHolder(file: string): Holder | undefined {
+/** A reclaim guard older than this was left by a command that stopped mid-reclaim. */
+export const RECLAIM_GUARD_STALE_MS = 10_000;
+
+const guardFile = (d: LockDeps) => `${d.file}.reclaim`;
+
+function readText(d: LockDeps, file: string): string | undefined {
+  d.beforeFs?.(`read ${path.basename(file)}`);
   try {
-    const v = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<Holder>;
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function holderIn(text: string | undefined): Holder | undefined {
+  try {
+    const v = JSON.parse(text ?? "") as Partial<Holder>;
     return typeof v.pid === "number" && typeof v.startMs === "number" ? { pid: v.pid, startMs: v.startMs } : undefined;
   } catch {
     return undefined;
   }
 }
 
-function create(d: LockDeps): boolean {
-  fs.mkdirSync(path.dirname(d.file), { recursive: true });
+const isSelf = (d: LockDeps, h: Holder | undefined) => h?.pid === d.self.pid && h.startMs === d.self.startMs;
+
+/** Creates `file` holding this command, only if it does not exist. */
+function createExclusive(d: LockDeps, file: string): boolean {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  d.beforeFs?.(`create ${path.basename(file)}`);
   let fd: number;
   try {
-    fd = fs.openSync(d.file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw error;
@@ -44,6 +65,12 @@ function create(d: LockDeps): boolean {
   return true;
 }
 
+function removeIfSelf(d: LockDeps, file: string): void {
+  if (!isSelf(d, holderIn(readText(d, file)))) return;
+  d.beforeFs?.(`remove ${path.basename(file)}`);
+  fs.rmSync(file, { force: true });
+}
+
 /** The holder is no longer that process: its pid is gone, or now runs something started at another time. */
 function stale(d: LockDeps, h: Holder): boolean {
   const seen = d.ps(h.pid);
@@ -52,36 +79,66 @@ function stale(d: LockDeps, h: Holder): boolean {
   return !sameStart(seen.startMs, h.startMs);
 }
 
-/**
- * Moves the stale lock out of the way. A rename is atomic, so when two
- * commands replace the same stale lock, the one that moved a fresh lock
- * instead puts it back and gives way.
- */
-function setAside(d: LockDeps, stale: Holder): boolean {
-  const aside = `${d.file}.stale-${d.self.pid}`;
+type Reclaim = "replaced" | "taken" | "busy" | "guard-removed";
+
+/** Removes a reclaim guard left more than RECLAIM_GUARD_STALE_MS ago. */
+function removeStaleGuard(d: LockDeps): boolean {
+  let mtimeMs: number;
   try {
-    fs.renameSync(d.file, aside);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-    throw error;
-  }
-  const moved = readHolder(aside);
-  if (moved && (moved.pid !== stale.pid || moved.startMs !== stale.startMs)) {
-    try {
-      fs.linkSync(aside, d.file);
-    } catch {
-      // Someone created a lock meanwhile; theirs stands.
-    }
-    fs.rmSync(aside, { force: true });
+    mtimeMs = fs.statSync(guardFile(d)).mtimeMs;
+  } catch {
     return false;
   }
-  fs.rmSync(aside, { force: true });
+  if (Date.now() - mtimeMs <= RECLAIM_GUARD_STALE_MS) return false;
+  d.beforeFs?.("remove stale guard");
+  fs.rmSync(guardFile(d), { force: true });
   return true;
 }
 
-function release(d: LockDeps): void {
-  const h = readHolder(d.file);
-  if (h && h.pid === d.self.pid && h.startMs === d.self.startMs) fs.rmSync(d.file, { force: true });
+/**
+ * Replaces a stale lock. Reclaims run one at a time under an O_EXCL guard,
+ * and the lock is removed only if it still holds exactly the stale content
+ * read before, so a lock another command took meanwhile is never touched.
+ */
+function reclaim(d: LockDeps, staleText: string): Reclaim {
+  if (!createExclusive(d, guardFile(d))) return removeStaleGuard(d) ? "guard-removed" : "busy";
+  try {
+    if (readText(d, d.file) !== staleText) return "taken";
+    d.beforeFs?.("remove stale lock");
+    fs.rmSync(d.file, { force: true });
+    return createExclusive(d, d.file) ? "replaced" : "taken";
+  } finally {
+    removeIfSelf(d, guardFile(d));
+  }
+}
+
+function acquire(d: LockDeps): Locked<never> | undefined {
+  if (createExclusive(d, d.file)) return undefined;
+  const text = readText(d, d.file);
+  const holder = holderIn(text);
+  if (text === undefined || !holder) {
+    return {
+      kind: "held",
+      message: `${d.file} exists but names no holder; another command may be starting. If no pmk gateway command runs, remove the file and run the command again.`,
+    };
+  }
+  if (!stale(d, holder)) {
+    return { kind: "held", message: `another gateway command (pid ${holder.pid}) is changing the service; nothing was changed. Run this again when it finishes.` };
+  }
+  switch (reclaim(d, text)) {
+    case "replaced":
+      d.say(`replaced a stale control lock left by pid ${holder.pid}, which is no longer running.`);
+      return undefined;
+    case "taken":
+      return { kind: "held", message: `another gateway command took ${d.file} first; nothing was changed. Run this again when it finishes.` };
+    case "busy":
+      return { kind: "held", message: `another gateway command is replacing a stale ${d.file}; nothing was changed. Run this again when it finishes.` };
+    case "guard-removed":
+      return {
+        kind: "held",
+        message: `removed ${guardFile(d)}, left over ${RECLAIM_GUARD_STALE_MS / 1_000} s ago by a command that stopped while replacing a stale lock; nothing was changed. Run this again.`,
+      };
+  }
 }
 
 /**
@@ -90,25 +147,11 @@ function release(d: LockDeps): void {
  * and the replacement is said.
  */
 export async function withControlLock<T>(d: LockDeps, fn: () => Promise<T>): Promise<Locked<T>> {
-  if (!create(d)) {
-    const holder = readHolder(d.file);
-    if (!holder) {
-      return {
-        kind: "held",
-        message: `${d.file} exists but names no holder; another command may be starting. If no pmk gateway command runs, remove the file and run the command again.`,
-      };
-    }
-    if (!stale(d, holder)) {
-      return { kind: "held", message: `another gateway command (pid ${holder.pid}) is changing the service; nothing was changed. Run this again when it finishes.` };
-    }
-    if (!setAside(d, holder) || !create(d)) {
-      return { kind: "held", message: `another gateway command took ${d.file} first; nothing was changed. Run this again when it finishes.` };
-    }
-    d.say(`replaced a stale control lock left by pid ${holder.pid}, which is no longer running.`);
-  }
+  const refused = acquire(d);
+  if (refused) return refused;
   try {
     return { kind: "ran", value: await fn() };
   } finally {
-    release(d);
+    removeIfSelf(d, d.file);
   }
 }
