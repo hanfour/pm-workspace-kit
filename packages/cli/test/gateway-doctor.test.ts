@@ -108,7 +108,8 @@ describe("doctor — config-file check (FR2 #1)", () => {
     fs.writeFileSync(path.join(home, ".pmk", "gateway.json"), '{"version": 1,\n "slack": {', { mode: 0o600 });
     const r = await configFileCheck(buildDoctorContext({ home }));
     assert.equal(r.severity, "fail");
-    assert.match(r.message, /could not be parsed: .*line 2 column/);
+    assert.match(r.message, /could not be parsed: /);
+    assert.match(r.message, jsonParseDetail('{"version": 1,\n "slack": {'));
   });
 
   it("WARNs when mode is not 0600", async () => {
@@ -914,3 +915,13 @@ describe("doctor — DEFAULT_CHECKS shape", () => {
     ]);
   });
 });
+
+/** The message this Node version's JSON parser gives for `text`, as a literal pattern. */
+function jsonParseDetail(text: string): RegExp {
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    return new RegExp((err as Error).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  }
+  throw new Error("expected broken JSON");
+}

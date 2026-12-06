@@ -147,7 +147,7 @@ describe("pmk knowledge from the command line", () => {
 
   const unloadable: Array<[string, string, RegExp]> = [
     ["a reference with both {env} and {cmd}", JSON.stringify({ version: 1, slack: { botToken: { env: "BOT", cmd: "echo x" } } }), /reference cannot have both \{env\} and \{cmd\}/],
-    ["broken JSON", '{"version": 1,\n "slack": {', /line 2 column/],
+    ["broken JSON", '{"version": 1,\n "slack": {', jsonParseDetail('{"version": 1,\n "slack": {')],
   ];
   for (const [name, text, detail] of unloadable) {
     it(`a gateway.json it cannot use is reported with its detail: ${name}`, () => {
@@ -160,3 +160,13 @@ describe("pmk knowledge from the command line", () => {
     });
   }
 });
+
+/** The message this Node version's JSON parser gives for `text`, as a literal pattern. */
+function jsonParseDetail(text: string): RegExp {
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    return new RegExp((err as Error).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  }
+  throw new Error("expected broken JSON");
+}
