@@ -10,6 +10,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased] — Gateway service commands tell the truth and decide from what they observe
 
+### Added
+
+- **Point the gateway at incident-thread channels in seconds.** `knowledge.threadChannels: [{channel, project}]` in gateway.json, read on every use. Add a channel by typing `/pmk admin knowledge channel <project>` in it, or with `pmk knowledge channel add <channel id|message link> --project <p>`; `remove` and `list` (`/pmk admin knowledge channels`) go with it. Adding first reads a thread there and saves only if that works; otherwise it answers with the one missing step (invite the bot, add the scope Slack named, check the channel id). The write changes only that list, atomically, and keeps every other field and `{cmd}`/`{env}` reference as it was.
+- **Capture threads by link, one or many.** `pmk knowledge capture-thread <link>... [--from <file>] [--project <p>]` and `/pmk admin knowledge capture <link>...` answer one line per link: captured with message count and status, or the step that blocks it. The reader pages `conversations.replies` to the end, waits out rate limits (bounded) and says `complete`, `partial` with what is missing, or why the thread is unavailable. Each thread is stored verbatim under `~/.pmk/knowledge/threads/<channel>/<thread-ts>.json` with who wrote each message (person, bot, or this gateway), edits, file names (not contents), a hash per message, and the GitHub PRs, commits, issues and configured identifiers it mentions. `pmk knowledge forget-thread <link>` and `/pmk admin knowledge forget <link>` delete a capture. Nothing answers from these threads yet.
+- **`pmk gateway doctor` has a `setup` section**: every setting still waiting on the operator, each with its exact action. Listed channels the bot cannot read, Slack scopes the listed channels need but the app was not granted, and projects with no repository of that name in the mra workspace. It warns and never fails the run.
+
 ### Fixed
 
 - **An approval POST is bounded like a review POST.** It runs under the leash with a 30 s deadline, so a gateway killed mid-POST cannot leave a `gh` behind that lands a second approval after the reconcile window.
