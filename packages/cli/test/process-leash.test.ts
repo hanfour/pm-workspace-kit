@@ -144,17 +144,19 @@ describe("process groups outlive nothing they belong to", () => {
 
   // The parent's own timer cannot fire while its event loop is stuck; the
   // leash's deadline still bounds the call.
+  const DEADLINE_MS = 4_000;
   it("a leashed call past its deadline is stopped even while the caller hangs, and fails as timed out", { timeout: 25_000 }, async () => {
     const gh = path.join(tmp, "gh");
     fs.writeFileSync(gh, `#!/bin/sh\necho $$ > "$PMK_TEST_GH_PID"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
-    const call = execInGroup(gh, ["api"], { env: { ...process.env, PMK_TEST_GH_PID: pidFile }, timeoutMs: 500, leashed: true });
+    const call = execInGroup(gh, ["api"], { env: { ...process.env, PMK_TEST_GH_PID: pidFile }, timeoutMs: DEADLINE_MS, leashed: true });
     const settled = call.then(() => undefined, (err: unknown) => err);
-    // Start-up can take seconds on a loaded machine; block only once gh runs,
-    // so the block is what keeps the caller's own timers from firing.
-    assert.ok(await waitFor(() => readPid(pidFile) !== undefined, 10_000), "gh started");
+    // The deadline runs from the spawn. gh must start well before it, and the
+    // caller then blocks past it, so the deadline fires while nothing in the
+    // caller can run.
+    assert.ok(await waitFor(() => readPid(pidFile) !== undefined, DEADLINE_MS - 500), "gh started before the deadline");
     const ghPid = readPid(pidFile)!;
 
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_000);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, DEADLINE_MS + 2_000);
 
     assert.equal(alive(ghPid), false, "the deadline stopped gh before the caller's own timer could run");
     const err = await settled;
