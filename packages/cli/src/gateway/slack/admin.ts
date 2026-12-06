@@ -54,6 +54,7 @@ import {
 } from "./admin-shared";
 import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
+import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
 
 // Re-exported for back-compat: slash-command.ts imports the type and the tests
 // import the mention parsers; all three lived here before the domain split.
@@ -116,6 +117,8 @@ async function dispatchAdminSlash(
       return adminAudit(args.actor, rest);
     case "doctor":
       return adminDoctor(args);
+    case "knowledge":
+      return adminKnowledge({ actor: args.actor, tokens: rest, channelId: args.channelId, client: args.knowledgeClient });
     default:
       return {
         text: `:question: 未知的 admin 子指令 \`${head}\`。\n${helpText()}`,
@@ -148,6 +151,7 @@ function helpText(): string {
     "• `/pmk admin admins remove @user`",
     "• `/pmk admin audit [N]` — last N admin actions (default 20)",
     "• `/pmk admin doctor` — live runtime health report",
+    KNOWLEDGE_USAGE,
   ].join("\n");
 }
 

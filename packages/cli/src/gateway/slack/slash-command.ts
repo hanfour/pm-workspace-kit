@@ -2,6 +2,8 @@ import { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
 import { isAdmin } from "../config";
 import { handleAdminSlash } from "./admin";
+import { isInChannelKnowledgeCommand } from "./admin-knowledge";
+import { createKnowledgeWebClient, type KnowledgeWebClient } from "../knowledge-threads/slack-api";
 import type { RuntimeHealthSnapshot } from "./admin";
 import {
   channelCasesDir,
@@ -75,17 +77,25 @@ export interface SlashCommandHandlerOptions {
    * Absent in test setups that don't exercise `admin doctor`.
    */
   getRuntimeHealthSnapshot?: () => RuntimeHealthSnapshot;
+  /** Test seam; defaults to a client on the configured bot token. */
+  knowledgeClient?: () => KnowledgeWebClient;
 }
 
 export class SlashCommandHandler {
   private readonly web: WebClient;
   private readonly config: GatewayConfig;
   private readonly getRuntimeHealthSnapshot?: () => RuntimeHealthSnapshot;
+  private readonly knowledgeClient: () => KnowledgeWebClient;
 
   constructor(opts: SlashCommandHandlerOptions) {
     this.web = opts.web;
     this.config = opts.config;
     this.getRuntimeHealthSnapshot = opts.getRuntimeHealthSnapshot;
+    this.knowledgeClient = opts.knowledgeClient ?? (() => {
+      const token = this.config.slack.botToken;
+      if (!token) throw new Error("no Slack bot token configured");
+      return createKnowledgeWebClient(token);
+    });
   }
 
   /**
@@ -243,20 +253,29 @@ export class SlashCommandHandler {
       // `pmk gateway admin add` — there is no Slack path to grant
       // yourself admin, by design.
       case "admin": {
-        if (scope.kind !== "user") {
+        // `knowledge channel …` is typed in the channel it changes. Its answer
+        // goes to the admin's DM: the bot may not be in that channel yet,
+        // which is often exactly what the answer says.
+        const inChannel = scope.kind !== "user" && isInChannelKnowledgeCommand(tokens);
+        if (scope.kind !== "user" && !inChannel) {
           await reply(":no_entry_sign: `/pmk admin` 只能在 DM 使用。");
           return;
         }
+        const answer = inChannel
+          ? (text: string) => this.web.chat.postMessage({ channel: userId, text })
+          : reply;
         if (!isAdmin(this.config, userId)) {
-          await reply(":lock: 此命令限管理員使用。");
+          await answer(":lock: 此命令限管理員使用。");
           return;
         }
         const result = await handleAdminSlash({
           actor: userId,
           tokens,
+          channelId,
           getRuntimeHealthSnapshot: this.getRuntimeHealthSnapshot,
+          knowledgeClient: this.knowledgeClient,
         });
-        await reply(result.text);
+        await answer(result.text);
         return;
       }
 
