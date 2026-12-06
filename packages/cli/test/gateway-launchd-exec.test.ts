@@ -66,7 +66,7 @@ describe("realDeps.kill inside a test process", () => {
   });
 });
 
-describe("only three files name launchctl as a command", () => {
+describe("only listed files name launchctl as a command", () => {
   const src = path.resolve(__dirname, "..", "src");
   const files = (dir: string): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -76,11 +76,12 @@ describe("only three files name launchctl as a command", () => {
   // A whole string literal that is the command: "launchctl", '/bin/launchctl'.
   // Hint text ("run launchctl bootout ...") is a longer literal and passes.
   const commandLiteral = /(["'`])(?:\/bin\/)?launchctl\1/;
-  // launchd-exec.ts runs it; run-state.ts runs `print` only; ops.ts passes it
-  // to its injected deps, which are realDeps in production.
-  const allowed = new Set(["gateway/launchd-exec.ts", "gateway/run-state.ts", "commands/gateway/ops.ts"]);
+  // launchd-exec.ts runs it; run-state.ts and launchctl.ts run `print` only;
+  // ops.ts passes it to its injected deps, which are realDeps in production.
+  const printOnly = ["gateway/run-state.ts", "gateway/launchctl.ts"];
+  const allowed = new Set(["gateway/launchd-exec.ts", "commands/gateway/ops.ts", ...printOnly]);
 
-  it("launchd-exec.ts, run-state.ts (print) and ops.ts (injected deps)", () => {
+  it("launchd-exec.ts, ops.ts (injected deps) and the print-only files", () => {
     const hits = files(src)
       .map((f) => path.relative(src, f))
       .filter((rel) => !allowed.has(rel))
@@ -88,9 +89,11 @@ describe("only three files name launchctl as a command", () => {
     assert.deepEqual(hits, []);
   });
 
-  it("run-state.ts runs launchctl print and nothing else", () => {
-    const text = fs.readFileSync(path.join(src, "gateway", "run-state.ts"), "utf8");
-    const calls = [...text.matchAll(/["'`]launchctl["'`]\s*,\s*\[\s*["'`](\w+)["'`]/g)].map((m) => m[1]);
-    assert.deepEqual([...new Set(calls)], ["print"]);
-  });
+  for (const rel of printOnly) {
+    it(`${rel} runs launchctl print and nothing else`, () => {
+      const text = fs.readFileSync(path.join(src, rel), "utf8");
+      const calls = [...text.matchAll(/["'`]launchctl["'`]\s*,\s*\[\s*["'`](\w+)["'`]/g)].map((m) => m[1]);
+      assert.deepEqual([...new Set(calls)], ["print"]);
+    });
+  }
 });
