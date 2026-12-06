@@ -29,10 +29,17 @@ describe("launchctl print is read-only and never hangs", () => {
     assert.ok(Date.now() - started < 5000);
   });
 
-  it("a print that exits non-zero means the label is not listed", () => {
+  it("exit 113 (Could not find service) means the label is not listed", () => {
     const r = printService("com.pmk.gateway", 501, { binary: fakeBinary('echo "Could not find service" >&2; exit 113') });
     assert.deepEqual(r, { kind: "not-listed" });
   });
+
+  for (const [code, what] of [[112, "a missing domain"], [64, "a malformed argument"], [1, "any other exit"]] as const) {
+    it(`exit ${code} (${what}) says nothing about the label: failed`, () => {
+      const r = printService("com.pmk.gateway", 501, { binary: fakeBinary(`exit ${code}`) });
+      assert.deepEqual(r, { kind: "failed", reason: `launchctl print exited ${code}` });
+    });
+  }
 
   it("a launchctl that cannot be run is 'failed', not 'not listed'", () => {
     const r = printService("com.pmk.gateway", 501, { binary: path.join(os.tmpdir(), "pmk-no-such-launchctl") });

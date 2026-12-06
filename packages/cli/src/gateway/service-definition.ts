@@ -12,6 +12,8 @@ import { SERVICE_EXIT_TIMEOUT_S, SERVICE_LABEL, installedPlist } from "./run-sta
 export interface ServiceDefinition {
   /** The plist launchd loaded the job from (`launchctl print` only). */
   path?: string;
+  /** The running process (`launchctl print` only; absent while the job runs nothing). */
+  pid?: number;
   programArguments: string[];
   environment: Record<string, string>;
   exitTimeout?: number;
@@ -81,7 +83,14 @@ export function parseLaunchctlPrint(text: string): ServiceDefinition | undefined
   }
   const exit = /^\texit timeout = (\d+)$/m.exec(text);
   const loadedFrom = /^\tpath = (.+)$/m.exec(text)?.[1];
-  return { path: loadedFrom, programArguments: args, environment, exitTimeout: exit ? Number(exit[1]) : undefined };
+  const pid = /^\tpid = (\d+)$/m.exec(text)?.[1];
+  return {
+    path: loadedFrom,
+    ...(pid === undefined ? {} : { pid: Number(pid) }),
+    programArguments: args,
+    environment,
+    exitTimeout: exit ? Number(exit[1]) : undefined,
+  };
 }
 
 /** One description per difference. Names variables, never their values: an operator may keep secrets there. */
