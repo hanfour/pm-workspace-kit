@@ -23,7 +23,7 @@ function ctxWith(config: Record<string, unknown>, runners: Partial<DoctorRunners
       knowledgeReadCheck: async (_token, channel) => {
         seen.push(channel);
         if (channel === "C0999ZZZZ") return { ok: false, failure: { kind: "platform", error: "not_in_channel" } };
-        if (channel === "G0777PRIV") return { ok: false, failure: { kind: "platform", error: "missing_scope", needed: "groups:history" } };
+        if (channel === "G0777PRIV") return { ok: false, failure: { kind: "platform", error: "missing_scope", needed: { known: ["groups:history"], unknown: false } } };
         return { ok: true, checked: "replies" };
       },
       ...runners,

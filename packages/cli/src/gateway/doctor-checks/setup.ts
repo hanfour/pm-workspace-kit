@@ -102,7 +102,8 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
     if (check.ok) continue;
     const f = check.failure;
     // Already listed above with the channels it blocks.
-    if (f.kind === "platform" && f.error === "missing_scope" && f.needed && missingScopes.has(f.needed)) continue;
+    if (f.kind === "platform" && f.error === "missing_scope" && f.needed && !f.needed.unknown
+      && f.needed.known.length > 0 && f.needed.known.every((s) => missingScopes.has(s))) continue;
     items.push(`channel ${channel} (project ${project}): ${operatorStep(f, channel, botName)}`);
   }
   return items;

@@ -61,6 +61,8 @@ async function observe<T>(op: () => Promise<T>): Promise<{ value: T; local: stri
 }
 
 const UNREADABLE = /Slack sent a response that could not be read/;
+/** The SDK reports a body it cannot parse as an ok:false answer with the body as its error, so it is an error this build does not know. */
+const UNKNOWN = /Slack answered with an error this build does not know/;
 
 describe("a Slack response that cannot be read never reaches Slack or admin.log", () => {
   it("channel add: the read check gets truncated JSON", { timeout: 10_000 }, async () => {
@@ -71,8 +73,8 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       assert.equal(r.value.ok, false);
       assert.doesNotMatch(r.value.text, new RegExp(MARKER), r.value.text);
       assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
-      assert.match(r.value.text, UNREADABLE);
-      assert.match(r.adminLog, UNREADABLE);
+      assert.match(r.value.text, UNKNOWN);
+      assert.match(r.adminLog, UNKNOWN);
       assert.match(r.local, new RegExp(MARKER), "the console log keeps the body for the operator");
     } finally {
       slack.close();
@@ -86,7 +88,7 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
       assert.equal(r.value.ok, false);
       assert.doesNotMatch(r.value.text, new RegExp(MARKER), r.value.text);
-      assert.match(r.value.text, UNREADABLE);
+      assert.match(r.value.text, UNKNOWN);
     } finally {
       slack.close();
     }
@@ -106,7 +108,7 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       const reply = r.value.lines.join("\n");
       assert.doesNotMatch(reply, new RegExp(MARKER), reply);
       assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
-      assert.match(reply, /partial \(missing: replies after .*Slack sent a response that could not be read/);
+      assert.match(reply, /partial \(missing: replies after .*Slack answered with an error this build does not know/);
     } finally {
       slack.close();
     }
@@ -120,7 +122,7 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       assert.equal(r.value.ok, false);
       assert.doesNotMatch(r.value.text, new RegExp(MARKER), r.value.text);
       assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
-      assert.match(r.value.text, UNREADABLE);
+      assert.match(r.value.text, UNKNOWN);
     } finally {
       slack.close();
     }
@@ -133,7 +135,7 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
       assert.doesNotMatch(r.value.text, new RegExp(MARKER), r.value.text);
       assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
-      assert.match(r.value.text, UNREADABLE);
+      assert.match(r.value.text, UNKNOWN);
     } finally {
       slack.close();
     }
@@ -145,18 +147,62 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
     try {
       const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
       assert.doesNotMatch(r.value.text, new RegExp(MARKER), r.value.text);
-      assert.match(r.value.text, /the Slack app lacks a scope Slack did not name/);
+      assert.match(r.value.text, /the Slack app lacks scopes this build does not know \(see the local log\)/);
     } finally {
       slack.close();
     }
   });
 
-  it("an unknown but code-shaped error is quoted verbatim", { timeout: 10_000 }, async () => {
+  it("a scope-shaped name that is not a known Slack scope stays off Slack and admin.log", { timeout: 10_000 }, async () => {
     writeConfig();
-    const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: "team_is_on_fire" })));
+    const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: "missing_scope", needed: "private:thread:text" })));
     try {
       const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
-      assert.equal(r.value.text, "not added: Slack answered `team_is_on_fire`");
+      assert.doesNotMatch(r.value.text, /private:thread:text/, r.value.text);
+      assert.doesNotMatch(r.adminLog, /private:thread:text/, r.adminLog);
+      assert.match(r.value.text, /the Slack app lacks scopes this build does not know \(see the local log\)/);
+      assert.match(r.local, /private:thread:text/, "the console log keeps what Slack named");
+    } finally {
+      slack.close();
+    }
+  });
+
+  it("known scopes are named and unknown ones are counted, not quoted", { timeout: 10_000 }, async () => {
+    writeConfig();
+    const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: "missing_scope", needed: "channels:history,private:thread:text" })));
+    try {
+      const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
+      assert.doesNotMatch(r.value.text, /private:thread:text/, r.value.text);
+      assert.doesNotMatch(r.adminLog, /private:thread:text/, r.adminLog);
+      assert.match(r.value.text, /lacks the `channels:history` scope plus scopes this build does not know \(see the local log\)/);
+      assert.match(r.local, /private:thread:text/);
+    } finally {
+      slack.close();
+    }
+  });
+
+  for (const code of ["team_is_on_fire", "customer_secret"]) {
+    it(`an error code this build does not know (${code}) stays off Slack and admin.log`, { timeout: 10_000 }, async () => {
+      writeConfig();
+      const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: code })));
+      try {
+        const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
+        assert.doesNotMatch(r.value.text, new RegExp(code), r.value.text);
+        assert.doesNotMatch(r.adminLog, new RegExp(code), r.adminLog);
+        assert.match(r.value.text, /^not added: Slack answered with an error this build does not know/);
+        assert.match(r.local, new RegExp(code), "the console log keeps Slack's answer");
+      } finally {
+        slack.close();
+      }
+    });
+  }
+
+  it("a known Slack error code without its own step is quoted verbatim", { timeout: 10_000 }, async () => {
+    writeConfig();
+    const slack = await localSlack((m) => (m === "auth.test" ? AUTH : JSON.stringify({ ok: false, error: "no_permission" })));
+    try {
+      const r = await observe(() => addChannel(deps(slack.url), "C0123ABCD", "acme-ads"));
+      assert.equal(r.value.text, "not added: Slack answered `no_permission`");
     } finally {
       slack.close();
     }
@@ -174,7 +220,7 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
       const warn = mock.method(console, "warn", () => {});
       try {
         assert.doesNotMatch(shareableReason(err), new RegExp(MARKER));
-        assert.match(shareableReason(err), UNREADABLE);
+        assert.match(shareableReason(err), UNKNOWN);
       } finally {
         warn.mock.restore();
       }

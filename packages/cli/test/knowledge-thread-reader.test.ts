@@ -163,7 +163,7 @@ describe("readThread", () => {
     const { client } = fakeSlack({ fail: () => platformError("missing_scope", { needed: "groups:history" }) });
     const r = await readThread({ client, sleep: noSleep }, "G0123ABCD", "1700000000.000100", SELF);
     assert.equal(r.kind, "unavailable");
-    assert.deepEqual(r.kind === "unavailable" && r.failure, { kind: "platform", error: "missing_scope", needed: "groups:history" });
+    assert.deepEqual(r.kind === "unavailable" && r.failure, { kind: "platform", error: "missing_scope", needed: { known: ["groups:history"], unknown: false } });
   });
 
   it("says a message without replies is not a thread", async () => {
