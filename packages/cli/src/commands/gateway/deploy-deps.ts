@@ -2,18 +2,15 @@ import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { println } from "../../io";
 import { appendGatewayEvent } from "../../gateway/events";
-import { installedPlist, readGatewayRunStateRaw } from "../../gateway/run-state";
-import { currentEntry } from "../../gateway/deploy/paths";
+import { installedPlist } from "../../gateway/run-state";
 import { plistEntryPoint } from "../../gateway/deploy/plist-entry";
-import { restartGateway } from "./ops";
+import { restartService, type ServiceDeps } from "../../gateway/service-control/execute";
+import { observe } from "../../gateway/service-control/observe";
+import { realServiceDeps, withRealControlLock } from "../../gateway/service-control/real-deps";
 import type { DeployDeps } from "./deploy";
 
 const MAX_TAR_BYTES = 512 * 1024 * 1024;
 const MAX_STDOUT_BYTES = 64 * 1024 * 1024;
-
-export function plistRunsCurrent(plistXml: string | undefined, root: string): boolean {
-  return plistEntryPoint(plistXml) === currentEntry(root);
-}
 
 export function readPlistXml(plistPath: string | undefined, read: (p: string) => string): string | undefined {
   if (plistPath === undefined) return undefined;
@@ -47,13 +44,19 @@ export function realDeps(root: string): DeployDeps {
       },
     },
     activate: {
-      restart: restartGateway,
-      readReady: readGatewayRunStateRaw,
-      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      serviceRunsCurrent: () =>
-        plistRunsCurrent(readPlistXml(installedPlist()?.plistPath, (p) => fs.readFileSync(p, "utf8")), root),
+      observe: () => observe(service()),
+      restart: () => restartService(service()),
+      plistEntry: () => plistEntryPoint(readPlistXml(installedPlist()?.plistPath, (p) => fs.readFileSync(p, "utf8"))),
     },
+    lock: withRealControlLock,
   };
+}
+
+/** Built on first use: deploy --no-activate and tests of other deps never need launchd. */
+let serviceDeps: ServiceDeps | undefined;
+function service(): ServiceDeps {
+  serviceDeps ??= realServiceDeps();
+  return serviceDeps;
 }
 
 export function lastLines(text: string, n: number): string {

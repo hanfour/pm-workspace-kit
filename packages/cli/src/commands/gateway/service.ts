@@ -2,14 +2,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { println } from "../../io";
-import { runLaunchctl } from "../../gateway/launchd-exec";
 import { loadRawGatewayConfig } from "../../gateway/config";
 import type { RawGatewayConfig } from "../../gateway/config";
 import { SERVICE_EXIT_TIMEOUT_S, SERVICE_LABEL, installedPlist } from "../../gateway/run-state";
 import { currentEntry, insideGitTree, releasesRoot } from "../../gateway/deploy/paths";
 import { printService, reloadSteps, type PrintResult } from "../../gateway/launchctl";
+import { loadService, uninstallService } from "../../gateway/service-control/execute";
+import { launchAgentPath } from "../../gateway/service-control/real-deps";
+import { runServiceCommand } from "./ops";
 
-const LAUNCH_AGENTS_DIR = path.join("Library", "LaunchAgents");
 const COLLAB_SENTINEL = path.join(".collab", "repos.json");
 const PMK_LOGS_DIR = path.join(".pmk", "logs");
 
@@ -143,17 +144,14 @@ export function loadHintLines(uid: number, plistPath: string, printed: PrintResu
   ];
 }
 
-export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; force?: boolean } = {}): void {
+export async function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; force?: boolean } = {}): Promise<void> {
   if (process.platform !== "darwin") { println("install-service is macOS-only (launchd)."); return; }
-  const plistPath = path.join(os.homedir(), LAUNCH_AGENTS_DIR, `${SERVICE_LABEL}.plist`);
+  const plistPath = launchAgentPath();
   const uid = process.getuid?.();
   if (uid === undefined) { println("launchd requires macOS."); return; }
   if (opts.uninstall) {
-    try { runLaunchctl(["bootout", `gui/${uid}/${SERVICE_LABEL}`]); } catch { /* not loaded */ }
-    try { fs.unlinkSync(plistPath); } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    println(`uninstalled ${SERVICE_LABEL}.`); return;
+    await runServiceCommand(uninstallService);
+    return;
   }
   if (installedPlist() && !opts.force) { println(`${plistPath} already exists. Re-run with --force to overwrite.`); return; }
   const cfg = loadRawGatewayConfig();
@@ -171,20 +169,21 @@ export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; f
   if (!fs.existsSync(distEntry)) {
     println(`⚠️ resolved gateway entry ${distEntry} does not exist — the LaunchAgent may fail to start; verify your build.`);
   }
+  if (opts.load) {
+    // Plist write, observation and load all hold the control lock.
+    await runServiceCommand(async (d) => {
+      writePlist(plistPath, distEntry, workingDir);
+      return loadService(d);
+    });
+    return;
+  }
+  writePlist(plistPath, distEntry, workingDir);
+  for (const line of loadHintLines(uid, plistPath, printService(SERVICE_LABEL, uid))) println(line);
+}
+
+function writePlist(plistPath: string, distEntry: string, workingDir: string): void {
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   fs.mkdirSync(path.join(os.homedir(), PMK_LOGS_DIR), { recursive: true });
   fs.writeFileSync(plistPath, buildPlist({ nodePath: process.execPath, distEntry, home: os.homedir(), workingDir }), "utf8");
   println(`wrote ${plistPath}`);
-  if (opts.load) {
-    try {
-      runLaunchctl(["bootstrap", `gui/${uid}`, plistPath], { stdio: "pipe" });
-      runLaunchctl(["enable", `gui/${uid}/${SERVICE_LABEL}`], { stdio: "pipe" });
-      println("loaded.");
-    } catch (e) {
-      println(`plist was written to ${plistPath} but could not be loaded: ${(e as Error).message}`);
-      for (const line of loadHintLines(uid, plistPath, printService(SERVICE_LABEL, uid))) println(line);
-    }
-  } else {
-    for (const line of loadHintLines(uid, plistPath, printService(SERVICE_LABEL, uid))) println(line);
-  }
 }

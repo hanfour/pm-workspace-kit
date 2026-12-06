@@ -8,6 +8,9 @@ import { evaluateServiceDefinition } from "../src/gateway/service-definition";
 import { activateRelease } from "../src/gateway/deploy/activate";
 import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
 import type { PrintResult } from "../src/gateway/launchctl";
+import { loadService, restartService, stopService, uninstallService } from "../src/gateway/service-control/execute";
+import { FakeLaunchd, OTHER_PLIST } from "./helpers/fake-launchd";
+import { fakeService } from "./helpers/fake-activate";
 
 /**
  * `launchctl bootout X && launchctl bootstrap Y` took the service down twice:
@@ -147,6 +150,26 @@ describe("install-service: how to make launchd run the new plist", () => {
   });
 });
 
+describe("service command messages", () => {
+  const worlds: [string, () => FakeLaunchd][] = [
+    ["nothing runs", () => new FakeLaunchd()],
+    ["launchd runs it", () => { const w = new FakeLaunchd(); w.launchdRunning(); return w; }],
+    ["a foreign job", () => { const w = new FakeLaunchd(); w.launchdRunning({ path: OTHER_PLIST }); return w; }],
+    ["launchctl does not answer", () => new FakeLaunchd({ printFails: true })],
+    ["a standalone gateway", () => { const w = new FakeLaunchd(); w.standaloneRunning(); return w; }],
+    ["bootstrap refused", () => { const w = new FakeLaunchd({ bootstrapRefusedMs: 5_000 }); w.justUnloaded(); return w; }],
+  ];
+  for (const [name, world] of worlds) {
+    it(`${name}: no line chains bootout and bootstrap`, async () => {
+      for (const run of [stopService, restartService, loadService, uninstallService]) {
+        const w = world();
+        const r = await run(w.deps());
+        assertNoRawSequence([...w.said, ...r.lines], `${run.name}: ${name}`);
+      }
+    });
+  }
+});
+
 describe("doctor service-definition hints", () => {
   const plist = buildPlist({ nodePath: "/usr/bin/node", distEntry: "/r/current/index.js", home: "/Users/x", workingDir: "/ws" });
   const noExitTimeout = plist.replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>60<\/integer>/, "");
@@ -171,12 +194,9 @@ describe("activate: a LaunchAgent that does not run current", () => {
       writeReleaseInfo(path.join(root, name), { ref: "HEAD", sha: "a".repeat(40), version: "0", builtAt: "x", nodeVersion: "v22" });
     }
     pointLink(root, "current", "0.44.0-2fa1497");
-    const r = await activateRelease({ root, name: "0.45.0-abcdef0" }, {
-      serviceRunsCurrent: () => false,
-      restart: async () => assert.fail("links-only must not restart"),
-      readReady: () => undefined,
-      sleep: async () => {},
-    });
+    const svc = fakeService(root, [], { where: "loaded-other" });
+    const r = await activateRelease({ root, name: "0.45.0-abcdef0" }, svc.deps);
+    assert.deepEqual(svc.restarts, [], "links-only must not restart");
     assert.equal(r.outcome, "links-only");
     assert.match(r.message, /install-service --force/);
     assert.match(r.message, /reload the LaunchAgent/);
