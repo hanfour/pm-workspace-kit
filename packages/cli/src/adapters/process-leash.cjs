@@ -5,7 +5,10 @@
  *
  *   node process-leash.cjs <grace-ms> <command> [args...]
  *
- * stdin must be a pipe from the owner, which never writes to it. When the
+ * stdin must be a pipe from the owner, which never writes to it, and fd 3 a
+ * pipe the owner reads: the command's pid, which is also its process group,
+ * is written there as one line before anything else, so the owner can stop
+ * the group itself if this process dies. When the
  * owner exits in any way, a SIGKILL or a crash included, the pipe closes and
  * this sees EOF. EOF, SIGTERM, SIGINT and SIGHUP all stop the group: SIGTERM
  * to every member, SIGKILL after the grace period. When the command exits on
@@ -19,6 +22,7 @@
  * in a third group, is the one that notices the owner is gone.
  */
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 
 const KILL_WAIT_MS = 2000;
 const POLL_MS = 50;
@@ -30,9 +34,11 @@ if (!command || !Number.isFinite(graceMs) || graceMs < 0) {
   process.exit(64);
 }
 
-const child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], detached: true });
+let child;
 let exitStatus;
 let stopping;
+/** A signal that arrived before the command started still stops it once it has. */
+let stopRequested = false;
 
 function signalGroup(signal) {
   try {
@@ -84,6 +90,10 @@ function exitLike({ code, signal }) {
 }
 
 function stopGroup() {
+  if (!child) {
+    stopRequested = true;
+    return;
+  }
   stopping ??= (async () => {
     if (child.pid !== undefined) {
       signalGroup("SIGTERM");
@@ -96,6 +106,19 @@ function stopGroup() {
   })();
 }
 
+// Before the spawn: a stop that arrives while the command starts must reach it.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stopGroup);
+process.stdin.on("end", stopGroup);
+process.stdin.on("error", stopGroup);
+process.stdin.resume();
+
+child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], detached: true });
+try {
+  fs.writeSync(3, `${child.pid ?? ""}\n`);
+  fs.closeSync(3);
+} catch {
+  /* no report pipe: the owner then reaches the command only through this process */
+}
 child.on("exit", (code, signal) => {
   exitStatus = { code, signal };
   stopGroup();
@@ -105,8 +128,4 @@ child.on("error", (err) => {
   exitStatus = { code: 127, signal: null };
   stopGroup();
 });
-
-process.stdin.on("end", stopGroup);
-process.stdin.on("error", stopGroup);
-process.stdin.resume();
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stopGroup);
+if (stopRequested) stopGroup();

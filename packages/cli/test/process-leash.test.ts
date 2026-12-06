@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PROCESS_GROUP_KILL_GRACE_MS, stopProcessGroup } from "../src/adapters/process-group";
+import { PROCESS_GROUP_KILL_GRACE_MS, spawnLeashed, stopLeashed, stopProcessGroup } from "../src/adapters/process-group";
 
 function alive(pid: number): boolean {
   try {
@@ -98,5 +98,24 @@ describe("process groups outlive nothing they belong to", () => {
       await waitFor(() => !alive(grandchild), PROCESS_GROUP_KILL_GRACE_MS + 3_000),
       "the grandchild that ignored SIGTERM is gone once the grace period has passed",
     );
+  });
+
+  // The leash is the only thing that knew the command's group. Killed, it
+  // takes that knowledge with it unless it reported the pid first.
+  it("the gateway's stop reaches the command's group after the leash itself was killed", { timeout: PROCESS_GROUP_KILL_GRACE_MS + 15_000 }, async () => {
+    const leash = spawnLeashed("/bin/sh", ["-c", `${IGNORES_TERM}wait\n`], {
+      env: { ...process.env, MRA_TEST_GRANDCHILD_PID: pidFile },
+    });
+    spawned.push(leash.pid!);
+    assert.ok(await waitFor(() => readPid(pidFile) !== undefined, 10_000), "grandchild started");
+    const grandchild = readPid(pidFile)!;
+
+    leash.kill("SIGKILL");
+    assert.ok(await waitFor(() => !alive(leash.pid!), 5_000), "the leash is gone");
+    assert.equal(alive(grandchild), true, "nothing else has stopped the command yet");
+
+    await stopLeashed(leash);
+
+    assert.equal(alive(grandchild), false, "the grandchild that ignored SIGTERM is gone when the stop resolves");
   });
 });

@@ -14,6 +14,8 @@ export const PROCESS_GROUP_KILL_WAIT_MS = 2_000;
 const GROUP_POLL_MS = 50;
 
 const stops = new WeakMap<ChildProcess, Promise<void>>();
+/** For each leash, the pid (= process group) of the command it started, once reported. */
+const leashedCommands = new WeakMap<ChildProcess, Promise<number | undefined>>();
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   try {
@@ -33,13 +35,21 @@ function groupExists(pgid: number): boolean {
   }
 }
 
-async function waitForGroupExit(pgid: number, ms: number): Promise<boolean> {
+async function waitForGroupsExit(pgids: readonly number[], ms: number): Promise<boolean> {
   const end = Date.now() + ms;
-  while (groupExists(pgid)) {
+  while (pgids.some(groupExists)) {
     if (Date.now() >= end) return false;
     await new Promise((r) => setTimeout(r, GROUP_POLL_MS));
   }
   return true;
+}
+
+/** SIGTERM to every group, SIGKILL after the grace period; resolves once all are gone or the wait ran out. */
+async function stopGroups(pgids: readonly number[], graceMs: number): Promise<void> {
+  for (const pgid of pgids) signalGroup(pgid, "SIGTERM");
+  if (await waitForGroupsExit(pgids, graceMs)) return;
+  for (const pgid of pgids) signalGroup(pgid, "SIGKILL");
+  await waitForGroupsExit(pgids, PROCESS_GROUP_KILL_WAIT_MS);
 }
 
 /**
@@ -57,19 +67,32 @@ export function stopProcessGroup(child: ChildProcess, graceMs: number = PROCESS_
   if (running) return running;
   const pid = child.pid;
   if (pid === undefined || pid <= 1) return Promise.resolve();
-  const stop = (async () => {
-    signalGroup(pid, "SIGTERM");
-    if (await waitForGroupExit(pid, graceMs)) return;
-    signalGroup(pid, "SIGKILL");
-    await waitForGroupExit(pid, PROCESS_GROUP_KILL_WAIT_MS);
-  })();
+  const stop = stopGroups([pid], graceMs);
   stops.set(child, stop);
   return stop;
 }
 
 const LEASH_PATH = path.join(__dirname, "process-leash.cjs");
-/** Longer than the leash's own stop, so the leash finishes it before the owner steps in. */
-const LEASH_OWNER_GRACE_MS = PROCESS_GROUP_KILL_GRACE_MS + PROCESS_GROUP_KILL_WAIT_MS + 1_000;
+
+/** The pid the leash writes on fd 3 before anything else; undefined when it closes the pipe without one. */
+function readReportedPid(child: ChildProcess): Promise<number | undefined> {
+  const report = child.stdio[3] as NodeJS.ReadableStream | null | undefined;
+  if (!report) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    let text = "";
+    const done = (): void => {
+      const pid = Number(text.split("\n")[0]);
+      resolve(Number.isInteger(pid) && pid > 1 ? pid : undefined);
+    };
+    report.on("data", (chunk: Buffer) => {
+      text += chunk.toString("utf8");
+      if (text.includes("\n")) done();
+    });
+    report.on("end", done);
+    report.on("close", done);
+    report.on("error", done);
+  });
+}
 
 /**
  * Spawn a command through process-leash.cjs: the command gets a process group
@@ -82,17 +105,37 @@ export function spawnLeashed(command: string, args: readonly string[], opts: { c
   const child = spawn(process.execPath, [LEASH_PATH, String(PROCESS_GROUP_KILL_GRACE_MS), command, ...args], {
     cwd: opts.cwd,
     env: opts.env,
-    // stdin is the leash: never written, it reaches EOF only when this process is gone.
-    stdio: ["pipe", "pipe", "pipe"],
+    // stdin is the leash: never written, it reaches EOF only when this process
+    // is gone. fd 3 carries the command's pid back.
+    stdio: ["pipe", "pipe", "pipe", "pipe"],
     detached: true,
   });
   child.stdin?.on("error", () => {});
+  leashedCommands.set(child, readReportedPid(child));
   return child;
 }
 
-/** Stop a spawnLeashed child: resolves once the command's whole group is gone. */
+/**
+ * Stop a spawnLeashed child: the leash's group and the command's group
+ * together, so the command stops even when the leash has died. Resolves once
+ * both are gone. Idempotent, like stopProcessGroup.
+ */
 export function stopLeashed(child: ChildProcess): Promise<void> {
-  return stopProcessGroup(child, LEASH_OWNER_GRACE_MS);
+  const running = stops.get(child);
+  if (running) return running;
+  const leash = child.pid;
+  if (leash === undefined || leash <= 1) return Promise.resolve();
+  const stop = (async () => {
+    // The leash writes the pid before anything else and a dead leash closes
+    // the pipe, so this waits only on a leash still starting; bounded anyway.
+    const command = await Promise.race([
+      leashedCommands.get(child),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), PROCESS_GROUP_KILL_GRACE_MS).unref()),
+    ]);
+    await stopGroups(command ? [leash, command] : [leash], PROCESS_GROUP_KILL_GRACE_MS);
+  })();
+  stops.set(child, stop);
+  return stop;
 }
 
 export interface GroupExecOptions {
