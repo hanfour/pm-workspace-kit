@@ -4,7 +4,8 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PROCESS_GROUP_KILL_GRACE_MS, spawnLeashed, stopLeashed, stopProcessGroup } from "../src/adapters/process-group";
+import { describeGhFailure } from "../src/adapters/github";
+import { PROCESS_GROUP_KILL_GRACE_MS, execInGroup, spawnLeashed, stopLeashed, stopProcessGroup } from "../src/adapters/process-group";
 
 function alive(pid: number): boolean {
   try {
@@ -118,4 +119,45 @@ describe("process groups outlive nothing they belong to", () => {
 
     assert.equal(alive(grandchild), false, "the grandchild that ignored SIGTERM is gone when the stop resolves");
   });
+
+  // A POST gh could still deliver after the claim's settle window has let a
+  // rerun post again, so it must not outlive a gateway killed outright.
+  it("a gateway killed outright mid review POST takes the blocked gh with it", { timeout: PROCESS_GROUP_KILL_GRACE_MS + 15_000 }, async () => {
+    const gh = path.join(tmp, "gh");
+    fs.writeFileSync(gh, `#!/bin/sh\ntrap "" TERM\necho $$ > "$PMK_TEST_GH_PID"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
+    const parent = spawn(
+      process.execPath,
+      ["--import", "tsx", path.join(__dirname, "fixtures", "gh-review-parent.ts"), gh],
+      { cwd: path.join(__dirname, ".."), stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, PMK_TEST_GH_PID: pidFile } },
+    );
+    spawned.push(parent.pid!);
+    assert.ok(await waitFor(() => readPid(pidFile) !== undefined, 10_000), "gh started");
+    const ghPid = readPid(pidFile)!;
+
+    parent.kill("SIGKILL");
+
+    assert.ok(
+      await waitFor(() => !alive(ghPid), PROCESS_GROUP_KILL_GRACE_MS + 3_000),
+      "the gh that ignored SIGTERM is gone once the grace period has passed",
+    );
+  });
+
+  // The parent's own timer cannot fire while its event loop is stuck; the
+  // leash's deadline still bounds the call.
+  it("a leashed call past its deadline is stopped even while the caller hangs, and fails as timed out", { timeout: 15_000 }, async () => {
+    const gh = path.join(tmp, "gh");
+    fs.writeFileSync(gh, `#!/bin/sh\necho $$ > "$PMK_TEST_GH_PID"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
+    const call = execInGroup(gh, ["api"], { env: { ...process.env, PMK_TEST_GH_PID: pidFile }, timeoutMs: 500, leashed: true });
+    const settled = call.then(() => undefined, (err: unknown) => err);
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_000);
+
+    const ghPid = readPid(pidFile);
+    assert.ok(ghPid, "gh started");
+    assert.equal(alive(ghPid), false, "the deadline stopped gh before the caller's own timer could run");
+    const err = await settled;
+    assert.ok(err instanceof Error, "the call failed");
+    assert.match(describeGhFailure(err), /timed out/);
+  });
 });
+

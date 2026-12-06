@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { formatFindingBody } from "./mra-review-protocol";
+import { execInGroup } from "./process-group";
 
 const execFileAsync = promisify(execFile);
 
@@ -91,6 +92,15 @@ const defaultExec: GithubExec = async (file, args, opts) => {
   });
   return { stdout };
 };
+
+/**
+ * For a gh call that writes to GitHub: under the leash, so the request cannot
+ * outlive the gateway and land after its claim was released, and bounded by
+ * `timeoutMs` even when the gateway itself is stuck.
+ */
+const leashedExec: GithubExec = async (file, args, opts) => ({
+  stdout: await execInGroup(file, args, { env: opts.env, signal: opts.signal, timeoutMs: opts.timeoutMs ?? 30_000, leashed: true }),
+});
 
 const FALLBACK_GH_PATHS = [
   "/opt/homebrew/bin/gh",
@@ -641,7 +651,7 @@ export async function createPullRequestReview(
   },
   deps: GithubDeps = {},
 ): Promise<PullRequestApprovalResult> {
-  const exec = deps.exec ?? defaultExec;
+  const exec = deps.exec ?? leashedExec;
   const gh = (deps.findBinary ?? findGhBinary)();
   if (!gh) throw new Error("gh is unavailable");
   const dir = mkdtempSync(path.join(os.tmpdir(), "pmk-gh-review-"));

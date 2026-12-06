@@ -3,7 +3,7 @@
  * process-leash: run a command in its own process group and tie the group's
  * life to the process that started this one.
  *
- *   node process-leash.cjs <grace-ms> <command> [args...]
+ *   node process-leash.cjs <grace-ms> <deadline-ms> <command> [args...]
  *
  * stdin must be a pipe from the owner, which never writes to it, and fd 3 a
  * pipe the owner reads: the command's pid, which is also its process group,
@@ -14,7 +14,9 @@
  * to every member, SIGKILL after the grace period. When the command exits on
  * its own, whatever it left in its group is stopped the same way. This
  * process exits only once the group is gone (or KILL_WAIT_MS after the
- * SIGKILL), with the command's exit code or signal.
+ * SIGKILL), with the command's exit code or signal. A deadline above 0 stops
+ * the group the same way once it passes, so the command is bounded even when
+ * the owner is alive but stuck and its own timer cannot fire.
  *
  * Why a separate process: launchd and a crash take down only the owner's own
  * process group. The command runs in a group of its own so a stop reaches
@@ -27,10 +29,11 @@ const fs = require("node:fs");
 const KILL_WAIT_MS = 2000;
 const POLL_MS = 50;
 
-const [graceArg, command, ...args] = process.argv.slice(2);
+const [graceArg, deadlineArg, command, ...args] = process.argv.slice(2);
 const graceMs = Number(graceArg);
-if (!command || !Number.isFinite(graceMs) || graceMs < 0) {
-  process.stderr.write("usage: process-leash.cjs <grace-ms> <command> [args...]\n");
+const deadlineMs = Number(deadlineArg);
+if (!command || !Number.isFinite(graceMs) || graceMs < 0 || !Number.isFinite(deadlineMs) || deadlineMs < 0) {
+  process.stderr.write("usage: process-leash.cjs <grace-ms> <deadline-ms> <command> [args...]\n");
   process.exit(64);
 }
 
@@ -111,6 +114,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stopGro
 process.stdin.on("end", stopGroup);
 process.stdin.on("error", stopGroup);
 process.stdin.resume();
+if (deadlineMs > 0) setTimeout(stopGroup, deadlineMs);
 
 child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], detached: true });
 try {

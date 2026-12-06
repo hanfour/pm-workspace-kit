@@ -98,11 +98,18 @@ function readReportedPid(child: ChildProcess): Promise<number | undefined> {
  * Spawn a command through process-leash.cjs: the command gets a process group
  * of its own, and the leash stops that group when this process exits in any
  * way, a crash or SIGKILL included, so the command cannot outlive the gateway
- * and post after a restart. The returned child is the leash; stop it with
- * stopLeashed. Its stdout and stderr are the command's.
+ * and post after a restart. With `deadlineMs`, the leash also stops the group
+ * once that much time has passed, whether or not this process is still able
+ * to. The returned child is the leash; stop it with stopLeashed. Its stdout
+ * and stderr are the command's.
  */
-export function spawnLeashed(command: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv }): ChildProcess {
-  const child = spawn(process.execPath, [LEASH_PATH, String(PROCESS_GROUP_KILL_GRACE_MS), command, ...args], {
+export function spawnLeashed(
+  command: string,
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; deadlineMs?: number },
+): ChildProcess {
+  const deadline = String(opts.deadlineMs ?? 0);
+  const child = spawn(process.execPath, [LEASH_PATH, String(PROCESS_GROUP_KILL_GRACE_MS), deadline, command, ...args], {
     cwd: opts.cwd,
     env: opts.env,
     // stdin is the leash: never written, it reaches EOF only when this process
@@ -147,6 +154,25 @@ export interface GroupExecOptions {
   timeoutMs: number;
   /** Stops the group when stdout grows past this; the call then rejects. */
   maxBuffer?: number;
+  /**
+   * Run the command under the leash (spawnLeashed) with `timeoutMs` as its
+   * deadline: the command cannot outlive this process, and the deadline holds
+   * even when this process is stuck.
+   */
+  leashed?: boolean;
+}
+
+/** Fields named like execFile's, so a caller reading those reads these the same way. */
+export interface GroupExecError extends Error {
+  code?: number;
+  signal?: NodeJS.Signals;
+  /** This side stopped the command: a timeout, an abort or an oversized stdout. */
+  killed: boolean;
+  stderr: string;
+}
+
+function groupExecError(message: string, fields: Omit<GroupExecError, "name" | "message">): GroupExecError {
+  return Object.assign(new Error(message), fields);
 }
 
 /**
@@ -164,7 +190,9 @@ export function execInGroup(file: string, args: readonly string[], opts: GroupEx
     }
     let child: ChildProcess;
     try {
-      child = spawn(file, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      child = opts.leashed
+        ? spawnLeashed(file, args, { cwd: opts.cwd, env: opts.env, deadlineMs: opts.timeoutMs })
+        : spawn(file, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     } catch (err) {
       reject(err as Error);
       return;
@@ -176,7 +204,7 @@ export function execInGroup(file: string, args: readonly string[], opts: GroupEx
     let stopped: Promise<void> = Promise.resolve();
     const stop = (reason: string): void => {
       stopReason ??= reason;
-      stopped = stopProcessGroup(child);
+      stopped = opts.leashed ? stopLeashed(child) : stopProcessGroup(child);
     };
     const onAbort = (): void => stop("aborted");
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -199,14 +227,16 @@ export function execInGroup(file: string, args: readonly string[], opts: GroupEx
       void stopped.then(() => finish(err));
     });
     child.once("close", (code, signal) => {
+      const stderrText = Buffer.concat(stderr).toString("utf8");
+      const fields = { code: code ?? undefined, signal: signal ?? undefined, stderr: stderrText };
       if (stopReason) {
-        const err = new Error(`${file} ${args[0] ?? ""} ${stopReason}`);
+        const err = groupExecError(`${file} ${args[0] ?? ""} ${stopReason}`, { ...fields, killed: true });
         void stopped.then(() => finish(err));
         return;
       }
       if (code === 0) return finish(undefined);
-      const lastLine = Buffer.concat(stderr).toString("utf8").trim().split("\n").at(-1) ?? "";
-      finish(new Error(`${file} ${args[0] ?? ""} exited with ${signal ?? `code ${code}`}${lastLine ? `: ${lastLine}` : ""}`));
+      const lastLine = stderrText.trim().split("\n").at(-1) ?? "";
+      finish(groupExecError(`${file} ${args[0] ?? ""} exited with ${signal ?? `code ${code}`}${lastLine ? `: ${lastLine}` : ""}`, { ...fields, killed: false }));
     });
   });
 }

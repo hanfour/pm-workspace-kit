@@ -2,6 +2,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   approvalProtectionReady,
   buildGhArgs_createPullRequestApproval,
@@ -13,6 +16,7 @@ import {
   buildGhArgs_getAuthUser,
   createPullRequestApproval,
   createPullRequestReview,
+  ghRequestRefused,
   reviewGateStatus,
 } from "../src/adapters/github";
 
@@ -133,6 +137,31 @@ describe("github review helper argv", () => {
     });
     assert.deepEqual(argv.slice(0, 4), ["api", "--method", "POST", "repos/o/r/pulls/12/reviews"]);
     assert.equal(result.state, "CHANGES_REQUESTED");
+  });
+
+  describe("through a real gh process", () => {
+    const fakeGh = (script: string): string => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-fake-gh-"));
+      const gh = path.join(dir, "gh");
+      fs.writeFileSync(gh, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      return gh;
+    };
+    const post = (gh: string) => createPullRequestReview(
+      { slug: "o/r", pr: 12, commitId: "abc", event: "COMMENT", body: "summary", comments: [] },
+      { findBinary: () => gh },
+    );
+
+    it("returns the review gh printed", async () => {
+      const result = await post(fakeGh(`echo '{"id":10,"state":"COMMENTED","commit_id":"abc"}'`));
+      assert.equal(result.reviewId, 10);
+    });
+
+    it("a refusal names its exit code and HTTP status, and reads as refused", async () => {
+      const err = await post(fakeGh(`echo 'gh: Validation Failed (HTTP 422)' >&2\nexit 1`)).then(() => undefined, (e: unknown) => e);
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "GitHub review post failed (exit 1, HTTP 422)");
+      assert.equal(ghRequestRefused(err), true);
+    });
   });
 });
 
