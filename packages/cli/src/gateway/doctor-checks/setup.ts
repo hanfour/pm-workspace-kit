@@ -91,7 +91,6 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
       }
     }
   }
-  const botName = auth?.user ?? "pmk";
   for (const { channel, project } of listed) {
     const read = await ask((deadline) => ctx.runners.knowledgeReadCheck(token, channel, deadline));
     if (!read.ok) {
@@ -104,7 +103,7 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
     // Already listed above with the channels it blocks.
     if (f.kind === "platform" && f.error === "missing_scope" && f.needed && !f.needed.unknown
       && f.needed.known.length > 0 && f.needed.known.every((s) => missingScopes.has(s))) continue;
-    items.push(`channel ${channel} (project ${project}): ${operatorStep(f, channel, botName)}`);
+    items.push(`channel ${channel} (project ${project}): ${operatorStep(f, channel)}`);
   }
   return items;
 }

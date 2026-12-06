@@ -204,7 +204,7 @@ describe("/pmk admin knowledge answers every failure", () => {
     await run("D0ADMINDM", "U0ADMIN01", `admin knowledge capture ${LINK}`);
     await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
     assert.equal(posts.length, 2);
-    for (const p of posts) assert.match(p.text, /the bot is not in <#C0123ABCD>: type `\/invite @pmk` in that channel/);
+    for (const p of posts) assert.match(p.text, /the bot is not in <#C0123ABCD>: invite this app's bot to that channel \(\/invite, then pick the app\)/);
   });
 
   it("any other admin command that throws still answers", async () => {

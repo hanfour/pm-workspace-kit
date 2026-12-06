@@ -93,7 +93,7 @@ describe("pmk knowledge handlers", () => {
     writeConfig();
     const t = io((c) => (c.method === "auth.test" ? undefined : platformError("not_in_channel")));
     await channelCmd(["add", "C0123ABCD", "--project", "acme-ads"], t);
-    assert.deepEqual(t.out, ["not added: the bot is not in C0123ABCD: type `/invite @pmk` in that channel"]);
+    assert.deepEqual(t.out, ["not added: the bot is not in C0123ABCD: invite this app's bot to that channel (/invite, then pick the app)"]);
     assert.equal(t.code(), 1);
   });
 

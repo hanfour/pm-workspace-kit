@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -65,11 +65,11 @@ describe("knowledge channel add", () => {
   });
 
   const blocked: Array<[string, FakeSlackOptions["fail"], RegExp]> = [
-    ["bot not in channel", notInChannel, /^not added: the bot is not in C0123ABCD: type `\/invite @pmk` in that channel$/],
+    ["bot not in channel", notInChannel, /^not added: the bot is not in C0123ABCD: invite this app's bot to that channel \(\/invite, then pick the app\)$/],
     ["scope missing", (c) => (c.method === "conversations.replies" ? platformError("missing_scope", { needed: "groups:history" }) : undefined),
       /^not added: the Slack app lacks the `groups:history` scope: add it at api\.slack\.com\/apps/],
     ["channel unknown", (c) => (c.method === "conversations.history" ? platformError("channel_not_found") : undefined),
-      /^not added: Slack shows no channel C0123ABCD to the bot: check the id; for a private channel, type `\/invite @pmk` there first$/],
+      /^not added: Slack shows no channel C0123ABCD to the bot: check the id; for a private channel, invite this app's bot to that channel \(\/invite, then pick the app\) first$/],
   ];
   for (const [name, fail, expected] of blocked) {
     it(`refuses and names the one step when the read check fails: ${name}`, async () => {
@@ -149,7 +149,7 @@ describe("knowledge channel remove and list", () => {
 
 describe("knowledge channel links are checked against the bot's workspace", () => {
   const foreign = LINK.replace("acme.slack.com", "other.slack.com");
-  const step = "the link is from other.slack.com, but the bot token belongs to acme.slack.com";
+  const step = "the link is from other.slack.com, a different Slack workspace than the bot token; the host's console log names the token's workspace";
 
   it("add refuses a link from another workspace and leaves the same-id entry alone", async () => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
@@ -210,7 +210,7 @@ describe("knowledge capture", () => {
     assert.deepEqual(out.lines, [
       `captured C0123ABCD/${PARENT}: 3 messages, complete`,
       `blocked C0555NEW1/${PARENT}: channel C0555NEW1 is not on the allowlist: run \`pmk knowledge channel add C0555NEW1 --project <project>\``,
-      `blocked C0999ZZZZ/${PARENT}: the bot is not in C0999ZZZZ: type \`/invite @pmk\` in that channel`,
+      `blocked C0999ZZZZ/${PARENT}: the bot is not in C0999ZZZZ: invite this app's bot to that channel (/invite, then pick the app)`,
       `blocked G0777PRIV/${PARENT}: the Slack app lacks the \`groups:history\` scope: add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app`,
       "blocked C0123ABCD/1700000000.000500: not a thread (the message has no replies)",
       "blocked not-a-link: not a Slack message link (https://<workspace>.slack.com/archives/<channel>/p<ts>)",
@@ -238,7 +238,7 @@ describe("knowledge capture", () => {
   it("with a project, does not add a channel the bot cannot read", async () => {
     writeConfig();
     const out = await captureLinks(deps({ fail: notInChannel }).d, [LINK], "acme-ads");
-    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the bot is not in C0123ABCD: type \`/invite @pmk\` in that channel`]);
+    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the bot is not in C0123ABCD: invite this app's bot to that channel (/invite, then pick the app)`]);
     assert.equal(allowlist(), undefined);
   });
 
@@ -347,7 +347,7 @@ describe("knowledge links are checked against Slack", () => {
   it("blocks a link from a workspace other than the bot token's", async () => {
     writeConfig(listed);
     const out = await captureLinks(deps().d, [LINK.replace("acme.slack.com", "other.slack.com")]);
-    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the link is from other.slack.com, but the bot token belongs to acme.slack.com`]);
+    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the link is from other.slack.com, a different Slack workspace than the bot token; the host's console log names the token's workspace`]);
     assert.equal(fs.existsSync(captureFile()), false);
   });
 
@@ -397,7 +397,7 @@ describe("knowledge links are checked against Slack", () => {
     await captureLinks(deps().d, [LINK]);
     const foreign = await forgetLink(deps().d, LINK.replace("acme.slack.com", "other.slack.com"));
     assert.equal(foreign.ok, false);
-    assert.match(foreign.text, /bot token belongs to acme\.slack\.com/);
+    assert.match(foreign.text, /a different Slack workspace than the bot token/);
     assert.equal(fs.existsSync(captureFile()), true);
   });
 
@@ -652,7 +652,7 @@ describe("a damaged capture on disk", () => {
     writeDamaged(damaged);
     const { d, calls } = deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("not_in_channel")) });
     const out = await forgetLink(d, "https://acme.slack.com/archives/C0123ABCD/p1700000001000001");
-    assert.deepEqual(out, { ok: false, text: "not forgotten: the bot is not in C0123ABCD: type `/invite @pmk` in that channel" });
+    assert.deepEqual(out, { ok: false, text: "not forgotten: the bot is not in C0123ABCD: invite this app's bot to that channel (/invite, then pick the app)" });
     assert.deepEqual(calls.map((c) => c.method), ["auth.test", "conversations.replies"]);
     assert.deepEqual(threadFiles(), [`${PARENT}.json`]);
     assert.equal(fs.readFileSync(threadFile(), "utf8"), damaged);
@@ -701,5 +701,54 @@ describe("a capture written before tickets existed", () => {
     assert.match(out.text, /^forgot /);
     const left = fs.readdirSync(path.dirname(threadFile())).filter((f) => f.includes(PARENT) && !f.endsWith(".forgotten"));
     assert.deepEqual(left, []);
+  });
+});
+
+describe("values from auth.test never reach a reply or admin.log", () => {
+  const BOT_MARKER = "BOTNAME-MARKER-91c2";
+  const HOST_MARKER = "host-marker-5d1e";
+
+  async function observe<T>(op: () => Promise<T>): Promise<{ value: T; local: string; adminLog: string }> {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const value = await op();
+      return { value, local: warn.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), adminLog: JSON.stringify(readAdminLog(-1)) };
+    } finally {
+      warn.mock.restore();
+    }
+  }
+
+  it("the invite step names no bot handle from auth.test", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const auth = { user_id: "U0PMKBOT1", bot_id: "B0PMKBOT1", user: BOT_MARKER };
+    const add = await observe(() => addChannel(deps({ auth, fail: notInChannel }, "slack").d, "C0999ZZZZ", "acme-ads"));
+    const capture = await observe(() => captureLinks(deps({ auth, fail: notInChannel }, "slack").d, [LINK]));
+    const forget = await observe(() => forgetLink(deps({ auth, fail: notInChannel }, "slack").d, "https://acme.slack.com/archives/C0123ABCD/p1700000001000001"));
+    const replies = [add.value.text, ...capture.value.lines, forget.value.text];
+    for (const text of replies) {
+      assert.doesNotMatch(text, new RegExp(BOT_MARKER), text);
+      assert.match(text, /invite this app's bot to that channel \(\/invite, then pick the app\)/, text);
+    }
+    for (const r of [add, capture, forget]) assert.doesNotMatch(r.adminLog, new RegExp(BOT_MARKER));
+  });
+
+  it("a workspace mismatch names the link's host and not the token's", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const auth = { user_id: "U0PMKBOT1", bot_id: "B0PMKBOT1", user: "pmk", url: `https://${HOST_MARKER}.slack.com/` };
+    const ops = [
+      () => addChannel(deps({ auth }, "slack").d, LINK, "acme-ads").then((r) => [r.text]),
+      () => removeChannel(deps({ auth }, "slack").d, LINK).then((r) => [r.text]),
+      () => captureLinks(deps({ auth }, "slack").d, [LINK]).then((r) => r.lines),
+      () => forgetLink(deps({ auth }, "slack").d, LINK).then((r) => [r.text]),
+    ];
+    for (const op of ops) {
+      const r = await observe(op);
+      for (const text of r.value) {
+        assert.doesNotMatch(text, new RegExp(HOST_MARKER), text);
+        assert.match(text, /the link is from acme\.slack\.com, a different Slack workspace than the bot token/, text);
+      }
+      assert.doesNotMatch(r.adminLog, new RegExp(HOST_MARKER));
+      assert.match(r.local, new RegExp(HOST_MARKER), "the console log names the token's workspace for the operator");
+    }
   });
 });

@@ -160,22 +160,25 @@ function missingScopeStep(needed: NeededScopes | undefined): string {
   return `the Slack app lacks the ${names} ${scope}${needed.unknown ? ` plus ${others}` : ""}: add ${it} at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app`;
 }
 
+/** Fixed text: the bot's handle comes from auth.test, so it is never quoted here. */
+const INVITE_STEP = "invite this app's bot to that channel (/invite, then pick the app)";
+
 const TOKEN_ERRORS = new Set<SlackErrorCode>(["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"]);
 
 /**
  * The one thing the operator has to do so a channel can be read. `label` is
  * the channel as the surface shows it (`<#C…>` in Slack, the id in a terminal).
  */
-export function operatorStep(f: SlackFailure, label: string, botName: string): string {
+export function operatorStep(f: SlackFailure, label: string): string {
   if (f.kind === "rate_limited") return "Slack kept rate-limiting the reads; run the command again in a minute";
   if (f.kind === "other") return `the request to Slack failed (${f.error}); check the network and run it again`;
   if (f.kind === "unreadable") return `${UNREADABLE_TEXT}; run it again; if it repeats, ${SEE_CONSOLE}`;
   if (f.kind === "unknown_error") return `${UNKNOWN_ERROR_TEXT}; ${SEE_CONSOLE}`;
   switch (f.error) {
     case "not_in_channel":
-      return `the bot is not in ${label}: type \`/invite @${botName}\` in that channel`;
+      return `the bot is not in ${label}: ${INVITE_STEP}`;
     case "channel_not_found":
-      return `Slack shows no channel ${label} to the bot: check the id; for a private channel, type \`/invite @${botName}\` there first`;
+      return `Slack shows no channel ${label} to the bot: check the id; for a private channel, ${INVITE_STEP} first`;
     case "missing_scope":
       return missingScopeStep(f.needed);
     case "thread_not_found":

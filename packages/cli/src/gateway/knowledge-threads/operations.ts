@@ -57,7 +57,8 @@ type Identity = { ok: true; self: BotIdentity } | { ok: false; failure: SlackFai
 function linkWorkspace(self: BotIdentity, ref: ThreadRef): { ok: true; host: string } | { ok: false; step: string } {
   if (!self.workspaceHost) return { ok: false, step: "Slack did not say which workspace the bot token belongs to; run `pmk gateway doctor`" };
   if (ref.host !== self.workspaceHost) {
-    return { ok: false, step: `the link is from ${ref.host}, but the bot token belongs to ${self.workspaceHost}` };
+    logSlackDetail(`a link from ${ref.host} was refused; the bot token's workspace is`, self.workspaceHost);
+    return { ok: false, step: `the link is from ${ref.host}, a different Slack workspace than the bot token; the host's console log names the token's workspace` };
   }
   return { ok: true, host: self.workspaceHost };
 }
@@ -72,7 +73,7 @@ function notInThread(ref: ThreadRef, read: Extract<ThreadRead, { kind: "read" }>
 async function admitChannel(deps: KnowledgeOpsDeps, self: BotIdentity, channel: string, project: string): Promise<OpResult> {
   const check = await checkChannelReadable(deps.client, channel);
   if (!check.ok) {
-    const step = operatorStep(check.failure, label(deps, channel), self.name);
+    const step = operatorStep(check.failure, label(deps, channel));
     log(deps, "channel.add", false, `${channel} ${project}`, step);
     return { ok: false, text: step };
   }
@@ -108,7 +109,7 @@ export async function addChannel(deps: KnowledgeOpsDeps, input: string, projectI
   const project = projectInput.trim();
   if (!project) return { ok: false, text: "give a project name for this channel" };
   const me = await whoAmI(deps.client);
-  if (!me.ok) return { ok: false, text: `not added: ${operatorStep(me.failure, label(deps, channel), "pmk")}` };
+  if (!me.ok) return { ok: false, text: `not added: ${operatorStep(me.failure, label(deps, channel))}` };
   const foreign = foreignLink(me.self, target.link);
   if (foreign) {
     log(deps, "channel.add", false, `${channel} ${project}`, foreign);
@@ -121,7 +122,7 @@ export async function addChannel(deps: KnowledgeOpsDeps, input: string, projectI
 async function removalRefusal(deps: KnowledgeOpsDeps, channel: string, link: ThreadRef | undefined): Promise<string | undefined> {
   if (!link) return undefined;
   const me = await whoAmI(deps.client);
-  return me.ok ? foreignLink(me.self, link) : operatorStep(me.failure, label(deps, channel), "pmk");
+  return me.ok ? foreignLink(me.self, link) : operatorStep(me.failure, label(deps, channel));
 }
 
 export async function removeChannel(deps: KnowledgeOpsDeps, input: string): Promise<OpResult> {
@@ -211,7 +212,7 @@ async function captureOne(
 ): Promise<{ ok: boolean; lines: string[] }> {
   const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
   const blocked = (step: string) => ({ ok: false, lines: [`blocked ${where}: ${step}`] });
-  if (!me.ok) return blocked(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
+  if (!me.ok) return blocked(operatorStep(me.failure, label(deps, ref.channel)));
   const workspace = linkWorkspace(me.self, ref);
   if (!workspace.ok) return blocked(workspace.step);
   const knowledge = currentKnowledge();
@@ -227,7 +228,7 @@ async function captureOne(
   const now = deps.now ?? (() => new Date());
   const read = await readLinkedThread(deps, me.self, ref.channel, ref.threadTs ?? ref.ts);
   if (read.kind === "not_a_thread") return blocked("not a thread (the message has no replies)");
-  if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel), me.self.name));
+  if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel)));
   const stray = notInThread(ref, read);
   if (stray) return blocked(stray);
   const capture = buildCapture({
@@ -328,7 +329,7 @@ async function threadForForget(
   }
   if (hasStoredText(ref.channel, ref.ts)) return { ok: true, threadTs: ref.ts };
   const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.ts, self);
-  if (read.kind === "unavailable") return { ok: false, step: operatorStep(read.failure, label(deps, ref.channel), self.name) };
+  if (read.kind === "unavailable") return { ok: false, step: operatorStep(read.failure, label(deps, ref.channel)) };
   return { ok: true, threadTs: read.kind === "read" ? read.threadTs : ref.ts };
 }
 
@@ -340,7 +341,7 @@ export async function forgetLink(deps: KnowledgeOpsDeps, input: string): Promise
     return { ok: false, text: `not forgotten: ${step}` };
   };
   const me = await whoAmI(deps.client);
-  if (!me.ok) return refused(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
+  if (!me.ok) return refused(operatorStep(me.failure, label(deps, ref.channel)));
   const workspace = linkWorkspace(me.self, ref);
   if (!workspace.ok) return refused(workspace.step);
   const thread = await threadForForget(deps, me.self, ref);

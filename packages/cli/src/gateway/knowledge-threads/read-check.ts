@@ -23,8 +23,6 @@ export async function checkChannelReadable(client: KnowledgeWebClient, channel: 
 export interface BotIdentity {
   userId?: string;
   botId?: string;
-  /** The bot's Slack handle, for `/invite @<name>`. */
-  name: string;
   /** Host of the workspace the token belongs to; links from any other host are refused. */
   workspaceHost?: string;
 }
@@ -44,7 +42,7 @@ export async function whoAmI(client: KnowledgeWebClient): Promise<{ ok: true; se
     const workspaceHost = hostOf(res.url);
     return {
       ok: true,
-      self: { userId: res.user_id, botId: res.bot_id, name: res.user ?? "pmk", ...(workspaceHost ? { workspaceHost } : {}) },
+      self: { userId: res.user_id, botId: res.bot_id, ...(workspaceHost ? { workspaceHost } : {}) },
     };
   } catch (err) {
     return { ok: false, failure: classifySlackError(err) };

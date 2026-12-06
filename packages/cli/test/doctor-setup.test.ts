@@ -63,7 +63,7 @@ describe("doctor setup section", () => {
     assert.deepEqual(r.items, [
       'gateway.json knowledge.threadChannels[3].channel is not a channel id (C… or G…): "nope"; fix or remove the entry',
       "the Slack app lacks `groups:history`, needed to read threads in private channels (G0777PRIV): add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app",
-      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: type `/invite @pmk` in that channel",
+      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: invite this app's bot to that channel (/invite, then pick the app)",
       "project acme-web has no repository named acme-web in the mra workspace /work/mra: add the repo to the mra workspace",
     ]);
   });
@@ -128,7 +128,7 @@ describe("doctor setup section", () => {
     assert.equal(report.results[0].severity, "warn");
     assert.deepEqual(report.results[0].items, [
       "Slack bot token: not checked: socket hang up",
-      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: type `/invite @pmk` in that channel",
+      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: invite this app's bot to that channel (/invite, then pick the app)",
       "mra workspace /work/mra: not checked: spawn mra ENOENT",
     ]);
   });
