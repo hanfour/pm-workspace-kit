@@ -1,6 +1,7 @@
 import { appendAdminLog } from "../admin-log";
 import { shareableReason } from "../shareable-error";
-import { gatewayConfigNotJson, loadRawGatewayConfig } from "../config";
+import { loadRawGatewayConfig } from "../config";
+import { configErrorAnswer, GatewayConfigError } from "../config-error";
 import { problemText, resolveKnowledgeConfig, updateThreadChannels, type ThreadChannel } from "./config";
 import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
@@ -251,7 +252,7 @@ async function captureOne(
 function couldNotSave(deps: KnowledgeOpsDeps, where: string, err: unknown): { ok: false; lines: string[] } {
   const reason = shareableReason(err);
   log(deps, "capture", false, where, reason);
-  if (err instanceof SyntaxError) return { ok: false, lines: [`failed ${where}: ${gatewayConfigNotJson(err)}`] };
+  if (err instanceof GatewayConfigError) return { ok: false, lines: [`failed ${where}: ${configErrorAnswer(err)}`] };
   const step = typeof (err as NodeJS.ErrnoException).code === "string"
     ? "; check that path, and that ~/.pmk/knowledge is writable by this user and has free space, then run it again"
     : "";

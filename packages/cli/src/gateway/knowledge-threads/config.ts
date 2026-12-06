@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
-import { gatewayConfigPath, GATEWAY_CONFIG_VERSION } from "../config";
+import { checkGatewayConfig, gatewayConfigPath, parseGatewayJson } from "../config";
+import { GatewayConfigError } from "../config-error";
 import { acquireAuthorizationLockSync, releaseAuthorizationLock } from "../authorization-lock";
 import { isRecord, writeJsonFile } from "../json-store";
 
@@ -132,6 +133,11 @@ export function resolveKnowledgeConfig(raw: unknown): KnowledgeConfig {
  * Runs under the authorization lock that `saveGatewayConfig` takes, so a
  * snapshot loaded before this write is refused when saved after it.
  */
+/** A gateway.json this command will not change; the reason quotes no value, so it is the detail too. */
+function unusable(reason: string): GatewayConfigError {
+  return new GatewayConfigError(reason, reason);
+}
+
 export function updateThreadChannels(
   change: (current: readonly ThreadChannel[]) => readonly ThreadChannel[],
 ): readonly ThreadChannel[] {
@@ -147,17 +153,16 @@ export function updateThreadChannels(
       }
       throw err;
     }
-    const doc: unknown = JSON.parse(text);
-    if (!isRecord(doc) || doc.version !== GATEWAY_CONFIG_VERSION) {
-      throw new Error(`${file} is not a version ${GATEWAY_CONFIG_VERSION} gateway config; not changing it`);
-    }
+    const doc = parseGatewayJson(text);
+    checkGatewayConfig(doc);
+    if (!isRecord(doc)) throw unusable(`${file} is not a JSON object; not changing it`);
     if (doc.knowledge !== undefined && !isRecord(doc.knowledge)) {
-      throw new Error(`knowledge is not an object in ${file}; fix it by hand before changing channels`);
+      throw unusable(`knowledge is not an object in ${file}; fix it by hand before changing channels`);
     }
     const knowledge = doc.knowledge ?? {};
     const current = partition("knowledge.threadChannels", knowledge.threadChannels, parseThreadChannel);
     if (current.notAList) {
-      throw new Error(`knowledge.threadChannels is not a list in ${file}; fix it by hand before changing channels`);
+      throw unusable(`knowledge.threadChannels is not a list in ${file}; fix it by hand before changing channels`);
     }
     const next = change(current.valid);
     writeJsonFile(

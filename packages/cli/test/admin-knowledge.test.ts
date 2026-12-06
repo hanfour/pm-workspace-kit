@@ -246,8 +246,37 @@ describe("a gateway.json that does not parse never puts its text in Slack", () =
     await run("D0ADMINDM", "U0OTHER01", "admin status");
     assert.equal(posts.length, 1);
     assert.doesNotMatch(posts[0].text, /xoxb|SECRET/, posts[0].text);
-    assert.match(posts[0].text, /could not use .*gateway\.json \(Error\): check that file on the host, then run `pmk gateway doctor`/);
+    assert.match(posts[0].text, /gateway\.json field version is not 1: this build reads only version 1 configs; fix it on the host, then run `pmk gateway doctor`/);
   });
+
+  const unusable: Array<[string, unknown, RegExp]> = [
+    ["a version", { version: SECRET, admins: ["U0ADMIN01"], slack: {} },
+      /gateway\.json field version is not 1: this build reads only version 1 configs; fix it on the host, then run `pmk gateway doctor`/],
+    ["a Slack token reference", { version: 1, admins: ["U0ADMIN01"], slack: { botToken: { env: SECRET, cmd: "printf x" } } },
+      /gateway\.json field slack\.botToken is not a string or one \{env\} or \{cmd\} reference: fix it on the host, then run `pmk gateway doctor`/],
+  ];
+  for (const [name, doc, answer] of unusable) {
+    it(`${name} the build cannot use reaches neither Slack nor admin.log from any command, and its detail reaches the local log`, async (t) => {
+      const warn = t.mock.method(console, "warn", () => {});
+      writeBroken(JSON.stringify(doc));
+      const slack = fakeSlack({ threads: { [`C0123ABCD:${PARENT}`]: incident }, history: { C0123ABCD: incident } });
+      const knowledgeClient = () => slack.client;
+      const replies = [
+        (await handleAdminSlash({ actor: "U0ADMIN01", tokens: ["admins", "list"] })).text,
+        (await handleAdminSlash({ actor: "U0ADMIN01", tokens: ["knowledge", "channels"], knowledgeClient })).text,
+        (await handleAdminSlash({ actor: "U0ADMIN01", tokens: ["knowledge", "channel", "acme-ads"], channelId: "C0123ABCD", knowledgeClient })).text,
+        (await handleAdminSlash({ actor: "U0ADMIN01", tokens: ["knowledge", "channel", "remove"], channelId: "C0123ABCD", knowledgeClient })).text,
+        ...(await captureLinks({ client: slack.client, surface: "slack", actor: "U0ADMIN01", sleep: async () => {} }, [LINK])).lines,
+      ];
+      for (const text of replies) {
+        assert.doesNotMatch(text, /xoxb|SECRET/, text);
+        assert.match(text, answer);
+      }
+      assert.doesNotMatch(JSON.stringify(readAdminLog(20)), /xoxb|SECRET/);
+      const logged = warn.mock.calls.map((c) => c.arguments.join(" ")).join("\n");
+      if (name === "a version") assert.match(logged, /SECRETVALUE/, "the value is kept on the host");
+    });
+  }
 
   it("an admin command that meets the broken file mid-run answers and logs without its text", async (t) => {
     quiet(t);

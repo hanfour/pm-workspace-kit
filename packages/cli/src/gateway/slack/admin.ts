@@ -27,7 +27,6 @@
  */
 
 import {
-  gatewayConfigNotJson,
   isAdmin,
   loadRawGatewayConfig,
   resolveReviewConfig,
@@ -57,6 +56,7 @@ import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
 import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
 import { shareableReason } from "../shareable-error";
+import { configErrorAnswer, GatewayConfigError } from "../config-error";
 
 // Re-exported for back-compat: slash-command.ts imports the type and the tests
 // import the mention parsers; all three lived here before the domain split.
@@ -101,7 +101,7 @@ const FILE_ERRORS = new Set(["EACCES", "EEXIST", "ENOENT", "EPERM", "ENOSPC", "E
 /** What went wrong and what the admin does next, for an error no command turned into an answer. */
 function failureStep(err: unknown): string {
   const e = (err ?? {}) as NodeJS.ErrnoException;
-  if (e instanceof SyntaxError) return gatewayConfigNotJson(e);
+  if (err instanceof GatewayConfigError) return configErrorAnswer(err);
   if (typeof e.code === "string" && FILE_ERRORS.has(e.code)) {
     return `could not use ${e.path ?? "a file under ~/.pmk"} (${e.code}): check that path, and that ~/.pmk is writable by the gateway's user and has free space, then run it again`;
   }

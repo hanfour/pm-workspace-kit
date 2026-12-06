@@ -8,9 +8,11 @@ import {
 } from "@pmk/shared";
 import {
   type SecretSource,
+  SecretResolutionError,
   validateSecretSource,
   resolveSecret,
 } from "./secret-source";
+import { configErrorAnswer, GatewayConfigError } from "./config-error";
 import {
   acquireAuthorizationLockSync,
   releaseAuthorizationLock,
@@ -307,6 +309,21 @@ const isAudienceKey = (v: unknown): v is AudienceKey =>
 const asString = (v: unknown): string | undefined =>
   typeof v === "string" ? v : undefined;
 
+const FIX_ON_HOST = "fix it on the host, then run `pmk gateway doctor`";
+
+/** A secret field of gateway.json, refused by field name only: its value may be the secret. */
+function secretField(v: unknown, field: string): SecretSource | undefined {
+  try {
+    return validateSecretSource(v, field);
+  } catch (err) {
+    if (!(err instanceof SecretResolutionError)) throw err;
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} field ${field} is not a string or one {env} or {cmd} reference: ${FIX_ON_HOST}`,
+      err.message,
+    );
+  }
+}
+
 /**
  * Coerce an untrusted parsed config into a valid, fully-populated
  * `GatewayConfig`. The file on disk is external data we never trust
@@ -324,8 +341,9 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     unknown
   >;
   if (r.version !== GATEWAY_CONFIG_VERSION) {
-    throw new Error(
-      `gateway config has version ${r.version}, this build expects ${GATEWAY_CONFIG_VERSION}`,
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} field version is not ${GATEWAY_CONFIG_VERSION}: this build reads only version ${GATEWAY_CONFIG_VERSION} configs; ${FIX_ON_HOST}`,
+      `gateway config has version ${String(r.version)}, this build expects ${GATEWAY_CONFIG_VERSION}`,
     );
   }
   const aRaw = (
@@ -365,8 +383,8 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     r.slack && typeof r.slack === "object" ? r.slack : {}
   ) as Record<string, unknown>;
   const slack: RawSlackConfig = {
-    appToken: validateSecretSource(sRaw.appToken, "slack.appToken"),
-    botToken: validateSecretSource(sRaw.botToken, "slack.botToken"),
+    appToken: secretField(sRaw.appToken, "slack.appToken"),
+    botToken: secretField(sRaw.botToken, "slack.botToken"),
     botUserId: asString(sRaw.botUserId),
     workspaceName: asString(sRaw.workspaceName),
   };
@@ -383,7 +401,7 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
       : undefined;
   const githubToken =
     rawGithub && typeof rawGithub === "object"
-      ? validateSecretSource(
+      ? secretField(
           (rawGithub as { token?: unknown }).token,
           "github.token",
         )
@@ -426,7 +444,7 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
         ? { model: (r.answerGrounding as { model: string }).model } : {}),
     } : undefined,
     mraWorkspace: asString(r.mraWorkspace),
-    apiKey: validateSecretSource(r.apiKey, "apiKey"),
+    apiKey: secretField(r.apiKey, "apiKey"),
     github,
     review,
     audio: r.audio as AudioConfig | undefined,
@@ -493,9 +511,18 @@ function normaliseReviewConfig(raw: unknown): Partial<ReviewConfig> | undefined 
     out.providerMode = o.providerMode;
   if (typeof o.expectedGhUser === "string")
     out.expectedGhUser = o.expectedGhUser;
-  const ghToken = validateSecretSource(o.ghToken, "review.ghToken");
+  const ghToken = secretField(o.ghToken, "review.ghToken");
   if (ghToken !== undefined) out.ghToken = ghToken;
   return out;
+}
+
+/**
+ * Throws the GatewayConfigError that loading `doc` as gateway.json would, so
+ * a command that rewrites the file as plain JSON refuses a config the
+ * gateway could not load.
+ */
+export function checkGatewayConfig(doc: unknown): void {
+  normaliseRawConfig(doc);
 }
 
 /** Test seam — exercises normaliseRawConfig without touching disk. */
@@ -748,7 +775,7 @@ export function isAdminNow(userId: string): AdminCheck {
   try {
     return { ok: true, admin: loadRawGatewayConfig().admins.includes(userId) };
   } catch (err) {
-    if (err instanceof SyntaxError) return { ok: false, reason: gatewayConfigNotJson(err) };
+    if (err instanceof GatewayConfigError) return { ok: false, reason: configErrorAnswer(err) };
     const code = (err as NodeJS.ErrnoException).code;
     if (code) return { ok: false, reason: `could not read ${file} (${code}): check that file on the host, then run \`pmk gateway doctor\`` };
     console.warn(`[pmk] ${file}: ${(err as Error).message}`);
@@ -757,14 +784,18 @@ export function isAdminNow(userId: string): AdminCheck {
 }
 
 /**
- * The answer for a gateway.json that does not parse. It may reach anyone who
- * typed a command, and the parser's message quotes the file, so that message
- * goes to the local log only.
+ * The parsed text of gateway.json. The parser's message quotes the text it
+ * failed on, which can hold a token, so it is only the error's detail.
  */
-export function gatewayConfigNotJson(err: SyntaxError): string {
-  const file = gatewayConfigPath();
-  console.warn(`[pmk] ${file}: ${err.message}`);
-  return `${file} is not valid JSON (${err.name}): fix the JSON on the host, then run \`pmk gateway doctor\``;
+export function parseGatewayJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} is not valid JSON (SyntaxError): fix the JSON on the host, then run \`pmk gateway doctor\``,
+      (err as Error).message,
+    );
+  }
 }
 
 /**
@@ -830,7 +861,7 @@ function onDiskDigest(file: string): string {
  * compares equal and silently overwrites that writer's change.
  */
 function snapshotFromText(text: string): RawGatewayConfig {
-  const cfg = normaliseRawConfig(JSON.parse(text) as unknown);
+  const cfg = normaliseRawConfig(parseGatewayJson(text));
   configSnapshotDigests.set(cfg, digestOfText(text));
   return cfg;
 }
