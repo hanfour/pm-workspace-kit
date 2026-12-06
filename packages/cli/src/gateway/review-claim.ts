@@ -118,6 +118,14 @@ function claimPath(r: ReviewRef): string {
   return path.join(reviewsDir(), `${reviewClaimKey(r)}.json`);
 }
 
+/** forceClaimReview archives the claim it replaces under this name. */
+function archivePath(r: ReviewRef): string {
+  return path.join(reviewsDir(), `${reviewClaimKey(r)}.history.${Date.now()}.${process.pid}.json`);
+}
+
+/** Matches only archivePath's suffix: a repo name may itself contain ".history.". */
+const ARCHIVE_SUFFIX = /\.history\.\d+\.\d+\.json$/;
+
 /**
  * A claim file as found on disk. `unreadable`: it exists but holds no claim,
  * such as a file left empty or half written by a build that wrote in place.
@@ -245,10 +253,7 @@ export function forceClaimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean
   // its orphaned child. A claim with a run id is settled by asking GitHub
   // (settleRunClaim) and never taken over here.
   if (rec !== "unreadable" && rec.done !== true && !(!rec.runId && ownerGone(rec) && isForceable(rec, Date.now()))) return false;
-  const archive = path.join(
-    reviewsDir(),
-    `${reviewClaimKey(r)}.history.${Date.now()}.${process.pid}.json`,
-  );
+  const archive = archivePath(r);
   try {
     fs.renameSync(p, archive);
   } catch {
@@ -486,7 +491,7 @@ export async function recoverReviewClaims(
     const p = path.join(dir, name);
     const read = readClaim(p);
     if (read === "missing") continue;
-    if (read === "unreadable" && !name.includes(".history.")) {
+    if (read === "unreadable" && !ARCHIVE_SUFFIX.test(name)) {
       onWarn(`kept unreadable review claim ${name}: whether its run posted cannot be known — an admin \`rerun\` replaces it`);
       continue;
     }

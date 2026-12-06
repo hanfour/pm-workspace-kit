@@ -373,6 +373,36 @@ describe("a claim survives a crash in the middle of writing it", () => {
     });
   }
 
+  it("an unreadable claim whose repo name contains .history. is kept, not swept as an archive", async () => {
+    const { claimReview, reviewClaimKey, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const odd = { owner: "o", repo: "notes.history.v2", pr: 12, headSha: "sha12" };
+    claimReview(odd, { run: RUN });
+    const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(odd)}.json`);
+    fs.writeFileSync(p, "");
+    const old = new Date(Date.now() - HOUR);
+    fs.utimesSync(p, old, old);
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => ({ kind: "none" })), 0);
+    assert.ok(fs.existsSync(p), "the claim file is still there");
+    assert.equal(claimReview(odd), false, "a plain claim still loses to it");
+  });
+
+  it("an unreadable archive left by a forced claim is swept by age", async () => {
+    const { claimReview, forceClaimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const p = await claimFile();
+    claimReview(r, { run: RUN });
+    fs.writeFileSync(p, "{");
+    assert.equal(forceClaimReview(r, { run: RUN }), true);
+    const dir = path.dirname(p);
+    const archives = fs.readdirSync(dir).filter((n) => n !== path.basename(p));
+    assert.equal(archives.length, 1, archives.join(", "));
+    const archive = path.join(dir, archives[0]!);
+    const old = new Date(Date.now() - HOUR);
+    fs.utimesSync(archive, old, old);
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => ({ kind: "none" })), 1);
+    assert.equal(fs.existsSync(archive), false, "the archive is gone");
+    assert.ok(fs.existsSync(p), "the live claim is untouched");
+  });
+
   it("an admin's forced claim takes over an unreadable claim", async () => {
     const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
     claimReview(r, { run: RUN });
