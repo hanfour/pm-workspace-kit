@@ -370,8 +370,9 @@ describe("AudioCoordinator", () => {
       scope: "general",
     });
     await new Promise((r) => setTimeout(r, 10));
-    const n = co.drainOnShutdown(() => {});
-    assert.equal(n, 1);
+    const notices = co.drainOnShutdown(() => {});
+    assert.equal(notices.length, 1);
+    await Promise.all(notices);
     assert.ok(posted.some((m) => m.includes("retry")));
     resolveHang();
     await p;

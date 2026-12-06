@@ -61,7 +61,9 @@ export function parseBugReportCommand(text: string): BugReportCommand | undefine
 }
 
 export class IssueCoordinator {
+  /** Set when the gateway starts to exit: no new report or auto-fix starts. */
   private shuttingDown = false;
+  private drained = false;
   private readonly reportsInFlight = new Set<string>();
   private readonly autoFixControllers = new Map<
     string,
@@ -70,19 +72,22 @@ export class IssueCoordinator {
 
   constructor(private readonly opts: IssueCoordinatorOptions) {}
 
-  drainOnShutdown(): number {
-    if (this.shuttingDown) return 0;
+  closeAdmission(): void {
     this.shuttingDown = true;
-    const active = [...this.autoFixControllers.values()];
-    for (const job of active) {
+  }
+
+  drainOnShutdown(): Promise<void>[] {
+    this.closeAdmission();
+    if (this.drained) return [];
+    this.drained = true;
+    return [...this.autoFixControllers.values()].map((job) => {
       job.controller.abort();
-      void this.reply(
+      return this.reply(
         job.channelId,
         job.threadTs,
         "服務正在重新啟動；GitHub issue 已保留，服務恢復後可在此輸入 `bug` 重試自動修復。",
       );
-    }
-    return active.length;
+    });
   }
 
   private async reply(channel: string, threadTs: string, text: string): Promise<void> {

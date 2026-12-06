@@ -7,7 +7,13 @@ import {
   makeRejectionHandler,
   makeUncaughtExceptionHandler,
 } from "../src/gateway/crash-guard";
-import type { GatewayEvent } from "../src/gateway/events";
+import { readGatewayEvents, type GatewayEvent } from "../src/gateway/events";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+// HOME stays on a throwaway directory for the whole process and is never restored.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-crash-guard-home-"));
 
 describe("describeRejection", () => {
   it("formats an Error", () => {
@@ -160,11 +166,45 @@ describe("uncaught-exception guard", () => {
     assert.deepEqual(exits, [1], "a failed audit write must not block the exit");
   });
 
+  it("a throwing logger still records the crash and still hands over to terminate", () => {
+    const events: GatewayEvent[] = [];
+    const exits: number[] = [];
+    const handler = makeUncaughtExceptionHandler(
+      () => {
+        throw new Error("stdout closed");
+      },
+      (e) => events.push(e),
+      (code) => exits.push(code),
+    );
+    assert.doesNotThrow(() => handler(new Error("boom")));
+    assert.equal(events.length, 1);
+    assert.deepEqual(exits, [1]);
+  });
+
   it("registers a listener and the disposer removes it", () => {
     const before = process.listenerCount("uncaughtException");
-    const dispose = installUncaughtExceptionGuard(() => {});
+    const dispose = installUncaughtExceptionGuard(() => {}, () => {});
     assert.equal(process.listenerCount("uncaughtException"), before + 1);
     dispose();
     assert.equal(process.listenerCount("uncaughtException"), before);
+  });
+
+  it("the installed guard records the crash, then hands the exit to the gateway's terminate", () => {
+    const exits: number[] = [];
+    const dispose = installUncaughtExceptionGuard(() => {}, (code) => {
+      exits.push(code);
+      assert.equal(
+        readGatewayEvents().filter((e) => e.type === "gateway.rejection").length,
+        1,
+        "the crash is on disk before terminate runs",
+      );
+    });
+    try {
+      const listener = process.listeners("uncaughtException").at(-1)!;
+      listener(new Error("boom"), "uncaughtException");
+    } finally {
+      dispose();
+    }
+    assert.deepEqual(exits, [1]);
   });
 });

@@ -188,16 +188,17 @@ export class ReviewCoordinator {
     }
   }
 
-  /**
-   * A (graceful drain): on gateway shutdown, abort every in-flight review —
-   * SIGTERM its mra child so it doesn't run on as an orphan, and release its
-   * claim so the PR is immediately re-reviewable (not falsely "already
-   * reviewed"). Called from the shutdown handler BEFORE process.exit. Implemented
-   * in ReviewRunner; kept here so the coordinator's public surface (and
-   * slack/index.ts) is unchanged.
-   */
-  drainOnShutdown(log: (msg: string) => void): number {
+  /** See ReviewRunner.drainOnShutdown: stops children, keeps their claims. */
+  drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
     return this.runner.drainOnShutdown(log);
+  }
+
+  closeAdmission(): void {
+    this.runner.closeAdmission();
+  }
+
+  whenRunsSettle(): Promise<void> {
+    return this.runner.whenRunsSettle();
   }
 
   private async reply(channel: string, threadTs: string, text: string): Promise<void> {

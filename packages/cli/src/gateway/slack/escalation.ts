@@ -33,6 +33,7 @@ import {
   listPendingEscalations,
   loadExpiredEscalation,
   loadThreadEscalation,
+  markEscalationReminded,
   saveExpiredEscalation,
   saveThreadEscalation,
   type ThreadEscalation,
@@ -359,7 +360,7 @@ export class EscalationCoordinator {
       }
       if (ageMs >= ESCALATION_REMIND_MS && esc.remindedAt === undefined && esc.mentionedUserIds.length > 0) {
         // Record first: a reminder must never be posted twice, even if the post fails.
-        saveThreadEscalation({ ...esc, remindedAt: now });
+        if (!markEscalationReminded(esc.channelId, esc.threadTs, now)) continue;
         appendGatewayEvent({ type: "escalate.reminded", channelId: esc.channelId, threadTs: esc.threadTs, ageDays });
         const tagged = esc.mentionedUserIds.map((u) => `<@${u}>`).join(" ");
         await web.chat

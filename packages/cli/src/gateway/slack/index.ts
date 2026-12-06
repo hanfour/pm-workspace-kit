@@ -142,6 +142,12 @@ export interface SlackAdapterOptions {
    * hitting the network or vision API.
    */
   attachmentIngest?: AttachmentIngestFn;
+  /**
+   * How the process ends when the socket watchdog gives up: the gateway's
+   * terminate("watchdog"). Required with a real socket, the only case that
+   * runs a watchdog.
+   */
+  onWatchdogExit?: () => void;
 }
 
 /**
@@ -195,6 +201,7 @@ export class SlackAdapter {
   private readonly realTransport: boolean;
   /** Self-heal watchdog; started in start(), stopped in stop(). */
   private watchdog?: SocketWatchdog;
+  private readonly onWatchdogExit: () => void;
   /** Hourly: reminds on day 3 and closes on day 14 (EscalationCoordinator.sweepStale). */
   private escalationSweep?: ReturnType<typeof setInterval>;
   /** Set once stop() begins draining. A turn that finishes while this is true
@@ -217,6 +224,10 @@ export class SlackAdapter {
     ) {
       throw new Error("slack.appToken and slack.botToken must be set");
     }
+    if (!useFakeTransport && !opts.onWatchdogExit) {
+      throw new Error("onWatchdogExit must be set with a real Slack socket");
+    }
+    this.onWatchdogExit = opts.onWatchdogExit ?? (() => {});
     this.config = opts.config;
     this.onLog = opts.onLog ?? (() => {});
     this.wasOffline = opts.wasOffline;
@@ -423,18 +434,8 @@ export class SlackAdapter {
           presence: this.presence,
           admins: this.config.admins,
           onLog: this.onLog,
-          // C1: the watchdog loud-exit bypasses adapter.stop(), so drain
-          // in-flight reviews and audio jobs here too (abort + release) — else
-          // a socket-death restart orphans them exactly like the crashes A/C3
-          // already fixed.
-          beforeExit: () => {
-            const n = this.review.drainOnShutdown(this.onLog);
-            if (n > 0) this.onLog(`watchdog: drained ${n} in-flight review(s) before loud exit`);
-            const na = this.audio.drainOnShutdown(this.onLog);
-            if (na > 0) this.onLog(`watchdog: drained ${na} in-flight audio job(s) before loud exit`);
-            const ni = this.issue.drainOnShutdown();
-            if (ni > 0) this.onLog(`watchdog: drained ${ni} in-flight auto-fix job(s) before loud exit`);
-          },
+          closeAdmission: () => this.closeAdmission(),
+          exit: () => this.onWatchdogExit(),
         }),
       );
     }
@@ -492,22 +493,8 @@ export class SlackAdapter {
     this.shuttingDown = true;
     this.watchdog?.stop();
     if (this.escalationSweep) clearInterval(this.escalationSweep);
-    // A (graceful drain): detached `:cr:` reviews and audio jobs run OUTSIDE
-    // the turn queue, so `queue.waitForAll()` below never waits for them — a
-    // restart would orphan them. Abort + release them here. Synchronous + fast,
-    // so it fits the shutdown grace window.
-    const drainedReviews = this.review.drainOnShutdown(this.onLog);
-    if (drainedReviews > 0) {
-      this.onLog(`stop: drained ${drainedReviews} in-flight review(s)`);
-    }
-    const drainedAudio = this.audio.drainOnShutdown(this.onLog);
-    if (drainedAudio > 0) {
-      this.onLog(`stop: drained ${drainedAudio} in-flight audio job(s)`);
-    }
-    const drainedIssueFixes = this.issue.drainOnShutdown();
-    if (drainedIssueFixes > 0) {
-      this.onLog(`stop: drained ${drainedIssueFixes} in-flight auto-fix job(s)`);
-    }
+    // Awaited with the queue below, inside the same drain budget.
+    const notices = this.drainDetachedWork("stop");
     try {
       await this.socket.disconnect();
     } catch {
@@ -520,7 +507,7 @@ export class SlackAdapter {
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), timeoutMs);
       });
-      const drained = this.queue.waitForAll().then(() => "drained" as const);
+      const drained = this.waitForDrain(notices).then(() => "drained" as const);
       const winner = await Promise.race([drained, timeout]);
       if (timer) clearTimeout(timer);
       if (winner === "timeout") {
@@ -529,10 +516,44 @@ export class SlackAdapter {
         );
       }
     } else {
-      await this.queue.waitForAll();
+      await this.waitForDrain(notices);
     }
 
     await this.presence.offline();
+  }
+
+  /**
+   * Stop work that runs outside the turn queue: detached `:cr:` reviews, audio
+   * jobs and auto-fixes. `queue.waitForAll()` never waits for them, so without
+   * this an exit leaves their child processes running. Review claims stay held
+   * until each child has closed (see ReviewRunner.drainOnShutdown).
+   * Synchronous; returns the "interrupted, retry" thread notices still
+   * posting, for an exit that wants to wait for them.
+   */
+  /**
+   * Queued turns, the notices of drained detached work, and drained reviews
+   * until their children close and they release their claims: all inside the
+   * one drain budget.
+   */
+  private async waitForDrain(notices: Promise<void>[]): Promise<void> {
+    await Promise.all([this.queue.waitForAll(), Promise.allSettled(notices), this.review.whenRunsSettle()]);
+  }
+
+  /** Refuse new reviews, audio jobs and auto-fixes; the drain below also does this. */
+  closeAdmission(): void {
+    this.review.closeAdmission();
+    this.audio.closeAdmission();
+    this.issue.closeAdmission();
+  }
+
+  drainDetachedWork(label: string): Promise<void>[] {
+    const reviews = this.review.drainOnShutdown(this.onLog);
+    if (reviews.length > 0) this.onLog(`${label}: drained ${reviews.length} in-flight review(s)`);
+    const audio = this.audio.drainOnShutdown(this.onLog);
+    if (audio.length > 0) this.onLog(`${label}: drained ${audio.length} in-flight audio job(s)`);
+    const fixes = this.issue.drainOnShutdown();
+    if (fixes.length > 0) this.onLog(`${label}: drained ${fixes.length} in-flight auto-fix job(s)`);
+    return [...reviews, ...audio, ...fixes];
   }
 
   /**

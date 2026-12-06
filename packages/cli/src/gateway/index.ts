@@ -31,6 +31,8 @@ import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
+import { GRACEFUL_DRAIN_MS, makeTerminate } from "./terminate";
+import { sweepClosedEscalations } from "./session-store";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -171,7 +173,42 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     log(`swept ${sweptMarkers} stale audio-atom marker(s) from a prior run`);
   }
 
+  const sweptEscalations = sweepClosedEscalations();
+  if (sweptEscalations > 0) log(`removed ${sweptEscalations} escalation record(s) closed over 90 days ago`);
+
   const dryRunStats = opts.dryRun ? createDryRunStats() : undefined;
+  // Nothing calls terminate before the adapter below exists: the signal and
+  // crash handlers are installed after it, and its watchdog starts in start().
+  const terminate = makeTerminate({
+    log,
+    closeAdmission: () => adapter.closeAdmission(),
+    stopTimers: () => {
+      hb.stop();
+      keepAwake.stop();
+    },
+    // #44: a single-use graceful-shutdown marker, written BEFORE the adapter
+    // broadcasts offline. The heartbeat itself is kept: the next start needs
+    // the prior timestamp to compute offlineDurationMs.
+    markGracefulShutdown,
+    clearHeartbeat,
+    drainGracefully: async () => {
+      try {
+        // 90s drain budget. The drain awaits queued / in-flight free-chat turns
+        // and drained reviews (until their children close), so users who saw "已排入隊伍" actually get their replies AND the
+        // per-turn "服務重新啟動" restart notices have time to post; if a stuck
+        // LLM round blows the budget we log + proceed so SIGKILL isn't what reaps
+        // the process. `pmk gateway restart` waits ≥95s (see ops.awaitProcessExit)
+        // so this full drain finishes before a new instance starts.
+        await adapter.stop({ drainTimeoutMs: GRACEFUL_DRAIN_MS });
+      } catch (err) {
+        log(`adapter stop error: ${(err as Error).message}`);
+      }
+      if (dryRunStats) logDryRunStats(dryRunStats, log);
+    },
+    drainNow: (kind) => adapter.drainDetachedWork(kind),
+    removeRunState,
+    exit: (code) => process.exit(code),
+  });
   const adapter = new SlackAdapter({
     config: cfg,
     onLog: log,
@@ -181,6 +218,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     gracefulShutdown: hb.gracefulShutdown,
     dryRun: opts.dryRun,
     dryRunOpts: dryRunStats ? { stats: dryRunStats } : undefined,
+    onWatchdogExit: () => void terminate("watchdog", "socket watchdog gave up"),
   });
 
   const supervised: "launchd" | null = process.env.PMK_SERVICE === "launchd" ? "launchd" : null;
@@ -194,59 +232,18 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     serviceLabel,
   });
 
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    log(`received ${signal}, shutting down…`);
-    hb.stop();
-    keepAwake.stop();
-    // #44: write a single-use graceful-shutdown marker BEFORE
-    // stopping the adapter (which broadcasts offline). If the marker
-    // write fails or shutdown is interrupted we degrade to crash
-    // semantics on next start — cosmetic broadcast spam, no
-    // functional regression. Note: we deliberately do NOT call
-    // clearHeartbeat() here — the next startHeartbeat() needs to see
-    // the prior heartbeat timestamp to compute offlineDurationMs
-    // accurately.
-    markGracefulShutdown();
-    try {
-      // 90s drain budget. The drain awaits queued / in-flight free-chat turns
-      // so users who saw "已排入隊伍" actually get their replies AND the
-      // per-turn "服務重新啟動" restart notices have time to post; if a stuck
-      // LLM round blows the budget we log + proceed so SIGKILL isn't what reaps
-      // the process. `pmk gateway restart` waits ≥95s (see ops.awaitProcessExit)
-      // so this full drain finishes before a new instance starts.
-      await adapter.stop({ drainTimeoutMs: 90_000 });
-    } catch (err) {
-      log(`adapter stop error: ${(err as Error).message}`);
-    }
-    if (dryRunStats) {
-      log("");
-      log("=== dry-run session metrics ===");
-      log(`  chat.postMessage stubbed:   ${dryRunStats.postMessage}`);
-      log(`  chat.postEphemeral stubbed: ${dryRunStats.postEphemeral}`);
-      log(`  reactions.add stubbed:      ${dryRunStats.reactionAdd}`);
-      log(`  other writes stubbed:       ${dryRunStats.otherWrites}`);
-      log(
-        "  (retrieval / LLM token / escalation counters live in dryrun-events-YYYY-MM.log)",
-      );
-    }
-    removeRunState();
-    process.exit(0);
-  };
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void terminate("signal", "received SIGINT"));
+  process.on("SIGTERM", () => void terminate("signal", "received SIGTERM"));
   // C3: don't let a stray unhandled rejection (e.g. @slack/socket-mode
   // rejecting with `undefined` during reconnect churn) crash the daemon and
   // orphan in-flight reviews. Log + keep running; the socket-watchdog still
   // owns deliberate loud-exit on genuine unrecoverable socket failure.
   installUnhandledRejectionGuard(log);
   // A synchronous throw that escaped every try/catch is NOT survivable, but it
-  // must not vanish either: record the crash on the event stream, then exit(1)
-  // so launchd restarts a clean process. Without this, Node's default crash
-  // leaves no auditable trace of why the gateway disappeared.
-  installUncaughtExceptionGuard(log);
+  // must not vanish either: record the crash on the event stream, then
+  // terminate so launchd restarts a clean process. Without this, Node's default
+  // crash leaves no auditable trace of why the gateway disappeared.
+  installUncaughtExceptionGuard(log, () => void terminate("uncaught", "uncaught exception"));
 
   try {
     const info = await adapter.start();
@@ -262,15 +259,22 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
       `gateway up. Slack=${info.workspaceName} botUser=<@${info.botUserId}>. Ctrl+C to stop.`,
     );
   } catch (err) {
-    hb.stop();
-    keepAwake.stop();
-    clearHeartbeat();
-    removeRunState();
+    await terminate("startup-failed", "startup failed");
     throw err;
   }
 
   // Block forever; SIGINT/SIGTERM handlers exit.
   await new Promise(() => {});
+}
+
+function logDryRunStats(stats: ReturnType<typeof createDryRunStats>, log: (msg: string) => void): void {
+  log("");
+  log("=== dry-run session metrics ===");
+  log(`  chat.postMessage stubbed:   ${stats.postMessage}`);
+  log(`  chat.postEphemeral stubbed: ${stats.postEphemeral}`);
+  log(`  reactions.add stubbed:      ${stats.reactionAdd}`);
+  log(`  other writes stubbed:       ${stats.otherWrites}`);
+  log("  (retrieval / LLM token / escalation counters live in dryrun-events-YYYY-MM.log)");
 }
 
 /**

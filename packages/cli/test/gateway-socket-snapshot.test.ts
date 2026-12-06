@@ -25,6 +25,7 @@ describe("SocketWatchdog.snapshot", () => {
       health,
       reconnect: async () => { /* success */ },
       terminate: async () => {},
+      closeAdmission: () => {},
       exit: () => {},
       now: () => now,
       onLog: () => {},

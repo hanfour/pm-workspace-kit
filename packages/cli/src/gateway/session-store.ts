@@ -309,6 +309,8 @@ export interface ThreadEscalation {
   remindedAt?: number;
   /** On a closed escalation: a late reply from a tagged person was acknowledged. */
   lateReplyAckedAt?: number;
+  /** On a closed escalation: when it closed. Records closed by older builds lack it. */
+  closedAt?: number;
 }
 
 function escalationsDir(): string {
@@ -348,6 +350,29 @@ export function loadThreadEscalation(
 
 export function saveThreadEscalation(esc: ThreadEscalation): void {
   writeJsonFile(escalationFile(esc.channelId, esc.threadTs), esc);
+}
+
+/**
+ * Record the day-3 reminder on a marker that is still pending and not yet
+ * reminded. Returns the updated marker, or undefined when there is nothing to
+ * remind (answered, claimed, closed, or reminded already).
+ *
+ * The caller's copy may be stale: the sweep awaits a Slack post between
+ * markers, and a reply can claim one meanwhile. Writing that copy back would
+ * make an answered escalation pending again. The read, check and write here
+ * are synchronous, and this process is the only one that writes escalations,
+ * so nothing can claim between them.
+ */
+export function markEscalationReminded(
+  channelId: string,
+  threadTs: string,
+  at: number,
+): ThreadEscalation | undefined {
+  const current = loadThreadEscalation(channelId, threadTs);
+  if (!current || current.remindedAt !== undefined) return undefined;
+  const reminded = { ...current, remindedAt: at };
+  saveThreadEscalation(reminded);
+  return reminded;
 }
 
 export function clearThreadEscalation(
@@ -403,6 +428,11 @@ export function claimThreadEscalation(
  * be recognised and acknowledged. Atomic rename, so a reply that is being
  * absorbed at the same moment wins or loses cleanly. Returns the marker, or
  * undefined if it was no longer pending.
+ *
+ * Both ways an escalation closes, the day-14 sweep and an admin's close, come
+ * through here, so a late reply is treated the same after either: the first
+ * one from a tagged person is acknowledged and not absorbed, and anything
+ * after it is ordinary conversation.
  */
 export function expireThreadEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {
   const file = escalationFile(channelId, threadTs);
@@ -412,7 +442,51 @@ export function expireThreadEscalation(channelId: string, threadTs: string): Thr
   } catch {
     return undefined;
   }
-  return readJsonFile(expired, isStoredThreadEscalation);
+  const esc = readJsonFile(expired, isStoredThreadEscalation);
+  if (!esc) return undefined;
+  const closed = { ...esc, closedAt: Date.now() };
+  writeJsonFile(expired, closed);
+  return closed;
+}
+
+/** Long enough that a late reply to a closed escalation is still recognised. */
+const CLOSED_ESCALATION_KEEP_MS = 90 * 86_400_000;
+
+/**
+ * Remove the records of escalations closed more than 90 days ago, by their
+ * `closedAt`. A record closed by an older build has none; it gets `closedAt`
+ * = now on first sight, so it is kept for 90 days from this start rather than
+ * judged by a file time that dates from the question. Unreadable records are
+ * left alone. Returns how many were removed.
+ */
+export function sweepClosedEscalations(now: number = Date.now()): number {
+  const dir = escalationsDir();
+  if (!fs.existsSync(dir)) return 0;
+  let removed = 0;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json.expired")) continue;
+    const file = path.join(dir, f);
+    const esc = readJsonFile(file, isStoredThreadEscalation);
+    if (!esc) continue;
+    if (typeof esc.closedAt !== "number" || !Number.isFinite(esc.closedAt)) {
+      // Best effort: a record that cannot be stamped is simply kept, and must
+      // never stop the gateway from starting.
+      try {
+        writeJsonFile(file, { ...esc, closedAt: now });
+      } catch {
+        /* kept unstamped; tried again on the next start */
+      }
+      continue;
+    }
+    if (now - esc.closedAt <= CLOSED_ESCALATION_KEEP_MS) continue;
+    try {
+      fs.unlinkSync(file);
+      removed += 1;
+    } catch {
+      /* already gone */
+    }
+  }
+  return removed;
 }
 
 export function loadExpiredEscalation(channelId: string, threadTs: string): ThreadEscalation | undefined {

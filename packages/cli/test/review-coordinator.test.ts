@@ -777,7 +777,7 @@ describe("ReviewCoordinator idempotency UX (already-reviewed note)", () => {
 });
 
 describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
-  it("aborts an in-flight review (SIGTERM its child) + releases its claim", async () => {
+  it("aborts an in-flight review (SIGTERM its child); the claim is released once the child has closed", async () => {
     const web = new FakeWebClient();
     let started!: () => void;
     const startedP = new Promise<void>((r) => (started = r));
@@ -807,7 +807,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
 
     const logs: string[] = [];
     const drained = c.drainOnShutdown((m) => logs.push(m));
-    assert.equal(drained, 1, "the one in-flight review is drained");
+    assert.equal(drained.length, 1, "the one in-flight review is drained");
     assert.equal(abortedReason, "aborted (gateway shutdown)", "its mra child was aborted");
     assert.ok(
       logs.some((l) => /interrupted .*#3 by shutdown/.test(l)),
@@ -859,9 +859,8 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     });
     await startedP; // review is registered as in-flight on C-REV / 9.9
 
-    c.drainOnShutdown(() => {});
-    // the notice is fire-and-forget (void this.reply(...)); flush microtasks
-    await new Promise((res) => setImmediate(res));
+    // An exit waits on the returned notices; once they settle the post has landed.
+    await Promise.all(c.drainOnShutdown(() => {}));
 
     const notice = web.posted.find((m) =>
       /因服務重新啟動中斷|retry/.test(m.text ?? ""),
@@ -873,9 +872,79 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     await p; // settle the aborted review
   });
 
-  it("drains nothing (returns 0) when no review is in flight", async () => {
+  it("drains nothing when no review is in flight", async () => {
     const c = coord(new FakeWebClient(), gw());
-    assert.equal(c.drainOnShutdown(() => {}), 0);
+    assert.deepEqual(c.drainOnShutdown(() => {}), []);
+  });
+
+  // A claim released while the child still runs lets a restarted gateway
+  // start a second review of the same commit, and both get posted.
+  it("a child that ignores SIGTERM keeps the claim until it is really gone", async () => {
+    const { spawn } = await import("node:child_process");
+    const { claimReview } = await import("../src/gateway/review-claim");
+    const ref = { owner: "acme", repo: "widgets", pr: 5, headSha: "headsha" };
+    let child: ReturnType<typeof spawn> | undefined;
+    let ready!: () => void;
+    const readyP = new Promise<void>((r) => (ready = r));
+    const c = coord(
+      new FakeWebClient(),
+      gw({
+        resolveRepoSlug: async () => "acme/widgets",
+        runMraReview: ((args: { signal?: AbortSignal }) =>
+          new Promise((resolve) => {
+            child = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)"]);
+            child.stdout?.once("data", () => ready());
+            args.signal?.addEventListener("abort", () => child?.kill("SIGTERM"));
+            child.on("close", () => resolve({ ok: false, reason: "aborted (gateway shutdown)", stdout: "", stderr: "" }));
+          })) as never,
+      }),
+    );
+    const run = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: <https://github.com/acme/widgets/pull/5|#5>" });
+    try {
+      await readyP;
+      c.drainOnShutdown(() => {});
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(child?.exitCode, null, "the child is still running after SIGTERM");
+      assert.equal(claimReview(ref), false, "so the claim must still be held");
+    } finally {
+      child?.kill("SIGKILL");
+    }
+    await run;
+    await c.whenRunsSettle();
+    assert.equal(claimReview(ref), true, "released once the child has closed");
+  });
+
+  it("refuses a review that reaches its claim after admission closed: no claim, no child", async () => {
+    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    let resolveTarget!: () => void;
+    const targetGate = new Promise<void>((r) => (resolveTarget = r));
+    let mraStarted = false;
+    const web = new FakeWebClient();
+    const c = coord(
+      web,
+      gw({
+        resolveRepoSlug: async () => "acme/widgets",
+        getPrHead: async () => {
+          await targetGate;
+          return { sha: "headsha", baseRef: "main" };
+        },
+        runMraReview: (async () => {
+          mraStarted = true;
+          return { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" };
+        }) as never,
+      }),
+    );
+    const run = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: <https://github.com/acme/widgets/pull/6|#6>" });
+    try {
+      await new Promise((r) => setImmediate(r));
+      c.closeAdmission();
+    } finally {
+      resolveTarget();
+    }
+    await run;
+    assert.equal(mraStarted, false);
+    assert.equal(readReviewClaimState({ owner: "acme", repo: "widgets", pr: 6, headSha: "headsha" }).kind, "none");
+    assert.ok(web.posted.some((m) => /重新啟動/.test(m.text ?? "")), "the thread is told why");
   });
 });
 

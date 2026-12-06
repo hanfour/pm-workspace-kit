@@ -7,8 +7,11 @@ import type { WebClient } from "@slack/web-api";
 import { EscalationCoordinator } from "../src/gateway/slack/escalation";
 import {
   claimThreadEscalation,
+  expireThreadEscalation,
+  loadExpiredEscalation,
   loadThreadEscalation,
   saveThreadEscalation,
+  sweepClosedEscalations,
 } from "../src/gateway/session-store";
 import { loadAtoms } from "../src/gateway/knowledge";
 import { readGatewayEvents } from "../src/gateway/events";
@@ -318,6 +321,30 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
     assert.equal(events("escalate.reminded").length, 1);
   });
 
+  it("a reply claimed while the sweep is posting another reminder is not brought back", async () => {
+    seed("ts-a", 3.2);
+    seed("ts-b", 3.2);
+    let claimedOther = false;
+    const web = {
+      chat: {
+        postMessage: async (args: { thread_ts?: string }) => {
+          if (!claimedOther) {
+            claimedOther = true;
+            // A tagged person answers the other thread while this post is in flight.
+            const other = args.thread_ts === "ts-a" ? "ts-b" : "ts-a";
+            assert.ok(claimThreadEscalation("C-eng", other));
+          }
+          return { ok: true, ts: "1.1" };
+        },
+      },
+    } as unknown as WebClient;
+    const coord = new EscalationCoordinator({ web, config: makeConfig(), onLog: () => undefined, llm: fakeLlm() });
+    await coord.sweepStale(NOW);
+    const stillPending = ["ts-a", "ts-b"].filter((ts) => loadThreadEscalation("C-eng", ts));
+    assert.equal(stillPending.length, 1, "the answered escalation must stay answered");
+    assert.equal(events("escalate.reminded").length, 1);
+  });
+
   it("does nothing before day 3", async () => {
     seed("ts-young", 2.5);
     const posts: Array<{ text?: string }> = [];
@@ -385,5 +412,74 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
     assert.equal(await coord.maybeAbsorbReply({
       channelId: "C-eng", threadTs: "ts-other", contributorUserId: "U-someone", answerText: "hi",
     }), false);
+  });
+});
+
+describe("sweepClosedEscalations (startup)", () => {
+  const DAY = 86_400_000;
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-esc-closed-"));
+    process.env.HOME = home;
+  });
+  const recordFile = (threadTs: string) =>
+    path.join(home, ".pmk", "gateway", "slack", "escalations", `C1__${threadTs}.json.expired`);
+  const writeRecord = (threadTs: string, extra: Record<string, unknown>) => {
+    fs.mkdirSync(path.dirname(recordFile(threadTs)), { recursive: true });
+    fs.writeFileSync(recordFile(threadTs), JSON.stringify({
+      channelId: "C1", threadTs, question: "q", pendingSince: 1, mentionedUserIds: ["U-it"], ...extra,
+    }));
+  };
+  const ageFile = (file: string, at: number) => fs.utimesSync(file, new Date(at), new Date(at));
+
+  it("removes records closed more than 90 days ago and keeps the rest", () => {
+    const now = Date.now();
+    writeRecord("old", { closedAt: now - 91 * DAY });
+    writeRecord("recent", { closedAt: now - 89 * DAY });
+    saveThreadEscalation({ channelId: "C1", threadTs: "open", question: "q", pendingSince: now - 200 * DAY, mentionedUserIds: [] });
+    assert.equal(sweepClosedEscalations(now), 1);
+    assert.equal(loadExpiredEscalation("C1", "old"), undefined);
+    assert.ok(loadExpiredEscalation("C1", "recent"));
+    assert.ok(loadThreadEscalation("C1", "open"), "a pending escalation is never swept here");
+  });
+
+  it("goes by closedAt, not by the file's mtime", () => {
+    const now = Date.now();
+    writeRecord("t", { closedAt: now - DAY });
+    ageFile(recordFile("t"), now - 400 * DAY);
+    assert.equal(sweepClosedEscalations(now), 0);
+    assert.ok(loadExpiredEscalation("C1", "t"));
+  });
+
+  it("closing stores closedAt, so a question asked long ago is still kept 90 days from its close", () => {
+    const now = Date.now();
+    saveThreadEscalation({ channelId: "C1", threadTs: "t", question: "q", pendingSince: now - 400 * DAY, mentionedUserIds: [] });
+    const closed = expireThreadEscalation("C1", "t");
+    assert.ok(closed?.closedAt !== undefined && closed.closedAt >= now);
+    assert.equal(sweepClosedEscalations(now + 89 * DAY), 0);
+    assert.equal(sweepClosedEscalations(now + 91 * DAY), 1);
+  });
+
+  // Records closed before closedAt existed carry the question's mtime; going
+  // by that could delete one closed yesterday on the first start after upgrade.
+  it("a record without closedAt is kept and counted from the first start that sees it", () => {
+    const now = Date.now();
+    writeRecord("legacy", {});
+    ageFile(recordFile("legacy"), now - 400 * DAY);
+    assert.equal(sweepClosedEscalations(now), 0);
+    assert.equal(loadExpiredEscalation("C1", "legacy")?.closedAt, now);
+    assert.equal(sweepClosedEscalations(now + 91 * DAY), 1);
+  });
+
+  it("a record it cannot stamp is skipped, so a read-only directory never stops startup", () => {
+    writeRecord("legacy", {});
+    const dir = path.dirname(recordFile("legacy"));
+    fs.chmodSync(dir, 0o555);
+    try {
+      assert.equal(sweepClosedEscalations(Date.now()), 0);
+      assert.ok(fs.existsSync(recordFile("legacy")));
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
   });
 });
