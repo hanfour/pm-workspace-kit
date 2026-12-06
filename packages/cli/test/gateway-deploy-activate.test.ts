@@ -195,3 +195,25 @@ describe("rollbackRelease", () => {
     await assert.rejects(rollbackRelease(root, fakeService([true]).deps), /no previous release/);
   });
 });
+
+describe("activate waits out a normal drain", () => {
+  const home = useIsolatedHome("pmk-deploy-activate-drain-");
+
+  it("the new process reports ready 110 s after the restart (a 90 s drain, then startup): activated, not rolled back", async () => {
+    const root = releasesRoot(home.dir());
+    makeRelease(root, OLD);
+    makeRelease(root, NEW);
+    pointLink(root, "current", OLD);
+    let restarted = false;
+    let slept = 0;
+    const deps: ActivateDeps = {
+      serviceRunsCurrent: () => true,
+      restart: async () => { restarted = true; return "kicked"; },
+      sleep: async (ms) => { slept += ms; },
+      readReady: () => (restarted && slept >= 110_000 ? { pid: 200, phase: "ready" } : { pid: 100, phase: "ready" }),
+    };
+    const r = await activateRelease({ root, name: NEW }, deps);
+    assert.equal(r.outcome, "activated");
+    assert.equal(readLink(root, "current"), NEW);
+  });
+});

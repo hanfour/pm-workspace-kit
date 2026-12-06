@@ -1,12 +1,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { SERVICE_EXIT_TIMEOUT_S } from "../run-state";
 import { RELEASE_INFO_FILE, pointLink, readLink, releaseDir, removeLink } from "./paths";
 
+/** Seconds a new process gets to connect once the old one is gone. */
+const STARTUP_ALLOWANCE_S = 30;
 /**
- * ~1 s per poll. The gateway's own drain can take up to 90 s, but launchd's
- * default ExitTimeOut (20 s) kills the old process first, so 60 polls suffice.
+ * ~1 s per poll. The old process may drain for the whole ExitTimeOut the
+ * LaunchAgent sets before launchd starts the new one, so a slow but normal
+ * drain must not be judged a failed start and rolled back.
  */
-export const READY_POLL_MAX = 60;
+export const READY_POLL_MAX = SERVICE_EXIT_TIMEOUT_S + STARTUP_ALLOWANCE_S;
 const POLL_INTERVAL_MS = 1000;
 
 export interface ActivateDeps {

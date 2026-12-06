@@ -107,3 +107,10 @@ describe("install-service entry point", () => {
     assert.ok(r.entry.includes("releases-old"));
   });
 });
+
+describe("install-service plist drain", () => {
+  it("sets ExitTimeOut 95 s so launchd lets the 90 s drain finish", () => {
+    const xml = buildPlist({ nodePath: "/usr/bin/node", distEntry: "/abs/dist/index.js", home: "/Users/x", workingDir: "/ws" });
+    assert.match(xml, /<key>ExitTimeOut<\/key><integer>95<\/integer>/);
+  });
+});

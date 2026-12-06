@@ -347,6 +347,11 @@ pmk gateway install-service --uninstall
 
 - `~/Library/LaunchAgents/com.pmk.gateway.plist` with `KeepAlive: true`
   and `RunAtLoad: true`.
+- `ExitTimeOut: 95`, so launchd lets the gateway finish its 90 s drain.
+  launchd's default (20 s) kills it mid-drain. A service installed by an
+  older build picks this up only after `install-service --force` and one
+  reload of the LaunchAgent (see *Applying a plist change*); `doctor`
+  warns until then.
 - Logs to `~/.pmk/logs/gateway.out.log` / `gateway.err.log`.
 - Sets `PMK_SERVICE=launchd` and `PMK_SERVICE_LABEL=com.pmk.gateway` in
   `EnvironmentVariables` so the gateway knows it is supervised.
@@ -413,8 +418,8 @@ Call the release's own CLI as shown. A `pmk` on `PATH` that is
 zsh, keep `node` and the path as two words: `$CLI` alone as a command
 is not split.
 
-After a switch, `deploy` waits up to 60 s for a new process to report
-`ready`. If none does, it restores the links and restarts the previous
+After a switch, `deploy` waits up to 125 s (the plist's 95 s exit
+timeout plus 30 s to connect) for a new process to report `ready`. If none does, it restores the links and restarts the previous
 release. Each outcome is written to the events log as `gateway.deployed`
 or `gateway.rollback`, with `live` naming the release that is running.
 `pmk gateway status` shows the release. `pmk gateway doctor` has a

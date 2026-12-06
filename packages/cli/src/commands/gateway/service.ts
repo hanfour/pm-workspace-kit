@@ -5,7 +5,7 @@ import { println } from "../../io";
 import { runLaunchctl } from "../../gateway/launchd-exec";
 import { loadRawGatewayConfig } from "../../gateway/config";
 import type { RawGatewayConfig } from "../../gateway/config";
-import { SERVICE_LABEL, installedPlist } from "../../gateway/run-state";
+import { SERVICE_EXIT_TIMEOUT_S, SERVICE_LABEL, installedPlist } from "../../gateway/run-state";
 import { currentEntry, insideGitTree, releasesRoot } from "../../gateway/deploy/paths";
 
 const LAUNCH_AGENTS_DIR = path.join("Library", "LaunchAgents");
@@ -41,6 +41,8 @@ export function buildPlist(o: { nodePath: string; distEntry: string; home: strin
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <!-- launchd's default (20 s) would kill the gateway mid-drain; the drain is designed for 90 s. -->
+  <key>ExitTimeOut</key><integer>${SERVICE_EXIT_TIMEOUT_S}</integer>
   <!-- Interactive (NOT Background): the gateway holds a Slack Socket-Mode
        connection that must answer pings/pongs within seconds. Background
        process-type opts into App Nap / resource throttling, which starves

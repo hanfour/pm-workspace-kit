@@ -30,6 +30,12 @@ export function runningRelease(live: GatewayRunState | undefined): RunningReleas
 }
 
 export const SERVICE_LABEL = "com.pmk.gateway";
+/**
+ * The LaunchAgent's ExitTimeOut: how long launchd lets the gateway drain
+ * after SIGTERM before it kills it. The drain is designed for 90 s; launchd's
+ * default of 20 s would cut it short.
+ */
+export const SERVICE_EXIT_TIMEOUT_S = 95;
 
 function runStatePath(): string {
   return path.join(gatewayDir(), "runtime.json");
