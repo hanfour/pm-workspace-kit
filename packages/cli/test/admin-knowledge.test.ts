@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { useIsolatedHome } from "./helpers/isolated-home";
-import { fakeSlack } from "./helpers/fake-slack";
+import { fakeSlack, platformError, type FakeSlackOptions } from "./helpers/fake-slack";
 import { gatewayConfigPath, type GatewayConfig } from "../src/gateway/config";
 import { SlashCommandHandler } from "../src/gateway/slack/slash-command";
 
@@ -24,13 +24,13 @@ function allowlist(): unknown {
   return JSON.parse(fs.readFileSync(gatewayConfigPath(), "utf8")).knowledge?.threadChannels;
 }
 
-function handler() {
+function handler(opts: { fail?: FakeSlackOptions["fail"]; knowledgeClient?: () => never } = {}) {
   const posts: Array<{ channel: string; text: string }> = [];
-  const slack = fakeSlack({ threads: { [`C0123ABCD:${PARENT}`]: incident }, history: { C0123ABCD: incident } });
+  const slack = fakeSlack({ threads: { [`C0123ABCD:${PARENT}`]: incident }, history: { C0123ABCD: incident }, fail: opts.fail });
   const h = new SlashCommandHandler({
     web: { chat: { postMessage: async (o: { channel: string; text: string }) => { posts.push(o); return { ok: true }; } } } as never,
     config: { admins: ["U0ADMIN01"], slack: {} } as unknown as GatewayConfig,
-    knowledgeClient: () => slack.client,
+    knowledgeClient: opts.knowledgeClient ?? (() => slack.client),
   });
   const run = (channelId: string, userId: string, rest: string) =>
     h.run({ channelId, userId, rest, scope: channelId.startsWith("D") ? { kind: "user", userId } : { kind: "channel", channelId } });
@@ -94,5 +94,88 @@ describe("/pmk admin knowledge", () => {
     assert.match(posts[2].text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted `));
     const captured = path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
     assert.equal(fs.existsSync(captured), false);
+  });
+});
+
+describe("/pmk admin knowledge answers every failure", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+
+  it("a knowledge block of the wrong type: the admin is told which file to fix", async () => {
+    writeConfig("not-an-object");
+    const { run, posts } = handler();
+    await run("C0123ABCD", "U0ADMIN01", "admin knowledge channel acme-ads");
+    assert.equal(posts.length, 1, "one answer");
+    assert.equal(posts[0].channel, "U0ADMIN01");
+    assert.match(posts[0].text, /^:x: .*knowledge is not an object in .*gateway\.json; fix it by hand before changing channels/);
+  });
+
+  it("a gateway.json that is not JSON: the admin is told to fix it and run doctor", async () => {
+    fs.mkdirSync(path.dirname(gatewayConfigPath()), { recursive: true });
+    fs.writeFileSync(gatewayConfigPath(), "{ not json");
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", "admin knowledge channels");
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].text, /^:x: .*gateway\.json is not valid JSON.*`pmk gateway doctor`/);
+  });
+
+  it("a thread lock left by a stopped command: capture and forget say which file to remove", async () => {
+    writeConfig(listed);
+    const lock = `${threadFile()}.lock`;
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 7, startMs: 1_000 }));
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge capture ${LINK}`);
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
+    assert.equal(posts.length, 2);
+    for (const p of posts) assert.match(p.text, /stopped while holding .*\.lock .*remove it if no pmk knowledge command runs/);
+  });
+
+  it("a store error on forget: the admin sees the file and what to do", async () => {
+    writeConfig(listed);
+    const file = threadFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file.replace(/\.json$/, ".generation"), "{");
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].text, /^:x: .*\.generation is damaged; remove it if no pmk knowledge command runs, then forget this thread again/);
+  });
+
+  it("a store write that fails: the admin sees the path, the code and the next step", async () => {
+    writeConfig(listed);
+    const dir = path.dirname(threadFile());
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(dir, "a file where the channel directory belongs");
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].text, /^:x: .*threads\/C0123ABCD \((EEXIST|ENOTDIR)\): check that path, and that ~\/\.pmk is writable/);
+  });
+
+  it("no Slack client (no bot token): the admin is told to set the token", async () => {
+    writeConfig(listed);
+    const { run, posts } = handler({ knowledgeClient: () => { throw new Error("no Slack bot token configured; set slack.botToken in ~/.pmk/gateway.json and restart the gateway"); } });
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge capture ${LINK}`);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].text, /^:x: .*no Slack bot token configured; set slack\.botToken/);
+  });
+
+  it("Slack refusing a read: the admin gets the step for that refusal", async () => {
+    writeConfig(listed);
+    const { run, posts } = handler({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("not_in_channel")) });
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge capture ${LINK}`);
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
+    assert.equal(posts.length, 2);
+    for (const p of posts) assert.match(p.text, /the bot is not in <#C0123ABCD>: type `\/invite @pmk` in that channel/);
+  });
+
+  it("any other admin command that throws still answers", async () => {
+    fs.mkdirSync(path.dirname(gatewayConfigPath()), { recursive: true });
+    fs.writeFileSync(gatewayConfigPath(), "{ not json");
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", "admin admins list");
+    assert.equal(posts.length, 1);
+    assert.match(posts[0].text, /^:x: /);
   });
 });

@@ -93,7 +93,7 @@ export class SlashCommandHandler {
     this.getRuntimeHealthSnapshot = opts.getRuntimeHealthSnapshot;
     this.knowledgeClient = opts.knowledgeClient ?? (() => {
       const token = this.config.slack.botToken;
-      if (!token) throw new Error("no Slack bot token configured");
+      if (!token) throw new Error("no Slack bot token configured; set slack.botToken in ~/.pmk/gateway.json and restart the gateway");
       return createKnowledgeWebClient(token);
     });
   }

@@ -215,7 +215,10 @@ export async function captureLinks(
         const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
         const reason = (err as Error).message ?? String(err);
         log(deps, "capture", false, where, reason);
-        return { ok: false, lines: [`failed ${where}: could not save: ${reason}`] };
+        const step = typeof (err as NodeJS.ErrnoException).code === "string"
+          ? "; check that path, and that ~/.pmk/knowledge is writable by this user and has free space, then run it again"
+          : "";
+        return { ok: false, lines: [`failed ${where}: could not save: ${reason}${step}`] };
       })
       : { ok: false, lines: [`blocked ${input}: not a Slack message link (${LINK_FORMAT})`] };
     if (!result.ok) failed++;
