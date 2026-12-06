@@ -51,13 +51,14 @@ export interface ReaderDeps {
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 100;
 const MAX_RETRIES = 3;
-const MAX_WAIT_SEC = 30;
+/** Total Retry-After waiting one thread may spend; past it the read is partial. */
+export const RATE_LIMIT_BUDGET_SEC = 300;
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function originOf(m: SlackMessage, self: SelfIdentity): MessageOrigin {
   if ((self.userId && m.user === self.userId) || (self.botId && m.bot_id === self.botId)) return "gateway";
-  if (m.bot_id || m.subtype === "bot_message") return "bot";
+  if (m.bot_id || m.app_id || m.bot_profile || m.subtype === "bot_message") return "bot";
   return "human";
 }
 
@@ -86,16 +87,18 @@ function toCaptured(m: SlackMessage & { ts: string }, self: SelfIdentity): Captu
 }
 
 type PageResult =
-  | { ok: true; messages: SlackMessage[]; nextCursor?: string; hasMore: boolean; retries: number }
-  | { ok: false; failure: SlackFailure; retries: number };
+  | { ok: true; messages: SlackMessage[]; nextCursor?: string; hasMore: boolean; retries: number; waitedMs: number }
+  | { ok: false; failure: SlackFailure; retries: number; waitedMs: number; overBudget: boolean };
 
 async function fetchPage(
   deps: ReaderDeps,
   channel: string,
   ts: string,
   cursor: string | undefined,
+  budgetMs: number,
 ): Promise<PageResult> {
   const sleep = deps.sleep ?? defaultSleep;
+  let waitedMs = 0;
   for (let retries = 0; ; retries++) {
     try {
       const res = await deps.client.conversations.replies({
@@ -105,11 +108,14 @@ async function fetchPage(
         ...(cursor ? { cursor } : {}),
       });
       const next = res.response_metadata?.next_cursor;
-      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), hasMore: res.has_more === true, retries };
+      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), hasMore: res.has_more === true, retries, waitedMs };
     } catch (err) {
       const failure = classifySlackError(err);
-      if (failure.kind !== "rate_limited" || retries >= MAX_RETRIES) return { ok: false, failure, retries };
-      await sleep(Math.min(Math.max(failure.retryAfterSec, 1), MAX_WAIT_SEC) * 1000);
+      if (failure.kind !== "rate_limited" || retries >= MAX_RETRIES) return { ok: false, failure, retries, waitedMs, overBudget: false };
+      const wait = Math.max(failure.retryAfterSec, 1) * 1000;
+      if (waitedMs + wait > budgetMs) return { ok: false, failure, retries, waitedMs, overBudget: true };
+      await sleep(wait);
+      waitedMs += wait;
     }
   }
 }
@@ -138,13 +144,16 @@ export async function readThread(
   let cursor: string | undefined;
   let missing: string[] = [];
   let replyCount: number | undefined;
+  let waitedMs = 0;
   for (let page = 1; ; page++) {
-    const result = await fetchPage(deps, channel, threadTs, cursor);
+    const result = await fetchPage(deps, channel, threadTs, cursor, RATE_LIMIT_BUDGET_SEC * 1000 - waitedMs);
+    waitedMs += result.waitedMs;
     if (!result.ok) {
       pages.push({ page, ok: false, messages: 0, retries: result.retries, error: describeFailure(result.failure) });
       if (page === 1) return { kind: "unavailable", failure: result.failure, pages };
       const last = [...byTs.keys()].pop();
-      missing = [`replies after ${last} (page ${page}): ${describeFailure(result.failure)}`];
+      const why = result.overBudget ? ` past the ${RATE_LIMIT_BUDGET_SEC} s wait budget for this thread` : "";
+      missing = [`replies after ${last} (page ${page}): ${describeFailure(result.failure)}${why}`];
       break;
     }
     if (page === 1) {

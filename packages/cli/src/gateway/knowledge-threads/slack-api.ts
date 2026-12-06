@@ -7,6 +7,9 @@ export interface SlackMessage {
   reply_count?: number;
   user?: string;
   bot_id?: string;
+  /** Set on posts by apps, workflows and integrations, also when `user` is set. */
+  app_id?: string;
+  bot_profile?: { id?: string };
   subtype?: string;
   text?: string;
   edited?: { ts?: string };

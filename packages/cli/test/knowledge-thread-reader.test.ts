@@ -6,7 +6,7 @@ import { useIsolatedHome } from "./helpers/isolated-home";
 import { fakeSlack, platformError, rateLimited } from "./helpers/fake-slack";
 import { parseSlackMessageLink, parseChannelOrLink } from "../src/gateway/knowledge-threads/slack-link";
 import { extractMentions } from "../src/gateway/knowledge-threads/mentions";
-import { readThread } from "../src/gateway/knowledge-threads/reader";
+import { RATE_LIMIT_BUDGET_SEC, readThread } from "../src/gateway/knowledge-threads/reader";
 import { spawn } from "node:child_process";
 import { buildCapture, saveCapture, forgetCapture, threadCaptureFile } from "../src/gateway/knowledge-threads/store";
 import { resolveKnowledgeConfig } from "../src/gateway/knowledge-threads/config";
@@ -116,19 +116,43 @@ describe("readThread", () => {
     assert.equal(r.kind === "read" && r.pages[1].retries, 2);
   });
 
-  it("gives up after the retry bound and reports what is missing as partial", async () => {
+  it("waits the whole Retry-After, even past 30 s", async () => {
     const waits: number[] = [];
     const { client } = fakeSlack({
       threads: { "C0123ABCD:1700000000.000100": thread(3) }, pageSize: 2,
-      fail: (call) => (call.cursor === "2" ? rateLimited(600) : undefined),
+      fail: (call, attempt) => (call.cursor === "2" && attempt === 1 ? rateLimited(45) : undefined),
+    });
+    const r = await readThread({ client, sleep: async (ms) => { waits.push(ms); } }, "C0123ABCD", "1700000000.000100", SELF);
+    assert.equal(r.kind === "read" && r.status.state, "complete");
+    assert.deepEqual(waits, [45_000]);
+  });
+
+  it("stops at the thread's wait budget and reports what is missing as partial", async () => {
+    const waits: number[] = [];
+    const retryAfter = Math.ceil((RATE_LIMIT_BUDGET_SEC * 2) / 3);
+    const { client } = fakeSlack({
+      threads: { "C0123ABCD:1700000000.000100": thread(3) }, pageSize: 2,
+      fail: (call) => (call.cursor === "2" ? rateLimited(retryAfter) : undefined),
     });
     const r = await readThread({ client, sleep: async (ms) => { waits.push(ms); } }, "C0123ABCD", "1700000000.000100", SELF);
     assert.equal(r.kind, "read");
     if (r.kind !== "read") return;
     assert.equal(r.status.state, "partial");
-    assert.match(r.status.state === "partial" ? r.status.missing.join(" ") : "", /after 1700000001\.000001.*rate limited/);
+    assert.match(r.status.state === "partial" ? r.status.missing.join(" ") : "",
+      new RegExp(`after 1700000001\\.000001.*rate limited.*${RATE_LIMIT_BUDGET_SEC} s wait budget`));
     assert.equal(r.messages.length, 3);
-    assert.ok(waits.length <= 3 && waits.every((w) => w <= 30_000), `bounded waits: ${waits}`);
+    assert.deepEqual(waits, [retryAfter * 1000]);
+  });
+
+  it("takes a message carrying app_id or bot_profile for a bot", async () => {
+    const messages = [
+      { ts: "1700000000.000100", thread_ts: "1700000000.000100", reply_count: 2, user: "U0ALICE01", text: "alert fired" },
+      { ts: "1700000001.000001", user: "U0WORKFLW", app_id: "A0WORKFLOW", text: "workflow step" },
+      { ts: "1700000001.000002", user: "U0INTEGR1", bot_profile: { id: "B0INTEGR1" }, text: "integration post" },
+    ];
+    const { client } = fakeSlack({ threads: { "C0123ABCD:1700000000.000100": messages } });
+    const r = await readThread({ client, sleep: noSleep }, "C0123ABCD", "1700000000.000100", SELF);
+    assert.deepEqual(r.kind === "read" && r.messages.map((m) => m.origin), ["human", "bot", "bot"]);
   });
 
   it("is unavailable when the first page fails, carrying Slack's error", async () => {
