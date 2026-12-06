@@ -300,9 +300,9 @@ export async function forgetLink(deps: KnowledgeOpsDeps, input: string): Promise
   const forgot = forgetCapture(ref.channel, thread.threadTs);
   if (forgot.kind === "held") return refused(forgot.message);
   const removed = forgot.value;
-  log(deps, "forget", true, where, removed ? undefined : "nothing captured");
-  return removed
-    ? { ok: true, text: `forgot ${where}: deleted ${removed}` }
+  log(deps, "forget", true, where, removed.length ? undefined : "nothing captured");
+  return removed.length
+    ? { ok: true, text: `forgot ${where}: deleted ${removed.join(", ")}` }
     : { ok: true, text: `nothing captured for ${where}` };
 }
 

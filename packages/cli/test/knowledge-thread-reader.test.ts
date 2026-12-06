@@ -276,11 +276,11 @@ describe("capture store", () => {
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).status.state, "complete");
   });
 
-  it("forget deletes the file and says whether there was one", async () => {
+  it("forget deletes the file and says which files it removed", async () => {
     const saved = ran(saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z")));
-    assert.equal(ran(forgetCapture("C0123ABCD", "1700000000.000100")), saved.file);
+    assert.deepEqual(ran(forgetCapture("C0123ABCD", "1700000000.000100")), [saved.file]);
     assert.equal(fs.existsSync(saved.file), false);
-    assert.equal(ran(forgetCapture("C0123ABCD", "1700000000.000100")), undefined);
+    assert.deepEqual(ran(forgetCapture("C0123ABCD", "1700000000.000100")), []);
   });
 
   it("a capture whose command began before a forget is not saved; one that began after it is", async () => {

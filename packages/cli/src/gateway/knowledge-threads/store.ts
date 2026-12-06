@@ -87,13 +87,18 @@ export function buildCapture(args: {
   };
 }
 
-function isCapture(v: unknown): v is ThreadCapture {
+/** Builds before tickets wrote the same schema without one. */
+type StoredCapture = Omit<ThreadCapture, "ticket"> & { ticket?: Ticket };
+
+function isStoredCapture(v: unknown): v is StoredCapture {
   return isRecord(v) && v.schema === THREAD_CAPTURE_SCHEMA && typeof v.contentHash === "string" &&
-    isRecord(v.status) && typeof v.capturedAt === "string" && isTicketValue(v.ticket);
+    isRecord(v.status) && typeof v.capturedAt === "string" && (v.ticket === undefined || isTicketValue(v.ticket));
 }
 
+/** A capture without a ticket counts as ticket 0: older than any ticketed read. */
 export function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
-  return readJsonFile(threadCaptureFile(channel, threadTs), isCapture);
+  const stored = readJsonFile(threadCaptureFile(channel, threadTs), isStoredCapture);
+  return stored && { ...stored, ticket: stored.ticket ?? (0 as Ticket) };
 }
 
 /**
@@ -269,25 +274,39 @@ export function saveCapture(next: ThreadCapture, lock: LockDeps = realLockDeps()
 }
 
 /**
+ * The capture file and every other copy of its text: a `.corrupt-*` copy a
+ * read set aside, or the temp file of a write that stopped before its rename.
+ */
+function copiesOf(file: string): string[] {
+  const base = path.basename(file);
+  let names: string[];
+  try {
+    names = fs.readdirSync(path.dirname(file));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  return names
+    .filter((n) => n === base || n.startsWith(`${base}.corrupt-`) || n.startsWith(`.${base}.tmp.`))
+    .map((n) => path.join(path.dirname(file), n));
+}
+
+/**
  * Record the forget at a new ticket, so no capture that took its ticket
- * earlier writes the thread back, then delete the capture. The value is the
- * file it removed, or undefined when there was none.
+ * earlier writes the thread back, then delete the capture and every copy of
+ * it. The value is the files it removed.
  */
 export function forgetCapture(
   channel: string,
   threadTs: string,
   lock: LockDeps = realLockDeps(),
-): Locked<string | undefined> {
+): Locked<string[]> {
   const file = threadCaptureFile(channel, threadTs);
-  return withThreadLock(file, lock, (): Locked<string | undefined> => {
+  return withThreadLock(file, lock, (): Locked<string[]> => {
     const forgot = forgetUnderLock(file, lock);
     if (forgot.kind === "held") return forgot;
-    try {
-      fs.unlinkSync(file);
-      return { kind: "ran", value: file };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "ran", value: undefined };
-      throw err;
-    }
+    const removed = copiesOf(file);
+    for (const copy of removed) fs.rmSync(copy, { force: true });
+    return { kind: "ran", value: removed };
   });
 }

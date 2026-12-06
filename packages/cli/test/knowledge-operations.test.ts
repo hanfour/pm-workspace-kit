@@ -441,3 +441,48 @@ describe("knowledge thread lock left by a stopped command", () => {
     assert.equal(forgot.ok, false);
   });
 });
+
+describe("a capture written before tickets existed", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+  const corruptCopies = () => fs.readdirSync(path.dirname(threadFile())).filter((f) => f.includes(".corrupt-"));
+
+  async function writeLegacyCapture(): Promise<void> {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    const { ticket: _ticket, ...legacy } = JSON.parse(fs.readFileSync(threadFile(), "utf8"));
+    fs.writeFileSync(threadFile(), JSON.stringify(legacy, null, 2));
+  }
+
+  it("is kept against a partial read, and never copied aside as corrupt", async () => {
+    await writeLegacyCapture();
+    const partial = [{ ...incident[0], reply_count: 5 }, ...incident.slice(1)];
+    const out = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: partial } }).d, [LINK]);
+    assert.deepEqual(out.lines, [
+      `kept C0123ABCD/${PARENT}: the earlier complete capture stays; this read was partial (missing: 3 of 5 replies the parent counts were not returned)`,
+    ]);
+    assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).ticket, undefined, "the stored capture is the old one");
+    assert.deepEqual(corruptCopies(), []);
+  });
+
+  it("is replaced by a later complete read", async () => {
+    await writeLegacyCapture();
+    const correction = { ts: "1700000003.000003", thread_ts: PARENT, user: "U0BOB0001", text: "correction" };
+    const after = [{ ...incident[0], reply_count: 3 }, ...incident.slice(1), correction];
+    const out = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: after } }).d, [LINK]);
+    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 4 messages, complete`]);
+    assert.deepEqual(corruptCopies(), []);
+  });
+
+  it("forget deletes it and every corrupt copy of it, so no thread text stays on disk", async () => {
+    await writeLegacyCapture();
+    const copy = `${threadFile()}.corrupt-0b1c2d3e`;
+    const stoppedWrite = path.join(path.dirname(threadFile()), `.${PARENT}.json.tmp.4242.abcd`);
+    fs.copyFileSync(threadFile(), copy);
+    fs.copyFileSync(threadFile(), stoppedWrite);
+    const out = await forgetLink(deps().d, LINK);
+    assert.match(out.text, /^forgot /);
+    const left = fs.readdirSync(path.dirname(threadFile())).filter((f) => f.includes(PARENT) && !f.endsWith(".forgotten"));
+    assert.deepEqual(left, []);
+  });
+});
