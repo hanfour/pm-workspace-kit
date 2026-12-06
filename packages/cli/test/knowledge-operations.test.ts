@@ -518,6 +518,23 @@ describe("a damaged capture on disk", () => {
     assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).messages.length, 3);
   });
 
+  for (const [name, change] of [
+    ["without messages", (doc: Record<string, unknown>) => { delete doc.messages; }],
+    ["with a message that is not an object", (doc: Record<string, unknown>) => { doc.messages = [null]; }],
+    ["with a message without a ts", (doc: Record<string, unknown>) => { doc.messages = [{ text: "x" }]; }],
+  ] as const) {
+    it(`${name} is forgotten by a reply link like any other damaged capture`, async () => {
+      writeConfig(listed);
+      await captureLinks(deps().d, [LINK]);
+      const doc = JSON.parse(fs.readFileSync(threadFile(), "utf8"));
+      change(doc);
+      fs.writeFileSync(threadFile(), JSON.stringify(doc));
+      const out = await forgetLink(deps().d, REPLY_LINK);
+      assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted `));
+      assert.deepEqual(threadFiles().filter((f) => !f.endsWith(".forgotten")), []);
+    });
+  }
+
   it("is not copied aside by a forget that Slack refuses", async () => {
     writeConfig(listed);
     writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');

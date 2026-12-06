@@ -90,9 +90,36 @@ export function buildCapture(args: {
 /** Builds before tickets wrote the same schema without one. */
 type StoredCapture = Omit<ThreadCapture, "ticket"> & { ticket?: Ticket };
 
+const isString = (v: unknown): v is string => typeof v === "string";
+
+function isListOf<T>(v: unknown, each: (item: unknown) => item is T): v is T[] {
+  return Array.isArray(v) && v.every(each);
+}
+
+function isReadStatus(v: unknown): v is ReadStatus {
+  return isRecord(v) && (v.state === "complete" || (v.state === "partial" && isListOf(v.missing, isString)));
+}
+
+function isCapturedMessage(v: unknown): v is CapturedMessage {
+  return isRecord(v) && isString(v.ts) && isString(v.text) && isString(v.sha256) && Array.isArray(v.files);
+}
+
+function isPageStatus(v: unknown): v is PageStatus {
+  return isRecord(v) && typeof v.page === "number" && typeof v.ok === "boolean";
+}
+
+function isMention(v: unknown): v is Mention {
+  return isRecord(v) && isString(v.kind);
+}
+
+/** Every field a reader of the capture touches; anything else counts as damaged. */
 function isStoredCapture(v: unknown): v is StoredCapture {
-  return isRecord(v) && v.schema === THREAD_CAPTURE_SCHEMA && typeof v.contentHash === "string" &&
-    isRecord(v.status) && typeof v.capturedAt === "string" && (v.ticket === undefined || isTicketValue(v.ticket));
+  return isRecord(v) && v.schema === THREAD_CAPTURE_SCHEMA &&
+    isRecord(v.channel) && isString(v.channel.id) &&
+    [v.threadTs, v.project, v.permalink, v.capturedAt, v.checkedAt, v.capturedBy, v.contentHash].every(isString) &&
+    (v.ticket === undefined || isTicketValue(v.ticket)) &&
+    isReadStatus(v.status) && isListOf(v.pages, isPageStatus) &&
+    isListOf(v.messages, isCapturedMessage) && isListOf(v.mentions, isMention);
 }
 
 /**
