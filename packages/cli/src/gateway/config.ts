@@ -219,6 +219,12 @@ export interface GatewayConfig {
   review?: Partial<ReviewConfig>;
   /** Configuration for audio (voice message) transcription feature. */
   audio?: AudioConfig;
+  /**
+   * Incident-thread capture: kept as written and validated at each use by
+   * `resolveKnowledgeConfig`, so an entry that fails validation is reported
+   * there instead of being dropped by an unrelated admin save.
+   */
+  knowledge?: unknown;
   slack: SlackConfig;
 }
 
@@ -423,6 +429,7 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     github,
     review,
     audio: r.audio as AudioConfig | undefined,
+    knowledge: r.knowledge,
   };
 }
 
