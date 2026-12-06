@@ -98,6 +98,12 @@ export interface AudioRunArgs {
 
 export class AudioCoordinator {
   private readonly inFlight = new Set<InFlightJob>();
+  /**
+   * Jobs posting their final summary, each settled once the job has ended.
+   * Kept apart from inFlight, which the drain clears: the exit still waits
+   * for these.
+   */
+  private readonly summaryPosts = new Set<Promise<void>>();
   /** Set when the gateway starts to exit: no new job may claim from then on. */
   private admissionClosed = false;
 
@@ -142,6 +148,11 @@ export class AudioCoordinator {
     }
     this.inFlight.clear();
     return notices;
+  }
+
+  /** Resolves once every summary post under way has settled. */
+  async whenSummaryPostsSettle(): Promise<void> {
+    await Promise.allSettled([...this.summaryPosts]);
   }
 
   /** Refuse every job that has not claimed yet. Idempotent. */
@@ -310,6 +321,7 @@ export class AudioCoordinator {
       postingSummary: false,
     };
     this.inFlight.add(job);
+    let summaryPosted: (() => void) | undefined;
 
     const t0 = now();
     // Hoisted so the catch block can refund quota if it was reserved.
@@ -474,6 +486,9 @@ export class AudioCoordinator {
         return;
       }
       job.postingSummary = true;
+      const summaryPost = new Promise<void>((resolve) => (summaryPosted = resolve));
+      this.summaryPosts.add(summaryPost);
+      void summaryPost.then(() => this.summaryPosts.delete(summaryPost));
 
       appendGatewayEvent({
         type: "audio.summarized",
@@ -526,6 +541,7 @@ export class AudioCoordinator {
       );
     } finally {
       this.inFlight.delete(job);
+      summaryPosted?.();
       try {
         if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
       } catch {
