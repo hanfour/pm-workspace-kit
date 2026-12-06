@@ -20,7 +20,7 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 ### Added
 
 - **The gateway records which release it runs** in `runtime.json` (`release`).
-- **`gateway status` shows the phase and the running release** next to the release `current` names, with one warning line and the `pmk gateway activate <current>` command when they differ. `status --json` prints `level`, `pid`, `phase`, `supervised`, `serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release` (`running`, `current`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`. `status` still always exits 0.
+- **`gateway status` shows the phase and the running release** next to the release `current` names, with one warning line pointing at `pmk gateway doctor` when they differ. `status --json` prints `level`, `pid`, `phase`, `supervised`, `serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release` (`running`, `current`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`. `status` still always exits 0.
 - **`gateway doctor` `service-definition` check** warns when the definition launchd loaded differs from the plist on disk (program arguments, environment variable names, exit timeout), and when the plist or the `launchctl print` output cannot be read. It only runs `launchctl print`.
 
 ## [v0.46.3] — 2026-12-03 — Honest states for cases, escalations and reviews

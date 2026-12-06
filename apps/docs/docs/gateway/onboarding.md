@@ -226,9 +226,12 @@ direct access to the socket and watchdog state.
 **Running release vs current.** `release` is what the `current` link
 names; `running release` is what the live process reports. When they
 differ, a switch did not finish (for example, a `deploy` interrupted
-before its restart), and `status` prints one warning line with the
-`pmk gateway activate <current>` command that finishes it. A process
-started by an older build does not report its release.
+before its restart), and `status` prints one warning line. It names no
+command: what finishes the switch depends on what launchd will start,
+which `pmk gateway doctor` checks (the plist's entry point, and whether
+the definition launchd loaded matches the plist). `activate <current>`
+does not help here: it sees `current` already in place and does not
+restart. A process started by an older build does not report its release.
 
 **`--json`** prints one object: `level`, `pid`, `phase` (`starting`,
 `ready`, or `null` when no process is alive), `supervised`,

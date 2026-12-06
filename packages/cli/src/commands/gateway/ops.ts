@@ -25,8 +25,7 @@ import {
   runDoctor,
 } from "../../gateway/doctor";
 import { releaseStatusLine } from "../../gateway/doctor-checks/release-entry";
-import { currentEntry, readLink, releasesRoot } from "../../gateway/deploy/paths";
-import { plistEntryPoint } from "../../gateway/deploy/plist-entry";
+import { readLink, releasesRoot } from "../../gateway/deploy/paths";
 import { DEFAULT_CHECKS } from "../../gateway/doctor-checks";
 import {
   seedDemoAtom,
@@ -404,16 +403,6 @@ function currentReleaseOrNull(): string | null {
   }
 }
 
-function launchAgentRunsCurrent(): boolean {
-  const plistPath = installedPlist()?.plistPath;
-  if (plistPath === undefined) return false;
-  try {
-    return plistEntryPoint(fs.readFileSync(plistPath, "utf8")) === currentEntry(releasesRoot());
-  } catch {
-    return false;
-  }
-}
-
 function runningReleaseLines(running: RunningRelease, current: string | null): string[] {
   if (running.kind === "none") return [];
   if (running.kind === "unknown") {
@@ -421,12 +410,9 @@ function runningReleaseLines(running: RunningRelease, current: string | null): s
   }
   const line = `  running release: ${running.name}`;
   if (current === null || running.name === current) return [line];
-  // Not `activate ${current}`: activate sees current already in place and
-  // returns without restarting.
-  const fix = launchAgentRunsCurrent()
-    ? "to run current: pmk gateway restart"
-    : `the LaunchAgent does not run releases/current, so a restart relaunches the old tree; migrate once: ${currentEntry(releasesRoot())} gateway install-service --force, then reload the LaunchAgent as it prints`;
-  return [line, `  ⚠️  the process runs ${running.name}, not current ${current}; ${fix}`];
+  // No fix is named here: it depends on what launchd will start (the plist,
+  // the definition it loaded, or a standalone process), which doctor checks.
+  return [line, `  ⚠️  the process runs ${running.name}, not current ${current}; \`pmk gateway doctor\` shows what launchd will start`];
 }
 
 /**

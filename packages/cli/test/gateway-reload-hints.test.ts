@@ -15,28 +15,36 @@ import type { PrintResult } from "../src/gateway/launchctl";
  */
 const BOOTOUT = /launchctl\s+bootout\b/g;
 const BOOTSTRAP = /launchctl\s+bootstrap\b/;
-const WAIT = /launchctl\s+print\b/;
-const MAX_BLOCK_BREAKS = 3;
+/** A wait, not a mention: a while/until loop or instruction on `launchctl print`. */
+const WAIT = /\b(?:while|until)\b[^\n]*launchctl\s+print\b/;
 
 /**
- * Every bootout followed, in the same command block, by a bootstrap with no
- * `launchctl print` wait between them: shell continuations are joined first,
- * and adjacent lines or a `;`/`&&` chain count the same.
+ * The units a bootout-then-bootstrap sequence is judged in. A fenced code
+ * block is one unit whatever its comments or blank lines; elsewhere a blank
+ * line ends the unit, so separate paragraphs (stop here, restart there) are
+ * not a sequence.
  */
+function units(text: string): string[] {
+  const out: string[] = [];
+  const parts = text.replace(/\\\r?\n/g, " ").split(/^(```[^\n]*\n[\s\S]*?^```)/m);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) out.push(part);
+    else out.push(...part.split(/\n[ \t]*\n/));
+  });
+  return out;
+}
+
+/** Every bootout followed, in the same unit, by a bootstrap with no wait between. */
 function rawSequences(text: string): string[] {
-  const joined = text.replace(/\\\r?\n/g, " ");
   const hits: string[] = [];
-  for (const m of joined.matchAll(BOOTOUT)) {
-    const rest = joined.slice(m.index + m[0].length);
-    const next = BOOTSTRAP.exec(rest);
-    if (next === null) continue;
-    const between = rest.slice(0, next.index);
-    // One command block: no blank line and at most three line breaks apart.
-    // Separate paragraphs (stop here, restart there) are not a sequence.
-    if (/\n[ \t]*\n/.test(between) || (between.match(/\n/g)?.length ?? 0) > MAX_BLOCK_BREAKS) continue;
-    if (WAIT.test(between)) continue;
-    const end = m.index + m[0].length + next.index + next[0].length;
-    hits.push(joined.slice(m.index, end).replace(/\s+/g, " "));
+  for (const unit of units(text)) {
+    for (const m of unit.matchAll(BOOTOUT)) {
+      const rest = unit.slice(m.index + m[0].length);
+      const next = BOOTSTRAP.exec(rest);
+      if (next === null || WAIT.test(rest.slice(0, next.index))) continue;
+      const end = m.index + m[0].length + next.index + next[0].length;
+      hits.push(unit.slice(m.index, end).replace(/\s+/g, " "));
+    }
   }
   return hits;
 }
@@ -72,6 +80,9 @@ describe("the raw-sequence detector", () => {
     "shell continuation": "launchctl bootout gui/501/x && \\\n  launchctl bootstrap gui/501 /p",
     "adjacent lines": "launchctl bootout gui/501/x\nlaunchctl bootstrap gui/501 /p",
     "extra spaces": "launchctl   bootout gui/501/x\nlaunchctl\tbootstrap gui/501 /p",
+    "comment lines between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n# one\n# two\n# three\n# four\nlaunchctl bootstrap gui/501 /p\n```",
+    "a blank line between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n```",
+    "print only mentioned": "launchctl bootout X && echo 'launchctl print' && launchctl bootstrap Y",
   };
   for (const [name, text] of Object.entries(caught)) {
     it(`catches ${name}`, () => assert.equal(rawSequences(text).length, 1));
