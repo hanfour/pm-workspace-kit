@@ -7,8 +7,8 @@
  * invocation or a propose run.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { homeDir } from "./home";
 
 export interface AdoptionMarkers {
   firstRunAt: string | null;
@@ -22,7 +22,7 @@ export interface AdoptionMarkers {
 }
 
 function pmkDir(): string {
-  return path.join(os.homedir(), ".pmk");
+  return path.join(homeDir(), ".pmk");
 }
 
 function markersPath(): string {

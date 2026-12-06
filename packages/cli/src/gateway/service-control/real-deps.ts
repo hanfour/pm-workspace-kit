@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
@@ -11,12 +10,13 @@ import { SERVICE_LABEL, standaloneEnv, type GatewayRunState } from "../run-state
 import type { ServiceDeps } from "./execute";
 import { withControlLock, type LockDeps, type Locked } from "./lock";
 import { parsePsLine, type PsResult, type RunStateRead } from "./observe";
+import { homeDir } from "../../home";
 
 /** A launchctl change gets this long before it counts as timed out. */
 export const LAUNCHCTL_CHANGE_TIMEOUT_MS = 30_000;
 const PS_TIMEOUT_MS = 5_000;
 
-export function launchAgentPath(home = os.homedir(), label = SERVICE_LABEL): string {
+export function launchAgentPath(home = homeDir(), label = SERVICE_LABEL): string {
   return path.join(home, "Library", "LaunchAgents", `${label}.plist`);
 }
 

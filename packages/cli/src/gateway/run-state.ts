@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { gatewayDir } from "./config";
 import { readJsonFile, writeJsonFile } from "./json-store";
+import { homeDir } from "../home";
 
 export interface GatewayRunState {
   pid: number;
@@ -111,7 +111,7 @@ export function serviceLabelValid(label: string): boolean {
 }
 
 function launchAgentPath(label = SERVICE_LABEL): string {
-  return path.join(os.homedir(), "Library", "LaunchAgents", `${label}.plist`);
+  return path.join(homeDir(), "Library", "LaunchAgents", `${label}.plist`);
 }
 
 /** The LaunchAgent plist exists on disk (installed, may or may not be loaded). */

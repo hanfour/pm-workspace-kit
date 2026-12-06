@@ -6,7 +6,6 @@
 // checks themselves stay testable without network access.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { WebClient } from "@slack/web-api";
 
@@ -21,6 +20,7 @@ import { approvedAtomCount } from "./atom-index";
 import { loadConfig } from "../config";
 import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";
+import { homeDir } from "../home";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -159,7 +159,7 @@ export function buildDoctorContext(opts: {
   runners?: Partial<DoctorRunners>;
   manifestRepoPath?: string;
 } = {}): DoctorContext {
-  const home = opts.home ?? os.homedir();
+  const home = opts.home ?? homeDir();
   const configPath =
     opts.home != null
       ? path.join(opts.home, ".pmk", "gateway.json")
@@ -177,7 +177,7 @@ export function buildDoctorContext(opts: {
       // mode read fail is non-fatal — config-file check will report it
     }
     if (opts.home != null) {
-      // Test-mode: read directly so we don't depend on real homedir().
+      // Test-mode: read directly so we do not depend on the real home.
       const raw = fs.readFileSync(configPath, "utf8");
       try {
         const parsed = JSON.parse(raw) as unknown;

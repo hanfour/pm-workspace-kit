@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { println } from "../../io";
 import { loadRawGatewayConfig } from "../../gateway/config";
@@ -10,6 +9,7 @@ import { printService, reloadSteps, type PrintResult } from "../../gateway/launc
 import { loadService, uninstallService } from "../../gateway/service-control/execute";
 import { launchAgentPath } from "../../gateway/service-control/real-deps";
 import { runServiceCommand } from "./ops";
+import { homeDir } from "../../home";
 
 const COLLAB_SENTINEL = path.join(".collab", "repos.json");
 const PMK_LOGS_DIR = path.join(".pmk", "logs");
@@ -163,7 +163,7 @@ export async function installServiceCmd(opts: { load?: boolean; uninstall?: bool
     println("  ⚠️  mraWorkspace not set/valid — mra-ask falls back to cwd-walk from the install dir.");
     workingDir = process.cwd();
   }
-  const resolved = resolveServiceEntry({ scriptDir: __dirname, home: os.homedir(), insideGitTree });
+  const resolved = resolveServiceEntry({ scriptDir: __dirname, home: homeDir(), insideGitTree });
   if (resolved.warning) println(`  ⚠️  ${resolved.warning}`);
   const distEntry = resolved.entry;
   if (!fs.existsSync(distEntry)) {
@@ -183,7 +183,7 @@ export async function installServiceCmd(opts: { load?: boolean; uninstall?: bool
 
 function writePlist(plistPath: string, distEntry: string, workingDir: string): void {
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
-  fs.mkdirSync(path.join(os.homedir(), PMK_LOGS_DIR), { recursive: true });
-  fs.writeFileSync(plistPath, buildPlist({ nodePath: process.execPath, distEntry, home: os.homedir(), workingDir }), "utf8");
+  fs.mkdirSync(path.join(homeDir(), PMK_LOGS_DIR), { recursive: true });
+  fs.writeFileSync(plistPath, buildPlist({ nodePath: process.execPath, distEntry, home: homeDir(), workingDir }), "utf8");
   println(`wrote ${plistPath}`);
 }

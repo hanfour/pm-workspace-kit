@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { ChatMessage } from "@pmk/shared";
+import { homeDir } from "./home";
 
 /**
  * pmk case file — a long-lived bug investigation that accumulates
@@ -70,7 +70,7 @@ export interface CaseFile {
  * optional `baseDir` to override.
  */
 export function casesDir(baseDir?: string): string {
-  return baseDir ?? path.join(os.homedir(), ".pmk", "cases");
+  return baseDir ?? path.join(homeDir(), ".pmk", "cases");
 }
 
 /**

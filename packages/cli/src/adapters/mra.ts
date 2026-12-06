@@ -49,6 +49,7 @@ export {
   type ReviewProviderMode,
   type ReviewPath,
 } from "./mra-review-protocol";
+import { homeDir } from "../home";
 
 /**
  * Documents pmk pulls when ingesting `mra:<repo>`. Aligned to mra's
@@ -214,8 +215,8 @@ const FALLBACK_BIN_PATHS: string[] =
   process.platform === "win32"
     ? []
     : [
-        path.join(os.homedir(), ".local", "bin", "mra"),
-        path.join(os.homedir(), "multi-repo-agent", "bin", "mra.sh"),
+        path.join(homeDir(), ".local", "bin", "mra"),
+        path.join(homeDir(), "multi-repo-agent", "bin", "mra.sh"),
         "/opt/homebrew/bin/mra",
         "/usr/local/bin/mra",
       ];

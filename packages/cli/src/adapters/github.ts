@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { formatFindingBody } from "./mra-review-protocol";
 import { execInGroup } from "./process-group";
+import { homeDir } from "../home";
 
 const execFileAsync = promisify(execFile);
 
@@ -121,7 +122,7 @@ export function findGhBinary(): string | undefined {
     /* not on PATH — try fallbacks */
   }
   for (const p of FALLBACK_GH_PATHS) {
-    const expanded = p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
+    const expanded = p.startsWith("~") ? path.join(homeDir(), p.slice(1)) : p;
     if (existsSync(expanded)) return expanded;
   }
   return undefined;

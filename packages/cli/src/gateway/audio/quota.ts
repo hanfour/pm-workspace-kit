@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { homeDir } from "../../home";
 
 interface DayUsage {
   global: number;
@@ -13,12 +13,12 @@ interface MonthUsage {
 
 function dayFile(now: number): string {
   const d = new Date(now).toISOString().slice(0, 10);
-  return path.join(os.homedir(), ".pmk", "gateway", `audio-usage-${d}.json`);
+  return path.join(homeDir(), ".pmk", "gateway", `audio-usage-${d}.json`);
 }
 
 function monthFile(now: number): string {
   const m = new Date(now).toISOString().slice(0, 7); // YYYY-MM
-  return path.join(os.homedir(), ".pmk", "gateway", `audio-usage-month-${m}.json`);
+  return path.join(homeDir(), ".pmk", "gateway", `audio-usage-month-${m}.json`);
 }
 
 function loadMonth(file: string): MonthUsage {

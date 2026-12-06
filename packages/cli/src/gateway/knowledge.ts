@@ -11,9 +11,9 @@
  */
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import matter from "gray-matter";
+import { homeDir } from "../home";
 
 /**
  * TTL hybrid approval state (v0.7.4):
@@ -85,7 +85,7 @@ export interface KnowledgeAtom {
 }
 
 export function knowledgeRoot(): string {
-  return path.join(os.homedir(), ".pmk", "knowledge");
+  return path.join(homeDir(), ".pmk", "knowledge");
 }
 
 /**

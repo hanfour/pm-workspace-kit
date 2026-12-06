@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { assertSafeBranch } from "../../commands/worktree";
+import { homeDir } from "../../home";
 
 /** Entry point of the CLI inside an exported release. */
 export const ENTRY_RELATIVE = path.join("packages", "cli", "dist", "index.js");
@@ -20,7 +20,7 @@ export interface ReleaseInfo {
 const SHORT_SHA_LENGTH = 7;
 const RELEASE_NAME_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]*-[0-9a-f]{7}$/;
 
-export function releasesRoot(home: string = os.homedir()): string {
+export function releasesRoot(home: string = homeDir()): string {
   return path.join(home, ".pmk", "releases");
 }
 

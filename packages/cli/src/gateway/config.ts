@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
   AUDIENCE_KEYS,
@@ -16,6 +15,7 @@ import {
   acquireAuthorizationLockSync,
   releaseAuthorizationLock,
 } from "./authorization-lock";
+import { homeDir } from "../home";
 
 /**
  * Gateway config — what the host configures once, before
@@ -230,7 +230,7 @@ export interface RawGatewayConfig extends Omit<GatewayConfig, "slack"> {
 export const GATEWAY_CONFIG_VERSION = 1 as const;
 
 export function gatewayDir(): string {
-  return path.join(os.homedir(), ".pmk", "gateway");
+  return path.join(homeDir(), ".pmk", "gateway");
 }
 
 export function reviewWorkspaceDir(): string {
@@ -239,7 +239,7 @@ export function reviewWorkspaceDir(): string {
 }
 
 export function gatewayConfigPath(): string {
-  return path.join(os.homedir(), ".pmk", "gateway.json");
+  return path.join(homeDir(), ".pmk", "gateway.json");
 }
 
 export function gatewayHeartbeatPath(): string {
