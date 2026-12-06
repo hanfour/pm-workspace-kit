@@ -60,7 +60,7 @@ Review showed that a correct quote does not make the incident's attribution, the
 
 **Kept:**
 
-- **One product, listed channels, admin capture only.** A config allowlist names the channels and the project each belongs to (`knowledge.threadChannels: [{channel, project}]`); `pmk knowledge capture-thread <permalink>` and `forget-thread` are admin CLI commands. No reaction capture yet.
+- **One product, listed channels, admin capture only.** A config allowlist names the channels and the project each belongs to (`knowledge.threadChannels: [{channel, project}]`), set as in *Setting it up quickly*; capture and `forget-thread` are admin commands (CLI and `/pmk admin knowledge`). No reaction capture yet.
 - **A complete reader.** `conversations.replies` with cursors, rate-limit retries and per-page status; files listed with name and type and marked not read. "Complete" means "everything the API showed at `checkedAt` was read", never "nothing was deleted before".
 - **Re-verified before answering a status question.** For "is it fixed", "is it still like this" the thread is read again in full first; if that fails the answer says it quotes a snapshot from `checkedAt` that could not be re-checked. Edits are kept as versions; a message deleted since the capture is reported as deleted, and its earlier text is not quoted.
 - **Links are mentions.** A PR, commit, issue or identifier in a thread is recorded as `mentions`. Nothing in the thread makes a linked change "the cause" or "the fix"; an answer says "the thread links PR #n" and quotes what was said around it. Identifiers carry project, kind and value; when the channel's project and a linked repository disagree, both are listed.
@@ -75,6 +75,22 @@ Review showed that a correct quote does not make the incident's attribution, the
 **Prerequisites to verify, not assume:** the installed app's granted scopes (`channels:history`, `groups:history`, `channels:read`, `groups:read`) and that the bot token can read replies in each listed channel; the manifest listing a scope does not mean the installation granted it.
 
 **Evaluation:** someone who knows each incident labels, separately, what was said at the time, any later correction, and what can be verified about the code and the deployment. The set adds a wrong-PR link, a repeated campaign number, an edited and a deleted message, a missing page, a revert and a member who left. Gates: zero confidently wrong statements, zero quotes shown to someone outside the source channel, and a stated answer rate on questions whose answer was recorded.
+
+## Setting it up quickly
+
+Incident threads live in many channels, and an operator should be able to point the gateway at them in seconds and see, in one place, every setting still waiting on them.
+
+**Channel allowlist** (`knowledge.threadChannels: [{channel, project}]` in gateway.json, read on every use, no restart):
+
+- In Slack, an admin invites the bot to the channel and types `/pmk admin knowledge channel <project>` there. The gateway checks that it can read a thread in that channel (`conversations.replies` on a recent thread) and replies with what it saved, or with the exact missing step ("invite the bot with /invite @pmk", "the app lacks groups:history"). `/pmk admin knowledge channel remove` and `/pmk admin knowledge channels` list and remove.
+- From the CLI: `pmk knowledge channel add <channel id or any message link> --project <p>`, `remove`, `list`, with the same check.
+
+**Capture by link, one or many:**
+
+- `pmk knowledge capture-thread <link>... [--from <file>] [--project <p>]` and `/pmk admin knowledge capture <link>...` report one line per link: captured (with message count and status), or the one step that blocks it: the bot is not in that channel (and which channel), the channel is not on the allowlist (with the command that adds it), a scope is missing, the link is not a thread. With `--project`, a channel not yet on the allowlist is added with that project as part of the capture, after the read check passes.
+- A file of links (one per line, `#` comments allowed) is how an evaluation set's sources are loaded.
+
+**One list of what is waiting on the operator:** `pmk gateway doctor` gains a `setup` section listing, each with the exact action: channels on the allowlist the bot cannot read; captures that failed for a reason only the operator can fix; Slack scopes a configured feature needs but the installation lacks; projects named on the allowlist that have no repository in the mra workspace (so `mra why` cannot read their code). Nothing in it is fixed automatically.
 
 ## Not in this design
 
