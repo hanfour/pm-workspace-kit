@@ -6,6 +6,7 @@ import { println } from "../../io";
 import { usageText } from "./actions";
 import {
   type RawGatewayConfig,
+  GatewayConfigConflictError,
   loadRawGatewayConfig,
   saveGatewayConfig,
 } from "../../gateway/config";
@@ -172,6 +173,28 @@ export function buildInitConfig(args: {
   };
 }
 
+/**
+ * Save what init built, refused when gateway.json changed after init read it
+ * (a knowledge channel added, an admin removed while the prompts waited).
+ * The check runs under the authorization lock, right before the write.
+ */
+export function saveInitConfig(
+  existing: RawGatewayConfig,
+  cfg: RawGatewayConfig,
+): { ok: true; file: string } | { ok: false; message: string } {
+  try {
+    return { ok: true, file: saveGatewayConfig(cfg, { basedOn: existing }) };
+  } catch (err) {
+    if (!(err instanceof GatewayConfigConflictError)) throw err;
+    return {
+      ok: false,
+      message:
+        "gateway.json changed while init was waiting for your input (another pmk command or the gateway wrote it); " +
+        "nothing saved. Run `pmk gateway init` again.",
+    };
+  }
+}
+
 /** True when a token value is present and, if the user just typed a
  * fresh literal, has the required prefix. A preserved reference ({cmd}/{env})
  * passes without prefix checking — we can't resolve it here. */
@@ -336,7 +359,13 @@ export async function initCmd(): Promise<void> {
       );
       return;
     }
-    const file = saveGatewayConfig(cfg);
+    const saved = saveInitConfig(existing, cfg);
+    if (!saved.ok) {
+      println(chalk.red(saved.message));
+      process.exitCode = 1;
+      return;
+    }
+    const file = saved.file;
     println(chalk.green(`\nsaved → ${file}`));
     println(chalk.dim("Next: `pmk gateway start`"));
   } finally {

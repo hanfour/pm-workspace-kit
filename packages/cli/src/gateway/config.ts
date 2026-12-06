@@ -16,6 +16,7 @@ import {
   releaseAuthorizationLock,
 } from "./authorization-lock";
 import { homeDir } from "../home";
+import { writeJsonFile } from "./json-store";
 
 /**
  * Gateway config — what the host configures once, before
@@ -807,7 +808,12 @@ export function snapshotConfigFromTextForTest(text: string): RawGatewayConfig {
   return snapshotFromText(text);
 }
 
-export function saveGatewayConfig(cfg: RawGatewayConfig): string {
+/**
+ * `basedOn` names the loaded snapshot a newly built config came from (init
+ * builds a fresh object from what it read before its prompts), so the save
+ * is refused when the file changed since that read.
+ */
+export function saveGatewayConfig(cfg: RawGatewayConfig, opts: { basedOn?: RawGatewayConfig } = {}): string {
   // #90: every config write serializes with the GitHub-approve POST critical
   // section via the shared authorization lock. While an approve is in flight
   // this throws AuthorizationLockBusyError instead of writing around it —
@@ -820,23 +826,18 @@ export function saveGatewayConfig(cfg: RawGatewayConfig): string {
     // Conflict check inside the lock: between the caller's read and here,
     // another process may have committed. Refuse rather than clobber — a
     // silent lost update is indistinguishable from the change never happening.
-    const expected = configSnapshotDigests.get(cfg);
+    const expected = configSnapshotDigests.get(opts.basedOn ?? cfg);
     if (expected !== undefined && onDiskDigest(file) !== expected) {
       throw new GatewayConfigConflictError();
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    // Temp file in the same directory, fsynced, renamed over the target with
+    // mode 0600: a crash mid-write leaves the old config whole, never a
+    // truncated one the gateway cannot start from.
+    writeJsonFile(file, cfg, { mode: 0o600 });
     // Re-baseline: admin commands save the same loaded object once per switch
     // branch, and each write is legitimately built on the one before it.
     if (expected !== undefined) {
       configSnapshotDigests.set(cfg, onDiskDigest(file));
-    }
-    // Tighten existing-file permissions in case the file was created with
-    // the umask default.
-    try {
-      fs.chmodSync(file, 0o600);
-    } catch {
-      /* non-POSIX or permission issue — best-effort */
     }
     return file;
   } finally {
