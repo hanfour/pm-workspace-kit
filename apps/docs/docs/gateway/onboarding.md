@@ -194,7 +194,7 @@ service can be loaded but not live if launchd is between restart attempts.
 | Observed | Values |
 |---|---|
 | **Job** (`launchctl print`, 5 s timeout) | `absent` (exit 113, "Could not find service"); `loaded` from our plist or from another one (*foreign*), with its program arguments and pid; `unknown` (any other exit, a timeout, output that does not parse) |
-| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and started within 2 s of the recorded start time); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read, or the pid runs a gateway that started at another time than recorded; never signalled, and nothing starts beside it) |
+| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and the recorded start time is from 1 s before to 16 s after the start `ps` shows; the 15 s extra covers earlier builds, which recorded the start late); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read, or the pid runs a gateway that started at another time than recorded; never signalled, and nothing starts beside it) |
 | **Plist** | `~/Library/LaunchAgents/com.pmk.gateway.plist` exists or not |
 
 Each command changes launchd at most once, and never runs `bootout` and
@@ -202,14 +202,21 @@ Each command changes launchd at most once, and never runs `bootout` and
 or Proc is `unknown` or the Job is foreign, and names what it saw and
 what to run. Success (`stopped`, `restarted`, `loaded`, `uninstalled`)
 is reported only after it is observed; every other outcome exits 1.
-Waits run on the clock: up to 70 s for launchd to unload a job, 90 s
+Right before each `bootout`, `kickstart` or `bootstrap`, the command
+reads the Job again; if it is no longer what the decision assumed (our
+job loaded, or no job), it reports `changed` (1), naming what it saw,
+and changes nothing more. Run `pmk gateway status`, then the command
+again. Waits run on the clock: up to 70 s for launchd to unload a job, 90 s
 for a launchd start to report ready, 95 s for a standalone gateway to
 exit, 30 s for a spawned one to report ready.
 
 These commands hold `~/.pmk/gateway/control.lock` while they run. A
 second command refuses with the holder's pid. A lock left by a command
 that no longer runs (killed, interrupted) is replaced, and the command
-says so. An interrupted command leaves a state, never half a sequence:
+says so. Two commands never replace it at once: replacing runs under
+`control.lock.reclaim`, and a command that finds it refuses. A guard
+older than 10 s, left by a command stopped mid-replace, is removed and
+said; run the command again. An interrupted command leaves a state, never half a sequence:
 `pmk gateway status` and `pmk gateway doctor` show it.
 
 ### `pmk gateway status`
@@ -288,7 +295,7 @@ pmk gateway stop
 | Observed | What it does | Outcome (exit) |
 |---|---|---|
 | Job unknown or Job foreign | nothing | `unknown` / `foreign-job` (1) |
-| Job loaded from our plist | `launchctl bootout` once; waits until launchd no longer lists the job and the gateway it ran has exited | `stopped` (0); `stopping` (1) if not both within 70 s; `failed` (1) if bootout failed and launchd still lists the job; `standalone-running` (1) if a standalone gateway still runs |
+| Job loaded from our plist | `launchctl bootout` once; waits until launchd no longer lists the job and the gateway it ran (the `runtime.json` process and the pid launchd listed) has exited | `stopped` (0); `stopping` (1) if not both within 70 s; `failed` (1) if bootout failed and launchd still lists the job; `standalone-running` (1) if a standalone gateway still runs |
 | Job absent, Proc unknown | nothing | `unknown` (1) |
 | Job absent, a launchd gateway still exiting | nothing | `stopping` (1) |
 | Job absent, a standalone gateway | `SIGTERM`; waits up to 95 s for it to exit (it drains for up to 90 s; a timer forces the exit at 94 s) | `stopped` (0) or `still-running` (1) |
@@ -301,8 +308,9 @@ gateway back until `pmk gateway restart` loads it again.
 
 Restarts the gateway and waits until a new process reports
 `phase: "ready"` (Slack connected): launchd lists the job with a pid,
-`runtime.json` names that pid as ready, and `ps` shows the process
-started after the restart began. A ready record left by an earlier
+`runtime.json` names that pid as ready, `ps` confirms it is that
+process, and its recorded start time (milliseconds) is later than the
+moment the restart began. A ready record left by an earlier
 process, even one whose pid was reused, does not count.
 
 ```
@@ -382,7 +390,7 @@ pmk gateway install-service --uninstall
 | Job loaded from another plist | says another plist holds the label; no reload steps | `written` (1) |
 | Job absent, a gateway runs | says to stop it first | `written` (1) |
 | Job absent, Proc unknown | nothing | `written` (1) |
-| Job absent, no gateway | `launchctl enable` (changes only the override), then `launchctl bootstrap` once | `loaded` (0) when launchd then lists the job; `written` (1) with a hint otherwise |
+| Job absent, no gateway | `launchctl enable` (changes only the override), reads the Job again, then `launchctl bootstrap` once | `loaded` (0) when launchd then lists the job; `written` (1) with a hint otherwise; `changed` (1), not bootstrapped, if the Job was no longer absent after enable |
 
 It does not wait for the gateway; `pmk gateway status` shows when it is ready.
 
@@ -392,7 +400,7 @@ It does not wait for the gateway; `pmk gateway status` shows when it is ready.
 |---|---|---|
 | Job unknown | nothing | `unknown` (1) |
 | Job loaded from another plist | deletes our plist only and names the job left loaded | `uninstalled` (0) |
-| Job loaded from our plist | `bootout` once; waits up to 70 s for the job to unload and the gateway to exit; deletes the plist | `uninstalled` (0); `stopping` (1) or `standalone-running` (1) with the plist deleted; `failed` (1) with the plist kept if bootout failed and launchd still lists the job |
+| Job loaded from our plist | `bootout` once; waits up to 70 s for the job to unload and the gateway to exit; deletes the plist | `uninstalled` (0); `stopping` (1) or `standalone-running` (1) with the plist deleted; `failed` (1) with the plist kept if bootout failed and launchd still lists the job; `changed` (1) with the plist kept |
 | Job absent | deletes the plist | `uninstalled` (0) |
 
 **Applying a plist change.** launchd keeps the definition it loaded.
@@ -514,8 +522,10 @@ arguments decide, not the plist on disk; with no job loaded, the plist
 on disk decides. Otherwise it switches the links and runs `restart`
 (above). It reports `activated` only when the restarted process reports
 the new release. If `restart` refused (`unknown`, `foreign-job`,
-`stopping`, `standalone-running`), it puts the links back and reports
-`refused` (exit 1): nothing was changed. If the restart did not bring up
+`stopping`, `standalone-running`, `changed`), it puts the links back
+(on a first deploy, it removes the `current` link it created) and
+reports `refused` (exit 1): nothing was changed. A restart that stops
+with an error counts as a failed start, below. If the restart did not bring up
 the new release, it puts the links back (only if they still name what it
 wrote) and looks again: if a ready gateway still reports the previous
 release it stops there (`rolled-back`, no second restart); otherwise it
