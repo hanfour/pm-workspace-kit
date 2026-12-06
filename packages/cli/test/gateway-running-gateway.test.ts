@@ -29,3 +29,19 @@ describe("runningGateway", () => {
     assert.deepEqual(runningGateway({ kind: "missing" }, () => assert.fail("ps is not asked")), { kind: "none" });
   });
 });
+
+describe("readRunStateFile", () => {
+  it("a startedAt no Date can hold is a bad record, so status and start never throw on it", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { readRunStateFile } = await import("../src/gateway/service-control/real-deps");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-runstate-"));
+    for (const startedAt of [-1e20, 1e20]) {
+      const file = path.join(dir, "runtime.json");
+      fs.writeFileSync(file, JSON.stringify({ pid: 4242, startedAt, phase: "ready", supervised: null }));
+      assert.equal(readRunStateFile(file).kind, "bad", String(startedAt));
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
