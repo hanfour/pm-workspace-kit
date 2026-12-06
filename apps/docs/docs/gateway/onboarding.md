@@ -194,7 +194,7 @@ service can be loaded but not live if launchd is between restart attempts.
 | Observed | Values |
 |---|---|
 | **Job** (`launchctl print`, 5 s timeout) | `absent` (exit 113, "Could not find service"); `loaded` from our plist or from another one (*foreign*), with its program arguments and pid; `unknown` (any other exit, a timeout, output that does not parse) |
-| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and the recorded start time is from 1 s before to 16 s after the start `ps` shows; the 15 s extra covers earlier builds, which recorded the start late); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read, or the pid runs a gateway that started at another time than recorded; never signalled, and nothing starts beside it) |
+| **Proc** (`runtime.json` + `ps`) | `none`; `gateway` (the pid is alive, runs `gateway start`, and the recorded start time is no earlier than 1 s before the start `ps` shows, so the record was written by the process now at that pid; no upper bound, because earlier builds recorded the start 20 s and more late); `foreign` (the pid now belongs to something else; treated as none and never signalled); `unknown` (`runtime.json` or `ps` could not be read, or the pid runs a gateway that started more than 1 s after the recorded start; never signalled, and nothing starts beside it) |
 | **Plist** | `~/Library/LaunchAgents/com.pmk.gateway.plist` exists or not |
 
 Each command changes launchd at most once, and never runs `bootout` and
@@ -211,12 +211,12 @@ for a launchd start to report ready, 95 s for a standalone gateway to
 exit, 30 s for a spawned one to report ready.
 
 These commands hold `~/.pmk/gateway/control.lock` while they run. A
-second command refuses with the holder's pid. A lock left by a command
-that no longer runs (killed, interrupted) is replaced, and the command
-says so. Two commands never replace it at once: replacing runs under
-`control.lock.reclaim`, and a command that finds it refuses. A guard
-older than 10 s, left by a command stopped mid-replace, is removed and
-said; run the command again. An interrupted command leaves a state, never half a sequence:
+second command refuses (exit 1) with the holder's pid. No command removes
+a lock it did not create. A command that crashed or was killed leaves its
+lock behind, and every later command refuses: when the holder is gone, or
+the lock is empty or unreadable, the message says so and gives
+`rm ~/.pmk/gateway/control.lock`. Run it only if no pmk gateway command
+runs, then run the command again. An interrupted command leaves a state, never half a sequence:
 `pmk gateway status` and `pmk gateway doctor` show it.
 
 ### `pmk gateway status`
@@ -295,7 +295,7 @@ pmk gateway stop
 | Observed | What it does | Outcome (exit) |
 |---|---|---|
 | Job unknown or Job foreign | nothing | `unknown` / `foreign-job` (1) |
-| Job loaded from our plist | `launchctl bootout` once; waits until launchd no longer lists the job and the gateway it ran (the `runtime.json` process and the pid launchd listed) has exited | `stopped` (0); `stopping` (1) if not both within 70 s; `failed` (1) if bootout failed and launchd still lists the job; `standalone-running` (1) if a standalone gateway still runs |
+| Job loaded from our plist | `launchctl bootout` once; waits until launchd no longer lists the job and the gateway it ran (the `runtime.json` process and every pid launchd listed during the command, including one it restarted meanwhile) has exited | `stopped` (0); `stopping` (1) if not both within 70 s; `failed` (1) if bootout failed and launchd still lists the job; `standalone-running` (1) if a standalone gateway still runs |
 | Job absent, Proc unknown | nothing | `unknown` (1) |
 | Job absent, a launchd gateway still exiting | nothing | `stopping` (1) |
 | Job absent, a standalone gateway | `SIGTERM`; waits up to 95 s for it to exit (it drains for up to 90 s; a timer forces the exit at 94 s) | `stopped` (0) or `still-running` (1) |
@@ -307,11 +307,13 @@ gateway back until `pmk gateway restart` loads it again.
 ### `pmk gateway restart`
 
 Restarts the gateway and waits until a new process reports
-`phase: "ready"` (Slack connected): launchd lists the job with a pid,
-`runtime.json` names that pid as ready, `ps` confirms it is that
-process, and its recorded start time (milliseconds) is later than the
-moment the restart began. A ready record left by an earlier
-process, even one whose pid was reused, does not count.
+`phase: "ready"` (Slack connected): launchd lists a pid other than the
+one it listed right before the restart (any pid, if it listed none),
+and `runtime.json` names that pid as ready and was written by it (Proc
+`gateway`, above). For a standalone start, the pid is the spawned
+child's. A kickstart that did nothing leaves the old process, which is
+not confirmed however late it recorded its start. A ready record left
+by an earlier process, even one whose pid was reused, does not count.
 
 ```
 pmk gateway restart

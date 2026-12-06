@@ -23,17 +23,19 @@ Job   = absent                         launchctl print exits 113 ("Could not fin
 Proc  = none                           no runtime.json, or its pid is not alive
       | gateway { pid, startedAt, phase, supervised, release? }
                                        runtime.json pid alive AND `ps -o lstart=,command=` shows it runs
-                                       `gateway start` AND startedAt is from 1 s before to 16 s after
-                                       the start ps shows
+                                       `gateway start` AND startedAt >= the start ps shows - 1 s
+                                       (no upper bound)
       | foreign { pid }                pid alive but ps shows a command other than `gateway start` (pid reuse)
       | unknown                        runtime.json cannot be read or parsed, ps cannot answer, or the pid
-                                       runs `gateway start` but started at another time than recorded
+                                       runs `gateway start` that started more than 1 s after startedAt
 
 Plist = ours                           ~/Library/LaunchAgents/com.pmk.gateway.plist exists
       | none
 ```
 
-`ps` reports the start floored to the second, so a process's own start falls in the second after the ps time; 1 s of slack covers clock rounding the other way. The window extends 15 s further because earlier builds stamped startedAt after loading config, later than the process start: without it, rollback or recovery to such a build could never confirm it ready. A gateway that reuses the pid within those 15 s of the recorded start is accepted as that gateway: not guarded.
+This answers one question: was runtime.json written by the process now running this pid? Any earlier process with the same pid exited before the current one started, so its startedAt is earlier than the current one's start, less ps's 1 s floor (ps floors the start to the second; 1 s covers clock rounding the other way). A late stamp only makes startedAt larger: builds before these commands stamp it after loading config and up to two 10 s `{cmd}` secrets, so 20 s and more after the start. There is therefore no upper bound. A gateway at that pid that started more than 1 s after startedAt is Proc unknown. An earlier process with the same pid that started within the same second as the current one is not told apart: not guarded.
+
+startedAt does not answer "did this process start before or after the action": a late stamp can put an old process's startedAt after the action. Readiness answers that from launchd's pid instead.
 
 Measured `launchctl print` exits on macOS: 113 for a label not loaded (`Could not find service`), 112 for a missing domain, 64 for a malformed argument. Only 113 is `absent`. `ps -o lstart=` follows the locale, so it is run with `LC_ALL=C`.
 
@@ -45,7 +47,12 @@ Job `args` decide whether launchd runs `releases/current`: the plist on disk can
 
 ## Readiness
 
-A restart succeeded when, within its deadline, launchd lists the job with a pid, runtime.json names that same pid with `phase: "ready"`, ps confirms the record names that process (as above), and runtime.json's startedAt (the process's own start, in milliseconds) is later than the moment the action began. ps alone cannot decide "after": a process started earlier in the same second shows the same ps time. A ready record from any earlier process, even one whose pid was reused, is not readiness. For a standalone start, the spawned child's pid replaces launchd's pid.
+Two questions, answered separately.
+
+- **Did this process start because of the action?** launchd: the pid launchd lists now differs from the pid it listed in the re-read right before the action; if it listed none then, any pid it lists now counts. Standalone: the pid is the spawned child's.
+- **Is it ready?** Proc is `gateway` for that pid (so runtime.json was written by the process now running it, above) with `phase: "ready"`.
+
+A restart succeeded when both hold within its deadline. A kickstart that did nothing leaves launchd's pid as it was, so a process that was already running is never confirmed, however late it stamped startedAt. A ready record left by a dead process whose pid the new process reuses is Proc unknown until the new process writes its own.
 
 ## Deadlines
 
@@ -60,9 +67,9 @@ Every wait is measured on a clock (`now()`), never by counting iterations. `laun
 
 ## One command at a time
 
-Every command that may change the service takes `~/.pmk/gateway/control.lock` first (created with O_EXCL, holding the pid and start time). It holds the lock through observation, the action, every wait and any recovery. A second command finds the lock held and refuses with the holder's pid.
+Every command that may change the service takes `~/.pmk/gateway/control.lock` first (created with O_EXCL, holding the pid and start time). It holds the lock through observation, the action, every wait and any recovery. A second command finds the lock held and refuses (exit 1) with the holder's pid. A command removes only the lock it created, after reading it back.
 
-A lock whose holder is no longer that process is stale and is replaced, and the message says so. Replacing runs under `control.lock.reclaim`, created with O_EXCL: inside it the command reads the lock again and removes it only if it still holds exactly the stale content read before, then creates its own with O_EXCL. A lock whose holder is alive is never removed or moved. A command that finds the guard refuses; a guard older than 10 s was left by a command that stopped mid-reclaim, so it is removed, the message says so, and that command changes nothing.
+No command removes or replaces a lock it did not create. Removing a file after checking its content is never atomic: a command that checked a stale lock and then paused could remove a live lock another command took meanwhile. When the holder is provably gone (ps says its pid is gone, or the pid runs a process that started more than 1 s after the holder's recorded start, the identity rule above), or the lock is empty or does not parse, the refusal says so and gives the command to remove it, `rm ~/.pmk/gateway/control.lock`, which is safe only if no pmk gateway command runs. When ps cannot answer, the holder counts as running.
 
 Right before each `bootout`, `kickstart` and `bootstrap`, the command reads the Job again and goes ahead only if it is still what the decision assumed: our job loaded (bootout, kickstart) or no job (bootstrap). Otherwise it reports `changed` (1), naming the Job it saw, and changes nothing more.
 
@@ -76,7 +83,7 @@ Each row is checked top to bottom; the first that matches decides. "Refuse" chan
 |---|---|---|
 | Job unknown | refuse | `unknown` (1) |
 | Job loaded, foreign | refuse | `foreign-job` (1) |
-| Job loaded, ours | bootout once; wait until Job absent AND the gateway process observed before the action has exited AND the pid launchd listed before the bootout no longer runs `gateway start` (runtime.json may be missing while it drains) | `stopped` (0) · either not true at deadline: `stopping` (1) · bootout failed and Job still loaded: `failed` (1) · Job absent but a standalone gateway still runs: `standalone-running` (1) |
+| Job loaded, ours | bootout once; wait until Job absent AND Proc is not a gateway AND the gateway process observed before the action has exited AND no pid launchd listed for the job in any observation of this command (the first, the re-read before the bootout, each poll) still runs `gateway start` (launchd may restart the job meanwhile, and runtime.json may be missing while it drains) | `stopped` (0) · either not true at deadline: `stopping` (1) · bootout failed and Job still loaded: `failed` (1) · Job absent but a standalone gateway still runs: `standalone-running` (1) |
 | Proc unknown | refuse | `unknown` (1) |
 | Job absent, Proc gateway supervised by launchd | none (launchd is unloading it) | `stopping` (1) |
 | Job absent, Proc gateway standalone | SIGTERM; wait for exit | `stopped` (0) · `still-running` (1) |
@@ -143,7 +150,8 @@ It does not wait for readiness; it says `pmk gateway status` shows when the gate
 ## What is not guaranteed
 
 - A launchctl change made outside these commands (by hand, or by a process that does not take the control lock) between the re-read of the Job and the launchd call right after it.
-- Two commands that both find the same reclaim guard older than 10 s: one may remove a guard the other has just created. This needs a command that stopped mid-reclaim and two commands arriving more than 10 s later within the same moment.
+- A command that crashed or was killed leaves its lock; every later command refuses until an operator removes it by hand, as the refusal says.
+- A restart where launchd's new process gets the same pid as the one launchd listed before the action is never confirmed ready (`not-ready`, a false negative). Where launchd restarts the job on its own (a crash) between the re-read and the kickstart, the process it started counts as started by the restart.
 - Two `pmk gateway start` run by hand at the same moment: the gateway's own start check is not exclusive. Every start these commands make holds the control lock.
 - A command killed with SIGKILL prints nothing; the state it leaves is what `status` and `doctor` show.
 - A job launchd throttles after repeated crashes may start later than the deadline; `not-ready` says the start is not confirmed, not that it will not happen.
@@ -152,7 +160,8 @@ It does not wait for readiness; it says `pmk gateway status` shows when the gate
 
 - A table test enumerates every combination of Job × Proc × Plist for each command and checks the decision against the tables, plus the guarantees as properties (at most one mutation; no spawn unless Job absent and Plist none; no bootstrap unless Proc none; never act on unknown or foreign).
 - Executor tests run each command against a fake launchd (stateful: unload delay, bootstrap refused while unloading, timeouts) and a fake clock, covering every outcome in the tables.
-- The lock test starts two other commands at every file step of one stale-lock reclaim and checks that at most one command runs.
+- The lock tests check that a lock this command did not create is never removed or replaced, whether its holder runs, is gone, or cannot be read, and that the refusal gives the `rm` command only when the holder is provably gone or unreadable.
+- The fake launchd has processes that stamp startedAt late. Tests cover a kickstart that did nothing while launchd's process stamps late (not-ready), a restart and a rollback to a late-stamping build (confirmed ready), and a stale ready record whose pid the new process reuses (not readiness until the new process writes its own).
 - `node --test` already refuses real launchctl changes, signals and spawns (#136).
 
 ## Out of scope
