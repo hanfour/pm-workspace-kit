@@ -2,10 +2,10 @@ import { appendAdminLog } from "../admin-log";
 import { loadRawGatewayConfig } from "../config";
 import { resolveKnowledgeConfig, updateThreadChannels, type ThreadChannel } from "./config";
 import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
-import { readThread } from "./reader";
+import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, forgetCapture, saveCapture, type ThreadCapture } from "./store";
+import { buildCapture, forgetCapture, loadCapture, saveCapture, type ThreadCapture } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -50,6 +50,22 @@ function currentKnowledge() {
 }
 
 type Identity = { ok: true; self: BotIdentity } | { ok: false; failure: SlackFailure };
+
+/** The bot token's workspace host when the link belongs to it; otherwise why not. */
+function linkWorkspace(self: BotIdentity, ref: ThreadRef): { ok: true; host: string } | { ok: false; step: string } {
+  if (!self.workspaceHost) return { ok: false, step: "Slack did not say which workspace the bot token belongs to; run `pmk gateway doctor`" };
+  if (ref.host !== self.workspaceHost) {
+    return { ok: false, step: `the link is from ${ref.host}, but the bot token belongs to ${self.workspaceHost}` };
+  }
+  return { ok: true, host: self.workspaceHost };
+}
+
+/** A link naming a thread_ts must point at a message of that thread. */
+function notInThread(ref: ThreadRef, read: Extract<ThreadRead, { kind: "read" }>): string | undefined {
+  if (!ref.threadTs || read.messages.some((m) => m.ts === ref.ts)) return undefined;
+  const partly = read.status.state === "partial" ? " (in the part Slack returned)" : "";
+  return `the linked message ${ref.ts} is not a reply in thread ${read.threadTs}${partly}; copy the link again from Slack`;
+}
 
 async function admitChannel(deps: KnowledgeOpsDeps, self: BotIdentity, channel: string, project: string): Promise<OpResult> {
   const check = await checkChannelReadable(deps.client, channel);
@@ -127,6 +143,8 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
   const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
   const blocked = (step: string) => ({ ok: false, lines: [`blocked ${where}: ${step}`] });
   if (!me.ok) return blocked(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
+  const workspace = linkWorkspace(me.self, ref);
+  if (!workspace.ok) return blocked(workspace.step);
   const knowledge = currentKnowledge();
   const lines: string[] = [];
   let entry = knowledge.threadChannels.find((c) => c.channel === ref.channel);
@@ -142,8 +160,11 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
   const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.threadTs ?? ref.ts, me.self);
   if (read.kind === "not_a_thread") return blocked("not a thread (the message has no replies)");
   if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel), me.self.name));
+  const stray = notInThread(ref, read);
+  if (stray) return blocked(stray);
   const capture = buildCapture({
     ref,
+    workspaceHost: workspace.host,
     read,
     project: entry.project,
     capturedBy: deps.actor,
@@ -167,7 +188,12 @@ export async function captureLinks(
   for (const input of inputs) {
     const ref = parseSlackMessageLink(input);
     const result = ref
-      ? await captureOne(deps, me, ref, project?.trim() || undefined)
+      ? await captureOne(deps, me, ref, project?.trim() || undefined).catch((err: unknown) => {
+        const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
+        const reason = (err as Error).message ?? String(err);
+        log(deps, "capture", false, where, reason);
+        return { ok: false, lines: [`failed ${where}: could not save: ${reason}`] };
+      })
       : { ok: false, lines: [`blocked ${input}: not a Slack message link (${LINK_FORMAT})`] };
     if (!result.ok) failed++;
     lines.push(...result.lines);
@@ -175,12 +201,44 @@ export async function captureLinks(
   return { lines, failed };
 }
 
-export function forgetLink(deps: KnowledgeOpsDeps, input: string): OpResult {
+/**
+ * The thread a link names, checked the way capture checks it: a capture on
+ * disk that holds the linked message settles it; otherwise Slack does.
+ */
+async function threadForForget(
+  deps: KnowledgeOpsDeps,
+  self: BotIdentity,
+  ref: ThreadRef,
+): Promise<{ ok: true; threadTs: string } | { ok: false; step: string }> {
+  const candidate = ref.threadTs ?? ref.ts;
+  const local = loadCapture(ref.channel, candidate);
+  if (local && (!ref.threadTs || local.messages.some((m) => m.ts === ref.ts))) return { ok: true, threadTs: candidate };
+  const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, candidate, self);
+  if (read.kind === "unavailable") return { ok: false, step: operatorStep(read.failure, label(deps, ref.channel), self.name) };
+  if (read.kind === "not_a_thread") {
+    return ref.threadTs
+      ? { ok: false, step: `the linked message ${ref.ts} is not a reply in thread ${ref.threadTs}; copy the link again from Slack` }
+      : { ok: true, threadTs: ref.ts };
+  }
+  const stray = notInThread(ref, read);
+  return stray ? { ok: false, step: stray } : { ok: true, threadTs: read.threadTs };
+}
+
+export async function forgetLink(deps: KnowledgeOpsDeps, input: string): Promise<OpResult> {
   const ref = parseSlackMessageLink(input);
   if (!ref) return { ok: false, text: `\`${input}\` is not a Slack message link (${LINK_FORMAT})` };
-  const threadTs = ref.threadTs ?? ref.ts;
-  const where = `${ref.channel}/${threadTs}`;
-  const removed = forgetCapture(ref.channel, threadTs, new Date());
+  const refused = (step: string): OpResult => {
+    log(deps, "forget", false, `${ref.channel}/${ref.threadTs ?? ref.ts}`, step);
+    return { ok: false, text: `not forgotten: ${step}` };
+  };
+  const me = await whoAmI(deps.client);
+  if (!me.ok) return refused(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
+  const workspace = linkWorkspace(me.self, ref);
+  if (!workspace.ok) return refused(workspace.step);
+  const thread = await threadForForget(deps, me.self, ref);
+  if (!thread.ok) return refused(thread.step);
+  const where = `${ref.channel}/${thread.threadTs}`;
+  const removed = forgetCapture(ref.channel, thread.threadTs, new Date());
   log(deps, "forget", true, where, removed ? undefined : "nothing captured");
   return removed
     ? { ok: true, text: `forgot ${where}: deleted ${removed}` }

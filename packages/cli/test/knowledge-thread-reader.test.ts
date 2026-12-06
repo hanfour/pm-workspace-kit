@@ -39,7 +39,7 @@ describe("Slack message links", () => {
   });
 
   it("refuses what is not a Slack message link", () => {
-    for (const bad of ["", "C0123ABCD", "https://evil.example/archives/C0123ABCD/p1700000000000100",
+    for (const bad of ["", "C0123ABCD", "https://acme.slack.com/archives/C0123ABCD/p1700000001000002?thread_ts=17000x", "https://evil.example/archives/C0123ABCD/p1700000000000100",
       "https://acme.slack.com/archives/C0123ABCD", "https://acme.slack.com/archives/D0123ABCD/p1700000000000100"]) {
       assert.equal(parseSlackMessageLink(bad), undefined, bad);
     }
@@ -189,11 +189,11 @@ describe("readThread completeness", () => {
     const complete = await readThread({ client: full, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     assert.equal(complete.kind === "read" && complete.status.state, "complete");
     if (complete.kind !== "read") return;
-    saveCapture(buildCapture({ ref, read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }), READ_START);
+    saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }), READ_START);
     const [parent, ...replies] = thread(4);
     const short = await readThread({ client: scripted([{ messages: [parent, ...replies.slice(0, 1)], has_more: true }]), sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     if (short.kind !== "read") return assert.fail("expected a read");
-    const result = saveCapture(buildCapture({ ref, read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }), READ_START);
+    const result = saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }), READ_START);
     assert.equal(result.outcome, "kept-complete");
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).messages.length, 5);
   });
@@ -207,7 +207,7 @@ describe("capture store", () => {
     const read = await readThread({ client, sleep: noSleep }, "C0123ABCD", "1700000000.000100", SELF);
     assert.equal(read.kind, "read");
     if (read.kind !== "read") throw new Error("unreachable");
-    return buildCapture({ ref, read, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date(at), identifierPatterns: [] });
+    return buildCapture({ ref, workspaceHost: "acme.slack.com", read, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date(at), identifierPatterns: [] });
   }
 
   it("writes the documented fields at threads/<channel>/<thread-ts>.json", async () => {

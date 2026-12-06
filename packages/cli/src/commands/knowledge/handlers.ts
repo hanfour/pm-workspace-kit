@@ -98,5 +98,5 @@ export async function captureCmd(rest: string[], io: KnowledgeCliIo = defaultIo(
 
 export async function forgetCmd(rest: string[], io: KnowledgeCliIo = defaultIo()): Promise<void> {
   if (rest.length !== 1) return usage(io, "forget-thread");
-  report(io, forgetLink(io.ops(), rest[0]));
+  report(io, await forgetLink(io.ops(), rest[0]));
 }

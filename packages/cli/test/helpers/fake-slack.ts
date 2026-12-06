@@ -31,7 +31,7 @@ export interface FakeSlackOptions {
   pageSize?: number;
   /** Return an error to fail this call instead of answering it. */
   fail?: (call: FakeCall, attempt: number) => Error | undefined;
-  auth?: { user_id?: string; bot_id?: string; user?: string; scopes?: string[] };
+  auth?: { user_id?: string; bot_id?: string; user?: string; url?: string; scopes?: string[] };
 }
 
 /** A WebClient stand-in: answers from fixtures and records every call. */
@@ -47,7 +47,7 @@ export function fakeSlack(opts: FakeSlackOptions = {}): { client: KnowledgeWebCl
     if (err) throw err;
   };
   const pageSize = opts.pageSize ?? 1000;
-  const auth = opts.auth ?? { user_id: "U0PMKBOT1", bot_id: "B0PMKBOT1", user: "pmk" };
+  const auth = { url: "https://acme.slack.com/", ...(opts.auth ?? { user_id: "U0PMKBOT1", bot_id: "B0PMKBOT1", user: "pmk" }) };
   const client: KnowledgeWebClient = {
     auth: {
       test: async () => {
@@ -57,6 +57,7 @@ export function fakeSlack(opts: FakeSlackOptions = {}): { client: KnowledgeWebCl
           user_id: auth.user_id,
           bot_id: auth.bot_id,
           user: auth.user,
+          url: auth.url,
           response_metadata: auth.scopes ? { scopes: auth.scopes } : undefined,
         };
       },
@@ -70,7 +71,9 @@ export function fakeSlack(opts: FakeSlackOptions = {}): { client: KnowledgeWebCl
       },
       replies: async ({ channel, ts, cursor }) => {
         check({ method: "conversations.replies", channel, ts, ...(cursor ? { cursor } : {}) });
-        const thread = opts.threads?.[`${channel}:${ts}`];
+        // Like Slack, the ts of a reply answers with the whole thread.
+        const thread = opts.threads?.[`${channel}:${ts}`] ??
+          Object.entries(opts.threads ?? {}).find(([key, msgs]) => key.startsWith(`${channel}:`) && msgs.some((m) => m.ts === ts))?.[1];
         if (!thread) throw platformError("thread_not_found");
         const [parent, ...replies] = thread;
         const start = cursor ? Number(cursor) : 0;

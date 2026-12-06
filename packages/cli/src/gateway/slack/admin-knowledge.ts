@@ -59,7 +59,7 @@ export async function adminKnowledge(args: {
     }
     case "forget": {
       if (!rest[0]) return { text: ":x: usage: `/pmk admin knowledge forget <link>`" };
-      return { text: forgetLink(deps, rest[0]).text };
+      return { text: (await forgetLink(deps, rest[0])).text };
     }
     default:
       return { text: `*knowledge threads*\n${KNOWLEDGE_USAGE}` };

@@ -30,11 +30,13 @@ export function parseSlackMessageLink(input: string): ThreadRef | undefined {
   }
   const m = /^\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})$/.exec(url.pathname);
   if (!m || !isThreadChannelId(m[1])) return undefined;
+  const ts = `${m[2]}.${m[3]}`;
   const threadTs = url.searchParams.get("thread_ts");
+  if (threadTs !== null && !TS_RE.test(threadTs)) return undefined;
   return {
     channel: m[1],
-    ts: `${m[2]}.${m[3]}`,
-    ...(threadTs && TS_RE.test(threadTs) && threadTs !== `${m[2]}.${m[3]}` ? { threadTs } : {}),
+    ts,
+    ...(threadTs && threadTs !== ts ? { threadTs } : {}),
     host: url.hostname,
   };
 }

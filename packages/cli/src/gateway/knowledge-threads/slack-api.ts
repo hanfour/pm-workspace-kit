@@ -21,6 +21,8 @@ export interface KnowledgeWebClient {
       user_id?: string;
       bot_id?: string;
       user?: string;
+      /** The workspace URL, e.g. `https://acme.slack.com/`. */
+      url?: string;
       response_metadata?: { scopes?: string[] };
     }>;
   };

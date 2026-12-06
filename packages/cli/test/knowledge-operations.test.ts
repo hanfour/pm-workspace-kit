@@ -209,11 +209,11 @@ describe("knowledge forget", () => {
   it("deletes the capture and says so; a second forget says there was nothing", async () => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
     await captureLinks(deps().d, [LINK]);
-    const out = forgetLink(deps().d, REPLY_LINK);
+    const out = await forgetLink(deps().d, REPLY_LINK);
     assert.equal(out.ok, true);
     assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted .*threads/C0123ABCD/${PARENT}\\.json$`));
-    assert.equal(forgetLink(deps().d, LINK).text, `nothing captured for C0123ABCD/${PARENT}`);
-    assert.match(forgetLink(deps().d, "nope").text, /not a Slack message link/);
+    assert.equal((await forgetLink(deps().d, LINK)).text, `nothing captured for C0123ABCD/${PARENT}`);
+    assert.match((await forgetLink(deps().d, "nope")).text, /not a Slack message link/);
   });
 });
 
@@ -234,6 +234,70 @@ describe("knowledge capture racing forget", () => {
     const out = await captureLinks(d, [LINK]);
     assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten while it was being read`]);
     assert.equal(fs.existsSync(path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`)), false);
+  });
+});
+
+describe("knowledge links are checked against Slack", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const captureFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+
+  it("blocks a link from a workspace other than the bot token's", async () => {
+    writeConfig(listed);
+    const out = await captureLinks(deps().d, [LINK.replace("acme.slack.com", "other.slack.com")]);
+    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the link is from other.slack.com, but the bot token belongs to acme.slack.com`]);
+    assert.equal(fs.existsSync(captureFile()), false);
+  });
+
+  it("stores the permalink of the token's workspace", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [REPLY_LINK]);
+    assert.equal(JSON.parse(fs.readFileSync(captureFile(), "utf8")).permalink, `https://acme.slack.com/archives/C0123ABCD/p1700000000000100`);
+  });
+
+  it("blocks a link whose thread_ts is not the parent of the linked message", async () => {
+    writeConfig(listed);
+    const out = await captureLinks(deps().d, [`https://acme.slack.com/archives/C0123ABCD/p1700000009000009?thread_ts=${PARENT}`]);
+    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the linked message 1700000009.000009 is not a reply in thread ${PARENT}; copy the link again from Slack`]);
+    assert.equal(fs.existsSync(captureFile()), false);
+  });
+
+  it("blocks a link whose thread_ts is not a Slack ts", async () => {
+    writeConfig(listed);
+    const out = await captureLinks(deps().d, [`https://acme.slack.com/archives/C0123ABCD/p1700000001000001?thread_ts=17000x`]);
+    assert.equal(out.failed, 1);
+    assert.match(out.lines[0], /^blocked .*not a Slack message link/);
+  });
+
+  it("reports a write error for its link and goes on with the batch", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const OTHER = "1700000100.000100";
+    const other = incident.map((m) => ({ ...m, ts: m.ts === PARENT ? OTHER : m.ts.replace("17000000", "17000001"), thread_ts: OTHER }));
+    fs.mkdirSync(captureFile(), { recursive: true });
+    const out = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: incident, [`C0123ABCD:${OTHER}`]: other } }).d,
+      [LINK, `https://acme.slack.com/archives/C0123ABCD/p1700000100000100`]);
+    assert.equal(out.failed, 1);
+    assert.match(out.lines[0], new RegExp(`^failed C0123ABCD/${PARENT}: could not save: `));
+    assert.equal(out.lines[1], `captured C0123ABCD/${OTHER}: 3 messages, complete`);
+  });
+
+  it("forget resolves a reply link without thread_ts to its parent through Slack", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    const out = await forgetLink(deps().d, "https://acme.slack.com/archives/C0123ABCD/p1700000001000001");
+    assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted `));
+    assert.equal(fs.existsSync(captureFile()), false);
+  });
+
+  it("forget blocks a reply link whose thread_ts does not own the message, and a link from another workspace", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    const wrong = await forgetLink(deps().d, `https://acme.slack.com/archives/C0123ABCD/p1700000009000009?thread_ts=${PARENT}`);
+    assert.equal(wrong.ok, false);
+    assert.match(wrong.text, /is not a reply in thread/);
+    const foreign = await forgetLink(deps().d, LINK.replace("acme.slack.com", "other.slack.com"));
+    assert.equal(foreign.ok, false);
+    assert.match(foreign.text, /bot token belongs to acme\.slack\.com/);
+    assert.equal(fs.existsSync(captureFile()), true);
   });
 });
 

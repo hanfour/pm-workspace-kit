@@ -41,6 +41,8 @@ export function threadCaptureFile(channel: string, threadTs: string): string {
 
 export function buildCapture(args: {
   ref: ThreadRef;
+  /** From auth.test, never from the link. */
+  workspaceHost: string;
   read: Extract<ThreadRead, { kind: "read" }>;
   project: string;
   capturedBy: string;
@@ -48,7 +50,7 @@ export function buildCapture(args: {
   identifierPatterns: readonly IdentifierPattern[];
 }): ThreadCapture {
   const { ref, read, project } = args;
-  const permalink = permalinkOf(ref.host, ref.channel, read.threadTs);
+  const permalink = permalinkOf(args.workspaceHost, ref.channel, read.threadTs);
   const mentions = extractMentions(read.messages, args.identifierPatterns, project);
   const contentHash = createHash("sha256")
     .update(JSON.stringify([project, permalink, read.status, read.messages.map((m) => m.sha256), mentions]))

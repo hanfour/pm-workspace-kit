@@ -25,12 +25,27 @@ export interface BotIdentity {
   botId?: string;
   /** The bot's Slack handle, for `/invite @<name>`. */
   name: string;
+  /** Host of the workspace the token belongs to; links from any other host are refused. */
+  workspaceHost?: string;
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function whoAmI(client: KnowledgeWebClient): Promise<{ ok: true; self: BotIdentity } | { ok: false; failure: SlackFailure }> {
   try {
     const res = await client.auth.test();
-    return { ok: true, self: { userId: res.user_id, botId: res.bot_id, name: res.user ?? "pmk" } };
+    const workspaceHost = hostOf(res.url);
+    return {
+      ok: true,
+      self: { userId: res.user_id, botId: res.bot_id, name: res.user ?? "pmk", ...(workspaceHost ? { workspaceHost } : {}) },
+    };
   } catch (err) {
     return { ok: false, failure: classifySlackError(err) };
   }
