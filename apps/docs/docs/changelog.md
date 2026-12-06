@@ -8,6 +8,12 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
+## [Unreleased]
+
+### Fixed
+
+- **Tests can no longer change the live launchd service.** launchd ignores `$HOME`, so a test with an isolated home still reaches the operator's real `com.pmk.gateway` when it ends up with the real dependencies. On 2026-12-06 a test written against a newer `stop` signature ran against the old one, its injected fakes were dropped, and `launchctl bootout` took the production gateway down. Every launchctl call that changes launchd now goes through one function that refuses anything but `print` inside a `node --test` process, and a test fails if new code runs launchctl any other way.
+
 ## [v0.46.3] — 2026-12-03 — Honest states for cases, escalations and reviews
 
 ### Fixed

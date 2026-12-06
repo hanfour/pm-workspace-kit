@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { println } from "../../io";
+import { runLaunchctl } from "../../gateway/launchd-exec";
 import { loadRawGatewayConfig } from "../../gateway/config";
 import type { RawGatewayConfig } from "../../gateway/config";
 import { SERVICE_LABEL, installedPlist } from "../../gateway/run-state";
@@ -125,7 +125,7 @@ export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; f
   const uid = process.getuid?.();
   if (uid === undefined) { println("launchd requires macOS."); return; }
   if (opts.uninstall) {
-    try { execFileSync("launchctl", ["bootout", `gui/${uid}/${SERVICE_LABEL}`], { stdio: "ignore" }); } catch { /* not loaded */ }
+    try { runLaunchctl(["bootout", `gui/${uid}/${SERVICE_LABEL}`]); } catch { /* not loaded */ }
     try { fs.unlinkSync(plistPath); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
@@ -153,8 +153,8 @@ export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; f
   println(`wrote ${plistPath}`);
   if (opts.load) {
     try {
-      execFileSync("launchctl", ["bootstrap", `gui/${uid}`, plistPath], { stdio: "pipe" });
-      execFileSync("launchctl", ["enable", `gui/${uid}/${SERVICE_LABEL}`], { stdio: "pipe" });
+      runLaunchctl(["bootstrap", `gui/${uid}`, plistPath], { stdio: "pipe" });
+      runLaunchctl(["enable", `gui/${uid}/${SERVICE_LABEL}`], { stdio: "pipe" });
       println("loaded.");
     } catch (e) {
       println(`plist was written to ${plistPath} but could not be loaded: ${(e as Error).message}`);

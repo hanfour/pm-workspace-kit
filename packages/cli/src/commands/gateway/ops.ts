@@ -1,9 +1,10 @@
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import chalk from "chalk";
 import { println } from "../../io";
+import { runLaunchctl } from "../../gateway/launchd-exec";
 import { usageText } from "./actions";
 import {
   type RawGatewayConfig,
@@ -467,8 +468,12 @@ export interface OpsDeps {
   loaded: (label: string) => boolean;
 }
 
-const realDeps: OpsDeps = {
-  execFile: (f, a) => { execFileSync(f, a, { stdio: "ignore" }); },
+export const realDeps: OpsDeps = {
+  // Every caller passes launchctl; runLaunchctl refuses changes inside tests.
+  execFile: (f, a) => {
+    if (f !== "launchctl") throw new Error(`ops deps run launchctl only, not ${f}`);
+    runLaunchctl(a);
+  },
   kill: (p, s) => process.kill(p, s),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   loaded: loadedService,
