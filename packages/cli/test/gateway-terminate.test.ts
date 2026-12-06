@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   TERMINATE_STEPS,
@@ -6,6 +6,13 @@ import {
   type TerminateDeps,
   type TerminateKind,
 } from "../src/gateway/terminate";
+
+// terminate's deadline and the exit guard below are unref'd timers. With
+// nothing else holding the event loop, Node 22's runner sees it drain while a
+// test still awaits them and cancels the test. This ref'd handle holds the
+// loop until every test here has run.
+const holdLoop = setInterval(() => {}, 1_000);
+after(() => clearInterval(holdLoop));
 
 interface Recorder {
   deps: TerminateDeps;
