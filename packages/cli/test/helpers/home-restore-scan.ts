@@ -32,6 +32,10 @@ function savedHomeNames(source: string): Set<string> {
  * read from process.env.HOME and later assigned back, a deleted HOME (which
  * makes os.homedir() fall back to the account's home), a replaced process.env,
  * or a call that asks the OS for the account's home directory.
+ *
+ * An early signal only, not the guarantee: it misses aliases of process.env,
+ * Object.assign, bracket keys and dynamic keys. The guarantee is homeDir() in
+ * src/home.ts, which refuses the real home inside any test process.
  */
 export function scanHomeRestores(file: string, source: string): HomeRestoreFinding[] {
   const saved = [...savedHomeNames(source)];
