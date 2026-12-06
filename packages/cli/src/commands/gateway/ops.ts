@@ -412,7 +412,7 @@ function runningReleaseLines(running: RunningRelease, current: string | null): s
   if (current === null || running.name === current) return [line];
   // No fix is named here: it depends on what launchd will start (the plist,
   // the definition it loaded, or a standalone process), which doctor checks.
-  return [line, `  ⚠️  the process runs ${running.name}, not current ${current}; a switch did not finish; \`pmk gateway doctor\` checks what the LaunchAgent would start`];
+  return [line, `  ⚠️  the process runs ${running.name}, not current ${current}; \`pmk gateway doctor\` checks what the LaunchAgent would start`];
 }
 
 /**

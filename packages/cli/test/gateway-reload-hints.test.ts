@@ -26,11 +26,28 @@ const WAIT = /\b(?:while|until)\b[^\n]*launchctl\s+print\b/;
  */
 function units(text: string): string[] {
   const out: string[] = [];
-  const parts = text.replace(/\\\r?\n/g, " ").split(/^((?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~))/m);
-  parts.forEach((part, i) => {
-    if (i % 2 === 1) out.push(part);
-    else out.push(...part.split(/\n[ \t]*\n/));
-  });
+  let current: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  const flush = () => { if (current.length > 0) out.push(current.join("\n")); current = []; };
+  for (const line of text.replace(/\\\r?\n/g, " ").split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence === null && marker !== undefined) {
+      flush();
+      fence = { char: marker[0], length: marker.length };
+      current.push(line);
+    } else if (fence !== null) {
+      current.push(line);
+      if (marker !== undefined && marker[0] === fence.char && marker.length >= fence.length && /^\s*[`~]+\s*$/.test(line)) {
+        flush();
+        fence = null;
+      }
+    } else if (line.trim() === "") {
+      flush();
+    } else {
+      current.push(line);
+    }
+  }
+  flush();
   return out;
 }
 
@@ -83,6 +100,8 @@ describe("the raw-sequence detector", () => {
     "comment lines between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n# one\n# two\n# three\n# four\nlaunchctl bootstrap gui/501 /p\n```",
     "a blank line between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n```",
     "a blank line between, in a ~~~ block": "~~~sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n~~~",
+    "an indented fence": "  ```sh\n  launchctl bootout gui/501/x\n\n  launchctl bootstrap gui/501 /p\n  ```",
+    "a shorter fence inside a longer one": "````sh\nlaunchctl bootout gui/501/x\n```\n\nlaunchctl bootstrap gui/501 /p\n````",
     "print only mentioned": "launchctl bootout X && echo 'launchctl print' && launchctl bootstrap Y",
   };
   for (const [name, text] of Object.entries(caught)) {

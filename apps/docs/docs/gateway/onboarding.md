@@ -225,8 +225,8 @@ direct access to the socket and watchdog state.
 
 **Running release vs current.** `release` is what the `current` link
 names; `running release` is what the live process reports. When they
-differ, a switch did not finish (for example, a `deploy` interrupted
-before its restart), and `status` prints one warning line. It names no
+differ (for example, a `deploy` interrupted before its restart),
+`status` prints one warning line. It names no
 command: what finishes the switch depends on what the LaunchAgent would
 start, which `pmk gateway doctor` checks (the plist's entry point, and
 whether the definition launchd loaded matches the plist), and on whether
