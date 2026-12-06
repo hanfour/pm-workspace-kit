@@ -256,15 +256,14 @@ describe("postProtocolV1Review", () => {
       );
     });
 
-    it("still fails with the original error when the lookup itself cannot answer", async () => {
-      await assert.rejects(
-        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => undefined }), params()),
-        /timed out/,
-      );
-      await assert.rejects(
-        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => { throw new Error("lookup down"); } }), params()),
-        /timed out/,
-      );
+    // A released claim would let a retry post a second review if the first one landed.
+    it("is unconfirmed, not failed, when the lookup itself cannot answer", async () => {
+      for (const findPostedReview of [async () => undefined, async () => { throw new Error("lookup down"); }]) {
+        const r = await postProtocolV1Review(gw({ ...failingPost, findPostedReview }), params());
+        assert.equal(r.ok, false);
+        assert.equal(!r.ok && r.reason, "post-unconfirmed");
+        assert.match(!r.ok ? r.message : "", /timed out/);
+      }
     });
   });
 

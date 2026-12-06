@@ -86,6 +86,12 @@ export async function runMraReviewWithRetry(
     signal: AbortSignal;
     /** `${verb} ${slug}#${pr}` — used in the retry log line. */
     label: string;
+    /**
+     * Asked right before the second attempt. A child that failed may have
+     * posted first; false (GitHub holds a review, or could not say) skips the
+     * retry so it cannot post a second one.
+     */
+    mayRetry?: () => Promise<boolean>;
   },
 ): Promise<{ res: MraReviewResult; retried: boolean }> {
   let res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
@@ -105,7 +111,9 @@ export async function runMraReviewWithRetry(
       `mra ${opts.label} 第一次${why}，${MRA_RETRY_BACKOFF_MS / 1000}s 後重試一次`,
     );
     await opts.backoff(MRA_RETRY_BACKOFF_MS, opts.signal);
-    if (!opts.signal.aborted) {
+    if (!opts.signal.aborted && opts.mayRetry && !(await opts.mayRetry())) {
+      opts.onLog(`mra ${opts.label} 不重試：GitHub 上可能已有這次的 review，或無法確認`);
+    } else if (!opts.signal.aborted) {
       retried = true;
       res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
     }
@@ -148,6 +156,10 @@ export function placeFindings(
 export type ProtocolV1PostResult =
   /** `recovered`: our POST call failed, but GitHub turned out to hold the review. */
   | { ok: true; status: string; recovered?: true }
+  /**
+   * `post-unconfirmed`: our POST call failed and GitHub could not say whether
+   * it holds the review. The claim must stay: a retry could post a second one.
+   */
   | { ok: false; reason: string; message: string };
 
 /**
@@ -216,6 +228,13 @@ export async function postProtocolV1Review(
           .catch(() => undefined)
       : undefined;
     if (existing) return { ok: true, status: existing.state, recovered: true };
+    if (existing === undefined) {
+      return {
+        ok: false,
+        reason: "post-unconfirmed",
+        message: `:warning: PR #${ref.number} 的 review 送出時出錯（${(err as Error).message}），也無法向 GitHub 確認是否已貼出。為避免重複，這個 commit 暫時不重跑；請到 PR 上確認。`,
+      };
+    }
     throw err;
   }
 }

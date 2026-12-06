@@ -32,7 +32,7 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     reviewGateStatus: async () => true,
     createPullRequestApproval: async (a: { commitId: string }) => ({ reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" }),
     createPullRequestReview: async (a: { commitId: string; event: string }) => ({ reviewId: 98, state: a.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED", commitId: a.commitId, actor: "expected-bot" }),
-    findOwnReviewOnCommit: async () => null,
+    findMraReviewOnCommit: async () => null,
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "proj"), baseRef: "main" }),
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
@@ -922,7 +922,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     const ledger = path.join(tmp, "github-reviews.jsonl");
     const reviewsOnGithub = (): Array<{ commitId: string; actor: string }> =>
       fs.existsSync(ledger) ? fs.readFileSync(ledger, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-    const findOwnReviewOnCommit = async (a: { commitId: string; actor: string }) =>
+    const findMraReviewOnCommit = async (a: { commitId: string; actor: string }) =>
       reviewsOnGithub().some((r) => r.commitId === a.commitId && r.actor === a.actor) ? { reviewId: 1, state: "COMMENTED" } : null;
     let child: ReturnType<typeof spawn> | undefined;
     let posted!: () => void;
@@ -931,7 +931,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
       new FakeWebClient(),
       gw({
         resolveRepoSlug: async () => "acme/widgets",
-        findOwnReviewOnCommit: findOwnReviewOnCommit as never,
+        findMraReviewOnCommit: findMraReviewOnCommit as never,
         runMraReview: ((args: { signal?: AbortSignal }) =>
           new Promise((resolve) => {
             // Posts, then keeps working on whatever follows the post.
@@ -961,7 +961,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
       web,
       gw({
         resolveRepoSlug: async () => "acme/widgets",
-        findOwnReviewOnCommit: findOwnReviewOnCommit as never,
+        findMraReviewOnCommit: findMraReviewOnCommit as never,
         runMraReview: (async () => {
           reran = true;
           fs.appendFileSync(ledger, JSON.stringify({ commitId: "headsha", actor: "expected-bot" }) + "\n");
@@ -983,7 +983,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
       new FakeWebClient(),
       gw({
         resolveRepoSlug: async () => "acme/widgets",
-        findOwnReviewOnCommit: async () => undefined,
+        findMraReviewOnCommit: async () => undefined,
         runMraReview: ((args: { signal?: AbortSignal }) =>
           new Promise((resolve) => {
             started();

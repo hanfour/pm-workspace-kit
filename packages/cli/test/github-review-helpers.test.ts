@@ -304,22 +304,41 @@ describe("jq filters compile and select what they claim (real jq)", () => {
     );
   });
 
-  it("findOwnReviewOnCommit", { skip: !jqAvailable }, async () => {
-    const { findOwnReviewOnCommit } = await import("../src/adapters/github");
+  it("findMraReviewOnCommit counts only mra's own complete review from this run", { skip: !jqAvailable }, async () => {
+    const { findMraReviewOnCommit } = await import("../src/adapters/github");
     const a = "a".repeat(40);
-    const args = { slug: "o/r", pr: 1, commitId: a, actor: "pmk-bot" };
-    const lookup = (reviews: unknown[]) => findOwnReviewOnCommit(args, { findBinary: () => "gh", exec: viaJq(reviews) as never });
-    const notOurs = [
-      { id: 1, state: "APPROVED", commit_id: a, user: { login: "pmk-bot" }, body: "approval" },
-      { id: 2, state: "COMMENTED", commit_id: a, user: { login: "someone" }, body: "x" },
-      { id: 3, state: "COMMENTED", commit_id: "c".repeat(40), user: { login: "pmk-bot" }, body: "x" },
-      { id: 4, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: "⚠️ REVIEW_INCOMPLETE — re-run" },
+    const since = Date.parse("2026-12-06T05:00:00Z");
+    const args = { slug: "o/r", pr: 1, commitId: a, actor: "pmk-bot", since };
+    const lookup = (reviews: unknown[]) => findMraReviewOnCommit(args, { findBinary: () => "gh", exec: viaJq(reviews) as never });
+    const after = "2026-12-06T05:03:00Z";
+    const summary = "## MRA Code Review Summary";
+    const notCounted = [
+      { id: 1, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: "", submitted_at: "2026-12-06T04:10:00Z" },
+      { id: 2, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: null, submitted_at: after },
+      { id: 3, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: `${summary}\n\nfrom an earlier run`, submitted_at: "2026-12-06T04:59:59Z" },
+      { id: 4, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: `${summary}\n\n⚠️ REVIEW_INCOMPLETE — no verdict. This is NOT an approval; re-run or review manually.`, submitted_at: after },
+      { id: 5, state: "APPROVED", commit_id: a, user: { login: "pmk-bot" }, body: `${summary}\n\nok`, submitted_at: after },
+      { id: 6, state: "COMMENTED", commit_id: a, user: { login: "someone" }, body: `${summary}\n\nok`, submitted_at: after },
+      { id: 7, state: "COMMENTED", commit_id: "c".repeat(40), user: { login: "pmk-bot" }, body: `${summary}\n\nok`, submitted_at: after },
+      { id: 8, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: `Thanks!\n${summary}`, submitted_at: after },
+      { id: 9, state: "PENDING", commit_id: a, user: { login: "pmk-bot" }, body: `${summary}\n\nok`, submitted_at: null },
     ];
-    assert.equal(await lookup(notOurs), null);
-    assert.deepEqual(
-      await lookup([...notOurs, { id: 5, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: null }]),
-      { reviewId: 5, state: "COMMENTED" },
+    assert.equal(await lookup(notCounted), null, "a human review by the same account, a placeholder and older runs do not count");
+    const complete = {
+      id: 10, state: "CHANGES_REQUESTED", commit_id: a, user: { login: "pmk-bot" }, submitted_at: after,
+      body: `${summary}\n\nOne blocker. The previous run ended in REVIEW_INCOMPLETE; this one finished.`,
+    };
+    assert.deepEqual(await lookup([...notCounted, complete]), { reviewId: 10, state: "CHANGES_REQUESTED" }, "a complete review that mentions REVIEW_INCOMPLETE counts");
+    assert.equal(await findMraReviewOnCommit(args, { findBinary: () => "gh", exec: async () => { throw new Error("gh down"); } }), undefined);
+  });
+
+  it("findMraReviewOnCommit asks with the environment it is given", async () => {
+    const { findMraReviewOnCommit } = await import("../src/adapters/github");
+    let seen: NodeJS.ProcessEnv | undefined;
+    await findMraReviewOnCommit(
+      { slug: "o/r", pr: 1, commitId: "a".repeat(40), actor: "host-user", since: Date.now(), env: { PATH: "/usr/bin", HOME: "/h" } },
+      { findBinary: () => "gh", exec: (async (_f: string, _a: string[], o: { env?: NodeJS.ProcessEnv }) => { seen = o.env; return { stdout: "" }; }) as never },
     );
-    assert.equal(await findOwnReviewOnCommit(args, { findBinary: () => "gh", exec: async () => { throw new Error("gh down"); } }), undefined);
+    assert.deepEqual(seen, { PATH: "/usr/bin", HOME: "/h" });
   });
 });
