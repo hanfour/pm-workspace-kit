@@ -138,11 +138,17 @@ async function fetchPage(
   }
 }
 
+/** A reply_count is used only as a whole number, since the status quotes it. */
+function replyCountOf(m: ReadMessage | undefined): number | undefined {
+  const count: unknown = m?.reply_count;
+  return Number.isSafeInteger(count) && (count as number) >= 0 ? (count as number) : undefined;
+}
+
 /** The ts of the thread a first page belongs to, or undefined when it is no thread. */
 function threadOf(first: ReadMessage | undefined, requested: string): string | undefined {
   if (!first) return undefined;
   if (first.thread_ts) return first.thread_ts;
-  return (first.reply_count ?? 0) > 0 ? requested : undefined;
+  return (replyCountOf(first) ?? 0) > 0 ? requested : undefined;
 }
 
 /**
@@ -182,7 +188,7 @@ export async function readThread(
         page = 0;
         continue;
       }
-      replyCount = result.messages[0]?.reply_count;
+      replyCount = replyCountOf(result.messages[0]);
     }
     pages.push({ page, ok: true, messages: result.messages.length, retries: result.retries });
     for (const m of result.messages) {

@@ -211,6 +211,15 @@ describe("readThread completeness", () => {
     assert.deepEqual(r.status, { state: "partial", missing: ["1 of 4 replies the parent counts were not returned"] });
   });
 
+  it("a reply_count that is not a whole number is not used, so it is never quoted", async () => {
+    const [parent, ...replies] = thread(4);
+    const client = scripted([{ messages: [{ ...parent, reply_count: " 1e1 " as unknown as number }, ...replies.slice(0, 3)] }]);
+    const r = await readThread({ client, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
+    assert.equal(r.kind, "read");
+    if (r.kind !== "read") return;
+    assert.deepEqual(r.status, { state: "complete" });
+  });
+
   it("such a partial read never overwrites a complete capture", async () => {
     const ref = { channel: "C0123ABCD", ts: PARENT_TS, host: "acme.slack.com" };
     const full = scripted([{ messages: thread(4) }]);
