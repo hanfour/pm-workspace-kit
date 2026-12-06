@@ -493,8 +493,8 @@ export class SlackAdapter {
     this.shuttingDown = true;
     this.watchdog?.stop();
     if (this.escalationSweep) clearInterval(this.escalationSweep);
-    // Not awaited: the queue drain below gives these notices time to land.
-    this.drainDetachedWork("stop");
+    // Awaited with the queue below, inside the same drain budget.
+    const notices = this.drainDetachedWork("stop");
     try {
       await this.socket.disconnect();
     } catch {
@@ -507,7 +507,7 @@ export class SlackAdapter {
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), timeoutMs);
       });
-      const drained = this.waitForTurnsAndReviews().then(() => "drained" as const);
+      const drained = this.waitForDrain(notices).then(() => "drained" as const);
       const winner = await Promise.race([drained, timeout]);
       if (timer) clearTimeout(timer);
       if (winner === "timeout") {
@@ -516,7 +516,7 @@ export class SlackAdapter {
         );
       }
     } else {
-      await this.waitForTurnsAndReviews();
+      await this.waitForDrain(notices);
     }
 
     await this.presence.offline();
@@ -531,11 +531,12 @@ export class SlackAdapter {
    * posting, for an exit that wants to wait for them.
    */
   /**
-   * Queued turns, and drained reviews until their children close and they
-   * release their claims, all inside the one drain budget.
+   * Queued turns, the notices of drained detached work, and drained reviews
+   * until their children close and they release their claims: all inside the
+   * one drain budget.
    */
-  private async waitForTurnsAndReviews(): Promise<void> {
-    await Promise.all([this.queue.waitForAll(), this.review.whenRunsSettle()]);
+  private async waitForDrain(notices: Promise<void>[]): Promise<void> {
+    await Promise.all([this.queue.waitForAll(), Promise.allSettled(notices), this.review.whenRunsSettle()]);
   }
 
   /** Refuse new reviews, audio jobs and auto-fixes; the drain below also does this. */
