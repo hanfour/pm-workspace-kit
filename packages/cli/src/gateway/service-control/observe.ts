@@ -1,0 +1,125 @@
+import type { PrintResult } from "../launchctl";
+import { parseLaunchctlPrint } from "../service-definition";
+import type { GatewayRunState } from "../run-state";
+
+/** What launchd reports for the label. `owner` compares the loaded path with the installed plist path. */
+export type Job =
+  | { kind: "absent" }
+  | { kind: "loaded"; owner: "ours" | "foreign"; path: string; args: readonly string[]; pid?: number }
+  | { kind: "unknown"; reason: string };
+
+/** The gateway process runtime.json names, checked against `ps`. */
+export type Proc =
+  | { kind: "none" }
+  | {
+      kind: "gateway";
+      pid: number;
+      startedAt: number;
+      /** Start time `ps` reports (whole seconds). */
+      psStartMs: number;
+      phase: GatewayRunState["phase"];
+      supervised: "launchd" | null;
+      release?: string;
+    }
+  | { kind: "foreign"; pid: number }
+  | { kind: "unknown"; reason: string };
+
+export type Plist = "ours" | "none";
+
+export interface Observation {
+  job: Job;
+  proc: Proc;
+  plist: Plist;
+}
+
+export type GatewayProc = Extract<Proc, { kind: "gateway" }>;
+
+/** `ps -o lstart=,command= -p <pid>` for one pid. */
+export type PsResult =
+  | { kind: "gone" }
+  | { kind: "running"; startMs: number; command: string }
+  | { kind: "failed"; reason: string };
+
+/** runtime.json as found on disk. */
+export type RunStateRead =
+  | { kind: "missing" }
+  | { kind: "ok"; state: GatewayRunState }
+  | { kind: "bad"; reason: string };
+
+export interface ObserveDeps {
+  plistPath: string;
+  print: () => PrintResult;
+  ps: (pid: number) => PsResult;
+  readRunState: () => RunStateRead;
+  plistExists: () => boolean;
+}
+
+/** runtime.json's startedAt and the start `ps` shows may differ by this much and still be one process. */
+export const SAME_START_MS = 2_000;
+
+export function jobFrom(print: PrintResult, plistPath: string): Job {
+  if (print.kind === "not-listed") return { kind: "absent" };
+  if (print.kind === "failed") return { kind: "unknown", reason: print.reason };
+  const def = parseLaunchctlPrint(print.text);
+  if (!def || def.path === undefined) return { kind: "unknown", reason: "launchctl print output did not parse" };
+  return {
+    kind: "loaded",
+    owner: def.path === plistPath ? "ours" : "foreign",
+    path: def.path,
+    args: def.programArguments,
+    ...(def.pid === undefined ? {} : { pid: def.pid }),
+  };
+}
+
+const GATEWAY_START = /(?:^|\s)gateway start(?:\s|$)/;
+
+export function procFrom(read: RunStateRead, ps: (pid: number) => PsResult): Proc {
+  if (read.kind === "missing") return { kind: "none" };
+  if (read.kind === "bad") return { kind: "unknown", reason: read.reason };
+  const s = read.state;
+  const seen = ps(s.pid);
+  if (seen.kind === "gone") return { kind: "none" };
+  if (seen.kind === "failed") return { kind: "unknown", reason: `ps could not check pid ${s.pid}: ${seen.reason}` };
+  if (!GATEWAY_START.test(seen.command) || Math.abs(seen.startMs - s.startedAt) > SAME_START_MS) {
+    return { kind: "foreign", pid: s.pid };
+  }
+  return {
+    kind: "gateway",
+    pid: s.pid,
+    startedAt: s.startedAt,
+    psStartMs: seen.startMs,
+    phase: s.phase,
+    supervised: s.supervised === "launchd" ? "launchd" : null,
+    ...(typeof s.release === "string" ? { release: s.release } : {}),
+  };
+}
+
+export function observeJob(d: ObserveDeps): Job {
+  return jobFrom(d.print(), d.plistPath);
+}
+
+export function observe(d: ObserveDeps): Observation {
+  return { job: observeJob(d), proc: procFrom(d.readRunState(), d.ps), plist: d.plistExists() ? "ours" : "none" };
+}
+
+/** The process `p` names is still the one that was observed (pid reuse is a different process). */
+export function stillRuns(d: Pick<ObserveDeps, "ps">, p: GatewayProc): boolean {
+  const seen = d.ps(p.pid);
+  if (seen.kind === "gone") return false;
+  // ps could not answer: the process is not confirmed gone.
+  if (seen.kind === "failed") return true;
+  return seen.startMs === p.psStartMs && GATEWAY_START.test(seen.command);
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const LSTART = /^\s*\w{3} (\w{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4}) +(.*)$/;
+
+/** One line of `LC_ALL=C ps -o lstart=,command=`; lstart is local time. */
+export function parsePsLine(line: string): { startMs: number; command: string } | undefined {
+  const m = LSTART.exec(line.replace(/\n$/, ""));
+  if (!m) return undefined;
+  const month = MONTHS.indexOf(m[1]);
+  if (month < 0) return undefined;
+  const startMs = new Date(Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])).getTime();
+  return { startMs, command: m[7] };
+}
