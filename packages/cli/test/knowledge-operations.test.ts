@@ -1,0 +1,223 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { useIsolatedHome } from "./helpers/isolated-home";
+import { fakeSlack, platformError, type FakeSlackOptions } from "./helpers/fake-slack";
+import { gatewayConfigPath } from "../src/gateway/config";
+import { readAdminLog } from "../src/gateway/admin-log";
+import {
+  addChannel,
+  captureLinks,
+  forgetLink,
+  listChannels,
+  parseLinkFile,
+  removeChannel,
+  type KnowledgeOpsDeps,
+} from "../src/gateway/knowledge-threads/operations";
+
+const home = useIsolatedHome("pmk-knowledge-ops-");
+const PARENT = "1700000000.000100";
+const LINK = `https://acme.slack.com/archives/C0123ABCD/p1700000000000100`;
+const REPLY_LINK = `https://acme.slack.com/archives/C0123ABCD/p1700000001000001?thread_ts=${PARENT}&cid=C0123ABCD`;
+
+function writeConfig(knowledge?: unknown): void {
+  fs.mkdirSync(path.dirname(gatewayConfigPath()), { recursive: true });
+  fs.writeFileSync(gatewayConfigPath(), JSON.stringify({ version: 1, admins: ["U0ADMIN01"], slack: {}, ...(knowledge ? { knowledge } : {}) }, null, 2));
+}
+
+function allowlist(): unknown {
+  return JSON.parse(fs.readFileSync(gatewayConfigPath(), "utf8")).knowledge?.threadChannels;
+}
+
+const incident = [
+  { ts: PARENT, thread_ts: PARENT, reply_count: 2, user: "U0ALICE01", text: "campaign ran outside its region" },
+  { ts: "1700000001.000001", thread_ts: PARENT, user: "U0BOB0001", text: "fixed by https://github.com/acme/ads-api/pull/42" },
+  { ts: "1700000002.000002", thread_ts: PARENT, user: "U0ALICE01", text: "confirmed" },
+];
+
+function deps(opts: FakeSlackOptions = {}, surface: "cli" | "slack" = "cli") {
+  const fake = fakeSlack({ threads: { [`C0123ABCD:${PARENT}`]: incident }, history: { C0123ABCD: incident }, ...opts });
+  const d: KnowledgeOpsDeps = { client: fake.client, surface, actor: surface === "cli" ? "cli:tester" : "U0ADMIN01", sleep: async () => {}, now: () => new Date("2026-12-06T01:00:00.000Z") };
+  return { d, calls: fake.calls };
+}
+
+const notInChannel: FakeSlackOptions["fail"] = (c) => (c.method === "auth.test" ? undefined : platformError("not_in_channel"));
+
+describe("knowledge channel add", () => {
+  it("saves the channel only after reading a thread there", async () => {
+    writeConfig();
+    const { d, calls } = deps();
+    const out = await addChannel(d, "C0123ABCD", "acme-ads");
+    assert.equal(out.ok, true);
+    assert.equal(out.text, "added C0123ABCD (project acme-ads); the bot can read its threads");
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-ads" }]);
+    assert.deepEqual(calls.map((c) => c.method), ["auth.test", "conversations.history", "conversations.replies"]);
+    assert.equal(readAdminLog(1)[0]?.action, "knowledge.channel.add");
+  });
+
+  it("accepts any message link in the channel", async () => {
+    writeConfig();
+    const out = await addChannel(deps().d, REPLY_LINK, "acme-ads");
+    assert.equal(out.ok, true);
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-ads" }]);
+  });
+
+  const blocked: Array<[string, FakeSlackOptions["fail"], RegExp]> = [
+    ["bot not in channel", notInChannel, /^not added: the bot is not in C0123ABCD: type `\/invite @pmk` in that channel$/],
+    ["scope missing", (c) => (c.method === "conversations.replies" ? platformError("missing_scope", { needed: "groups:history" }) : undefined),
+      /^not added: the Slack app lacks the `groups:history` scope: add it at api\.slack\.com\/apps/],
+    ["channel unknown", (c) => (c.method === "conversations.history" ? platformError("channel_not_found") : undefined),
+      /^not added: Slack shows no channel C0123ABCD to the bot: check the id; for a private channel, type `\/invite @pmk` there first$/],
+  ];
+  for (const [name, fail, expected] of blocked) {
+    it(`refuses and names the one step when the read check fails: ${name}`, async () => {
+      writeConfig();
+      const out = await addChannel(deps({ fail }).d, "C0123ABCD", "acme-ads");
+      assert.equal(out.ok, false);
+      assert.match(out.text, expected);
+      assert.equal(allowlist(), undefined, "nothing may be saved when the check fails");
+    });
+  }
+
+  it("refuses input that is not a channel and a blank project before calling Slack", async () => {
+    writeConfig();
+    const { d, calls } = deps();
+    assert.match((await addChannel(d, "general", "acme-ads")).text, /not a channel id \(C… or G…\) or a Slack message link/);
+    assert.match((await addChannel(d, "C0123ABCD", "  ")).text, /project name/);
+    assert.deepEqual(calls, []);
+  });
+
+  it("is idempotent and reports a project change", async () => {
+    writeConfig();
+    const { d } = deps();
+    await addChannel(d, "C0123ABCD", "acme-ads");
+    assert.match((await addChannel(d, "C0123ABCD", "acme-ads")).text, /already on the allowlist/);
+    assert.match((await addChannel(d, "C0123ABCD", "acme-web")).text, /now belongs to project acme-web \(was acme-ads\)/);
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-web" }]);
+  });
+
+  it("phrases channels the Slack way on the Slack surface", async () => {
+    writeConfig();
+    const out = await addChannel(deps({ fail: notInChannel }, "slack").d, "C0123ABCD", "acme-ads");
+    assert.match(out.text, /the bot is not in <#C0123ABCD>/);
+  });
+});
+
+describe("knowledge channel remove and list", () => {
+  it("removes, says when there was nothing to remove, and lists what is left with any invalid entry", () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "G0456EFGH", project: "acme-web" }, { channel: "bad", project: "x" }] });
+    const d = deps().d;
+    assert.equal(removeChannel(d, "C0123ABCD").text, "removed C0123ABCD from the allowlist; its captures stay until you forget them");
+    assert.equal(removeChannel(d, "C0123ABCD").text, "C0123ABCD is not on the allowlist; nothing to do");
+    assert.equal(listChannels(d).text, [
+      "knowledge thread channels (1):",
+      "  G0456EFGH  project acme-web",
+      "not used (fix in gateway.json):",
+      '  threadChannels entry "bad" is not a channel id (C… or G…)',
+    ].join("\n"));
+  });
+
+  it("says so when none are configured", () => {
+    writeConfig();
+    assert.match(listChannels(deps().d).text, /no knowledge thread channels yet/);
+  });
+});
+
+describe("knowledge capture", () => {
+  it("captures a thread from a listed channel and reports messages and status", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const out = await captureLinks(deps().d, [LINK]);
+    assert.equal(out.failed, 0);
+    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+    const file = path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(doc.project, "acme-ads");
+    assert.equal(doc.capturedBy, "cli:tester");
+    assert.deepEqual(doc.mentions.map((m: { kind: string }) => m.kind), ["github-pr"]);
+  });
+
+  it("a link to a reply captures the whole thread, and a second run says it is unchanged", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    await captureLinks(deps().d, [LINK]);
+    const again = await captureLinks(deps().d, [REPLY_LINK]);
+    assert.deepEqual(again.lines, [`unchanged C0123ABCD/${PARENT}: 3 messages, complete (read again)`]);
+  });
+
+  it("gives one line per link, each with the single step that blocks it", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "C0999ZZZZ", project: "acme-ads" }, { channel: "G0777PRIV", project: "acme-ads" }] });
+    const single = [{ ts: "1700000000.000500", user: "U0ALICE01", text: "hello" }];
+    const { d } = deps({
+      threads: { [`C0123ABCD:${PARENT}`]: incident, "C0123ABCD:1700000000.000500": single },
+      fail: (c) => (c.channel === "C0999ZZZZ" ? platformError("not_in_channel")
+        : c.channel === "G0777PRIV" ? platformError("missing_scope", { needed: "groups:history" }) : undefined),
+    });
+    const out = await captureLinks(d, [
+      LINK,
+      "https://acme.slack.com/archives/C0555NEW1/p1700000000000100",
+      "https://acme.slack.com/archives/C0999ZZZZ/p1700000000000100",
+      "https://acme.slack.com/archives/G0777PRIV/p1700000000000100",
+      "https://acme.slack.com/archives/C0123ABCD/p1700000000000500",
+      "not-a-link",
+    ]);
+    assert.equal(out.failed, 5);
+    assert.deepEqual(out.lines, [
+      `captured C0123ABCD/${PARENT}: 3 messages, complete`,
+      `blocked C0555NEW1/${PARENT}: channel C0555NEW1 is not on the allowlist: run \`pmk knowledge channel add C0555NEW1 --project <project>\``,
+      `blocked C0999ZZZZ/${PARENT}: the bot is not in C0999ZZZZ: type \`/invite @pmk\` in that channel`,
+      `blocked G0777PRIV/${PARENT}: the Slack app lacks the \`groups:history\` scope: add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app`,
+      "blocked C0123ABCD/1700000000.000500: not a thread (the message has no replies)",
+      "blocked not-a-link: not a Slack message link (https://<workspace>.slack.com/archives/<channel>/p<ts>)",
+    ]);
+  });
+
+  it("names the Slack command for an unlisted channel on the Slack surface", async () => {
+    writeConfig();
+    const out = await captureLinks(deps({}, "slack").d, [LINK]);
+    assert.deepEqual(out.lines, [
+      `blocked C0123ABCD/${PARENT}: <#C0123ABCD> is not on the allowlist: invite the bot there and type \`/pmk admin knowledge channel <project>\` in it`,
+    ]);
+  });
+
+  it("with a project, adds an unlisted channel after the read check and captures", async () => {
+    writeConfig();
+    const out = await captureLinks(deps().d, [LINK], "acme-ads");
+    assert.deepEqual(out.lines, [
+      "added C0123ABCD (project acme-ads); the bot can read its threads",
+      `captured C0123ABCD/${PARENT}: 3 messages, complete`,
+    ]);
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-ads" }]);
+  });
+
+  it("with a project, does not add a channel the bot cannot read", async () => {
+    writeConfig();
+    const out = await captureLinks(deps({ fail: notInChannel }).d, [LINK], "acme-ads");
+    assert.deepEqual(out.lines, [`blocked C0123ABCD/${PARENT}: the bot is not in C0123ABCD: type \`/invite @pmk\` in that channel`]);
+    assert.equal(allowlist(), undefined);
+  });
+
+  it("stops every link with the token step when Slack refuses the token", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const out = await captureLinks(deps({ fail: () => platformError("invalid_auth") }).d, [LINK, LINK]);
+    assert.equal(out.failed, 2);
+    assert.match(out.lines[0], /Slack refused the bot token \(invalid_auth\)/);
+  });
+});
+
+describe("knowledge forget", () => {
+  it("deletes the capture and says so; a second forget says there was nothing", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    await captureLinks(deps().d, [LINK]);
+    const out = forgetLink(deps().d, REPLY_LINK);
+    assert.equal(out.ok, true);
+    assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted .*threads/C0123ABCD/${PARENT}\\.json$`));
+    assert.equal(forgetLink(deps().d, LINK).text, `nothing captured for C0123ABCD/${PARENT}`);
+    assert.match(forgetLink(deps().d, "nope").text, /not a Slack message link/);
+  });
+});
+
+describe("link files", () => {
+  it("reads one link per line and skips blanks and # comments", () => {
+    assert.deepEqual(parseLinkFile(`# eval set\n${LINK}\n\n  ${REPLY_LINK}   # second\n#${LINK}\n`), [LINK, REPLY_LINK]);
+  });
+});
