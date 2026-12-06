@@ -369,15 +369,41 @@ describe("knowledge links are checked against Slack", () => {
     assert.equal(fs.existsSync(captureFile()), false);
   });
 
-  it("forget blocks a reply link whose thread_ts does not own the message, and a link from another workspace", async () => {
+  it("forget blocks a link from another workspace", async () => {
     writeConfig(listed);
     await captureLinks(deps().d, [LINK]);
-    const wrong = await forgetLink(deps().d, `https://acme.slack.com/archives/C0123ABCD/p1700000009000009?thread_ts=${PARENT}`);
-    assert.equal(wrong.ok, false);
-    assert.match(wrong.text, /is not a reply in thread/);
     const foreign = await forgetLink(deps().d, LINK.replace("acme.slack.com", "other.slack.com"));
     assert.equal(foreign.ok, false);
     assert.match(foreign.text, /bot token belongs to acme\.slack\.com/);
+    assert.equal(fs.existsSync(captureFile()), true);
+  });
+
+  it("forget by a link naming its thread_ts deletes that thread without reading it from Slack", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    const { d, calls } = deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("thread_not_found")) });
+    const out = await forgetLink(d, `https://acme.slack.com/archives/C0123ABCD/p1700000009000009?thread_ts=${PARENT}`);
+    assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted .*${PARENT}\\.json$`));
+    assert.deepEqual(calls.map((c) => c.method), ["auth.test"]);
+    assert.equal(fs.existsSync(captureFile()), false);
+  });
+
+  it("forget by a parent link deletes a copy an earlier build left when Slack no longer has the thread", async () => {
+    writeConfig(listed);
+    const copy = `${captureFile()}.corrupt-0b1c2d3e`;
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, '{"schema":1,"messages":[{"text":"campaign ran outsi');
+    const out = await forgetLink(deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("thread_not_found")) }).d, LINK);
+    assert.deepEqual(out, { ok: true, text: `forgot C0123ABCD/${PARENT}: deleted ${copy}` });
+    assert.equal(fs.existsSync(copy), false);
+  });
+
+  it("forget by a bare reply link with nothing stored under it still asks Slack for the parent", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    const out = await forgetLink(deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("thread_not_found")) }).d,
+      "https://acme.slack.com/archives/C0123ABCD/p1700000001000001");
+    assert.equal(out.ok, false);
     assert.equal(fs.existsSync(captureFile()), true);
   });
 });
@@ -523,15 +549,16 @@ describe("a damaged capture on disk", () => {
     ["with a message that is not an object", (doc: Record<string, unknown>) => { doc.messages = [null]; }],
     ["with a message without a ts", (doc: Record<string, unknown>) => { doc.messages = [{ text: "x" }]; }],
   ] as const) {
-    it(`${name} is forgotten by a reply link like any other damaged capture`, async () => {
+    it(`${name} counts as damaged and a capture replaces it`, async () => {
       writeConfig(listed);
       await captureLinks(deps().d, [LINK]);
       const doc = JSON.parse(fs.readFileSync(threadFile(), "utf8"));
       change(doc);
+      doc.ticket = 1_000_000;
       fs.writeFileSync(threadFile(), JSON.stringify(doc));
-      const out = await forgetLink(deps().d, REPLY_LINK);
-      assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted `));
-      assert.deepEqual(threadFiles().filter((f) => !f.endsWith(".forgotten")), []);
+      const out = await captureLinks(deps().d, [LINK]);
+      assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+      assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).messages.length, 3);
     });
   }
 

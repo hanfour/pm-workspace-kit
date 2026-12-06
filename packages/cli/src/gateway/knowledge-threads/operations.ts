@@ -6,7 +6,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, forgetCapture, loadCapture, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
+import { buildCapture, forgetCapture, hasStoredText, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -282,26 +282,20 @@ export async function captureLinks(
 }
 
 /**
- * The thread a link names, checked the way capture checks it: a capture on
- * disk that holds the linked message settles it; otherwise Slack does.
+ * The thread a link names. A link with thread_ts names it, and so does a bare
+ * link with text stored under its ts, so a thread Slack no longer has can
+ * still be forgotten. Only a bare link to a reply needs Slack to name its parent.
  */
 async function threadForForget(
   deps: KnowledgeOpsDeps,
   self: BotIdentity,
   ref: ThreadRef,
 ): Promise<{ ok: true; threadTs: string } | { ok: false; step: string }> {
-  const candidate = ref.threadTs ?? ref.ts;
-  const local = loadCapture(ref.channel, candidate);
-  if (local && (!ref.threadTs || local.messages.some((m) => m.ts === ref.ts))) return { ok: true, threadTs: candidate };
-  const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, candidate, self);
+  if (ref.threadTs) return { ok: true, threadTs: ref.threadTs };
+  if (hasStoredText(ref.channel, ref.ts)) return { ok: true, threadTs: ref.ts };
+  const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.ts, self);
   if (read.kind === "unavailable") return { ok: false, step: operatorStep(read.failure, label(deps, ref.channel), self.name) };
-  if (read.kind === "not_a_thread") {
-    return ref.threadTs
-      ? { ok: false, step: `the linked message ${ref.ts} is not a reply in thread ${ref.threadTs}; copy the link again from Slack` }
-      : { ok: true, threadTs: ref.ts };
-  }
-  const stray = notInThread(ref, read);
-  return stray ? { ok: false, step: stray } : { ok: true, threadTs: read.threadTs };
+  return { ok: true, threadTs: read.kind === "read" ? read.threadTs : ref.ts };
 }
 
 export async function forgetLink(deps: KnowledgeOpsDeps, input: string): Promise<OpResult> {

@@ -142,7 +142,7 @@ function readStoredCapture(file: string): StoredCapture | undefined {
 }
 
 /** A capture without a ticket counts as ticket 0: older than any ticketed read. */
-export function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
+function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
   const stored = readStoredCapture(threadCaptureFile(channel, threadTs));
   return stored && { ...stored, ticket: stored.ticket ?? (0 as Ticket) };
 }
@@ -336,6 +336,11 @@ function copiesOf(file: string): string[] {
   return names
     .filter((n) => n === base || n.startsWith(`${base}.corrupt-`) || n.startsWith(`.${base}.tmp.`))
     .map((n) => path.join(path.dirname(file), n));
+}
+
+/** Whether any file holding text of this thread is on disk, damaged or not. */
+export function hasStoredText(channel: string, threadTs: string): boolean {
+  return copiesOf(threadCaptureFile(channel, threadTs)).length > 0;
 }
 
 /**
