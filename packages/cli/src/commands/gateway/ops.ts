@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import chalk from "chalk";
 import { println } from "../../io";
-import { runLaunchctl } from "../../gateway/launchd-exec";
+import { refuseInsideTests, runLaunchctl } from "../../gateway/launchd-exec";
 import { usageText } from "./actions";
 import {
   type RawGatewayConfig,
@@ -474,7 +474,11 @@ export const realDeps: OpsDeps = {
     if (f !== "launchctl") throw new Error(`ops deps run launchctl only, not ${f}`);
     runLaunchctl(a);
   },
-  kill: (p, s) => process.kill(p, s),
+  // Signal 0 only probes; any other signal goes to a pid read from runtime.json.
+  kill: (p, s) => {
+    if (s !== 0) refuseInsideTests(`kill ${String(s)}`);
+    process.kill(p, s);
+  },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   loaded: loadedService,
 };
@@ -610,6 +614,7 @@ export async function restartGateway(): Promise<string> {
     ...realDeps,
     readReady: readGatewayRunStateRaw,
     spawnDetached: () => {
+      refuseInsideTests("starting a detached gateway");
       const out = fs.openSync(path.join(logsDir, "gateway.out.log"), "a");
       const err = fs.openSync(path.join(logsDir, "gateway.err.log"), "a");
       const child = spawn(

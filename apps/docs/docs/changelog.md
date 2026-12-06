@@ -12,7 +12,7 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ### Fixed
 
-- **Tests can no longer change the live launchd service.** launchd ignores `$HOME`, so a test with an isolated home still reaches the operator's real `com.pmk.gateway` when it ends up with the real dependencies. On 2026-12-06 a test written against a newer `stop` signature ran against the old one, its injected fakes were dropped, and `launchctl bootout` took the production gateway down. Every launchctl call that changes launchd now goes through one function that refuses anything but `print` inside a `node --test` process, and a test fails if new code runs launchctl any other way.
+- **Tests can no longer change the live launchd service.** launchd ignores `$HOME`, so a test with an isolated home still reaches the operator's real `com.pmk.gateway` when it ends up with the real dependencies. On 2026-12-06 a test written against a newer `stop` signature ran against the old one, its injected fakes were dropped, and `launchctl bootout` took the production gateway down. Inside a `node --test` process, PMK now refuses every launchctl subcommand but `print`, any signal but the signal-0 probe from `stop` and `restart`, and starting a detached gateway. A test fails if a new file names launchctl as a command.
 
 ## [v0.46.3] — 2026-12-03 — Honest states for cases, escalations and reviews
 

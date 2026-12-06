@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runLaunchctl } from "../src/gateway/launchd-exec";
+import { spawn } from "node:child_process";
 import { realDeps } from "../src/commands/gateway/ops";
 
 /**
@@ -47,21 +48,49 @@ describe("the incident: a test that ends up with the real ops deps", () => {
   }
 });
 
-describe("every launchctl call that changes launchd goes through runLaunchctl", () => {
+describe("realDeps.kill inside a test process", () => {
+  it("refuses a signal that ends a process", async () => {
+    // A child of our own, so a missing guard kills it instead of anything else.
+    const child = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      assert.throws(() => realDeps.kill(child.pid!, "SIGTERM"), /refused kill SIGTERM inside a test process/);
+      assert.equal(child.exitCode, null);
+      assert.equal(child.signalCode, null);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  it("lets signal 0 probe", () => {
+    assert.doesNotThrow(() => realDeps.kill(process.pid, 0));
+  });
+});
+
+describe("only three files name launchctl as a command", () => {
   const src = path.resolve(__dirname, "..", "src");
   const files = (dir: string): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const p = path.join(dir, e.name);
       return e.isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
     });
+  // A whole string literal that is the command: "launchctl", '/bin/launchctl'.
+  // Hint text ("run launchctl bootout ...") is a longer literal and passes.
+  const commandLiteral = /(["'`])(?:\/bin\/)?launchctl\1/;
+  // launchd-exec.ts runs it; run-state.ts runs `print` only; ops.ts passes it
+  // to its injected deps, which are realDeps in production.
+  const allowed = new Set(["gateway/launchd-exec.ts", "gateway/run-state.ts", "commands/gateway/ops.ts"]);
 
-  it("no other file runs launchctl with anything but print", () => {
-    // `d.execFile(...)` is a call on injected deps; in production those are realDeps.
-    const direct = /(?<![.\w])(?:execFileSync|execFile|spawnSync|spawn|exec|execSync)\(\s*["'`]launchctl["'`]\s*,\s*\[\s*(?!["'`]print["'`])/;
+  it("launchd-exec.ts, run-state.ts (print) and ops.ts (injected deps)", () => {
     const hits = files(src)
-      .filter((f) => path.basename(f) !== "launchd-exec.ts")
-      .filter((f) => direct.test(fs.readFileSync(f, "utf8")))
-      .map((f) => path.relative(src, f));
+      .map((f) => path.relative(src, f))
+      .filter((rel) => !allowed.has(rel))
+      .filter((rel) => commandLiteral.test(fs.readFileSync(path.join(src, rel), "utf8")));
     assert.deepEqual(hits, []);
+  });
+
+  it("run-state.ts runs launchctl print and nothing else", () => {
+    const text = fs.readFileSync(path.join(src, "gateway", "run-state.ts"), "utf8");
+    const calls = [...text.matchAll(/["'`]launchctl["'`]\s*,\s*\[\s*["'`](\w+)["'`]/g)].map((m) => m[1]);
+    assert.deepEqual([...new Set(calls)], ["print"]);
   });
 });
