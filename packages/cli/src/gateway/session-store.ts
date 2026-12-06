@@ -469,7 +469,13 @@ export function sweepClosedEscalations(now: number = Date.now()): number {
     const esc = readJsonFile(file, isStoredThreadEscalation);
     if (!esc) continue;
     if (typeof esc.closedAt !== "number" || !Number.isFinite(esc.closedAt)) {
-      writeJsonFile(file, { ...esc, closedAt: now });
+      // Best effort: a record that cannot be stamped is simply kept, and must
+      // never stop the gateway from starting.
+      try {
+        writeJsonFile(file, { ...esc, closedAt: now });
+      } catch {
+        /* kept unstamped; tried again on the next start */
+      }
       continue;
     }
     if (now - esc.closedAt <= CLOSED_ESCALATION_KEEP_MS) continue;

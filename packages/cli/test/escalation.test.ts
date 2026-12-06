@@ -470,4 +470,16 @@ describe("sweepClosedEscalations (startup)", () => {
     assert.equal(loadExpiredEscalation("C1", "legacy")?.closedAt, now);
     assert.equal(sweepClosedEscalations(now + 91 * DAY), 1);
   });
+
+  it("a record it cannot stamp is skipped, so a read-only directory never stops startup", () => {
+    writeRecord("legacy", {});
+    const dir = path.dirname(recordFile("legacy"));
+    fs.chmodSync(dir, 0o555);
+    try {
+      assert.equal(sweepClosedEscalations(Date.now()), 0);
+      assert.ok(fs.existsSync(recordFile("legacy")));
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
+  });
 });
