@@ -7,7 +7,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { WebClient } from "@slack/web-api";
 
 import {
   type GatewayConfig,
@@ -22,7 +21,7 @@ import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";
 import { homeDir } from "../home";
 import { checkChannelReadable, type ReadCheck } from "./knowledge-threads/read-check";
-import type { KnowledgeWebClient } from "./knowledge-threads/slack-api";
+import { defaultDeadline, doctorKnowledgeClient, doctorSlackCall, type SlackDeadline } from "./doctor-slack";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -38,9 +37,11 @@ export interface DoctorCheckResult {
 export interface DoctorRunners {
   slackAppAuth: (
     token: string,
+    deadline?: SlackDeadline,
   ) => Promise<{ ok: boolean; teamId?: string; error?: string }>;
   slackBotAuth: (
     token: string,
+    deadline?: SlackDeadline,
   ) => Promise<{
     ok: boolean;
     team?: string;
@@ -69,7 +70,7 @@ export interface DoctorRunners {
   // llm-provider check must know about it to avoid a false FAIL.
   claudeCli: () => Promise<{ available: boolean; path?: string }>;
   // Can the bot read threads in this channel? (history, then replies)
-  knowledgeReadCheck: (token: string, channel: string, signal?: AbortSignal) => Promise<ReadCheck>;
+  knowledgeReadCheck: (token: string, channel: string, deadline?: SlackDeadline) => Promise<ReadCheck>;
 }
 
 export interface DoctorContext {
@@ -161,27 +162,7 @@ export function formatDoctorReport(
   return lines.join("\n");
 }
 
-/**
- * Every doctor request to Slack ends on its own: one retry, and each attempt
- * stops at `timeoutMs`, so a call is over within `worstMs`, inside setup's
- * per-request wait, instead of retrying for minutes after doctor moved on.
- */
-export const DOCTOR_SLACK_LIMITS = (() => {
-  const timeoutMs = 4_000;
-  const retries = 1;
-  const backoffMs = 500;
-  return { timeoutMs, retries, backoffMs, worstMs: (retries + 1) * timeoutMs + retries * backoffMs };
-})();
-
-function doctorSlackClient(token: string, slackApiUrl?: string): WebClient {
-  const { timeoutMs, retries, backoffMs } = DOCTOR_SLACK_LIMITS;
-  return new WebClient(token, {
-    timeout: timeoutMs,
-    retryConfig: { retries, factor: 1, minTimeout: backoffMs, maxTimeout: backoffMs, randomize: false },
-    rejectRateLimitedCalls: true,
-    ...(slackApiUrl ? { slackApiUrl } : {}),
-  });
-}
+export { DOCTOR_SLACK_LIMITS } from "./doctor-slack";
 
 export function buildDoctorContext(opts: {
   home?: string;
@@ -245,15 +226,15 @@ export function buildDoctorContext(opts: {
     }
   }
   const runners: DoctorRunners = {
-    slackAppAuth: opts.runners?.slackAppAuth ?? ((token) => defaultSlackAppAuth(token, opts.slackApiUrl)),
-    slackBotAuth: opts.runners?.slackBotAuth ?? ((token) => defaultSlackBotAuth(token, opts.slackApiUrl)),
+    slackAppAuth: opts.runners?.slackAppAuth ?? ((token, deadline) => defaultSlackAppAuth(token, opts.slackApiUrl, deadline)),
+    slackBotAuth: opts.runners?.slackBotAuth ?? ((token, deadline) => defaultSlackBotAuth(token, opts.slackApiUrl, deadline)),
     anthropicEcho: opts.runners?.anthropicEcho ?? defaultAnthropicEcho,
     mraList: opts.runners?.mraList ?? defaultMraList,
     atomCount: opts.runners?.atomCount ?? defaultAtomCount,
     claudeCli: opts.runners?.claudeCli ?? defaultClaudeCli,
     knowledgeReadCheck: opts.runners?.knowledgeReadCheck ??
-      ((token, channel, signal) =>
-        checkChannelReadable(doctorSlackClient(token, opts.slackApiUrl) as unknown as KnowledgeWebClient, channel, signal)),
+      ((token, channel, deadline = defaultDeadline()) =>
+        checkChannelReadable(doctorKnowledgeClient(token, opts.slackApiUrl, deadline), channel)),
   };
   return {
     home,
@@ -286,13 +267,14 @@ function resolveEffectiveProvider(): string {
 async function defaultSlackAppAuth(
   token: string,
   slackApiUrl?: string,
+  deadline: SlackDeadline = defaultDeadline(),
 ): Promise<{ ok: boolean; teamId?: string; error?: string }> {
   if (!token) return { ok: false, error: "no app-level token configured" };
   // App-Level Token (xapp-...) verified via apps.connections.open. The
   // bot tokens (xoxb-...) can't call this endpoint — only app-level
   // tokens with connections:write can.
   try {
-    const res = await doctorSlackClient(token, slackApiUrl).apps.connections.open();
+    const res = await doctorSlackCall(token, slackApiUrl, deadline, (c) => c.apps.connections.open());
     if (!res.ok) return { ok: false, error: res.error ?? "unknown" };
     return { ok: true };
   } catch (err) {
@@ -306,6 +288,7 @@ async function defaultSlackAppAuth(
 async function defaultSlackBotAuth(
   token: string,
   slackApiUrl?: string,
+  deadline: SlackDeadline = defaultDeadline(),
 ): Promise<{
   ok: boolean;
   team?: string;
@@ -316,7 +299,7 @@ async function defaultSlackBotAuth(
 }> {
   if (!token) return { ok: false, error: "no bot token configured" };
   try {
-    const res = await doctorSlackClient(token, slackApiUrl).auth.test();
+    const res = await doctorSlackCall(token, slackApiUrl, deadline, (c) => c.auth.test());
     if (!res.ok) return { ok: false, error: res.error ?? "unknown" };
     const granted = (res.response_metadata as { scopes?: string[] } | undefined)?.scopes;
     return {

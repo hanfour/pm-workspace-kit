@@ -3,6 +3,7 @@
 import type { DoctorCheckResult, DoctorContext } from "../doctor";
 import { resolveKnowledgeConfig, type ThreadChannel } from "../knowledge-threads/config";
 import { operatorStep } from "../knowledge-threads/slack-api";
+import type { SlackDeadline } from "../doctor-slack";
 
 const ADD_SCOPE = "add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app";
 
@@ -40,12 +41,13 @@ const DEFAULT_LIMITS: SetupLimits = { requestMs: 10_000, totalMs: 30_000 };
 type Answer<T> = { ok: true; value: T } | { ok: false; reason: string };
 
 /**
- * Calls that share one deadline; each also stops at `requestMs`. A call past
- * its wait is aborted, so it sends no further request. Never rejects.
+ * Calls that share one deadline; each also stops at `requestMs`. Each call is
+ * handed the moment its wait ends and a signal aborted then, so it sends no
+ * request after it. Never rejects.
  */
 function budget(limits: SetupLimits) {
   const deadline = Date.now() + limits.totalMs;
-  return async <T>(call: (signal: AbortSignal) => Promise<T>): Promise<Answer<T>> => {
+  return async <T>(call: (deadline: SlackDeadline) => Promise<T>): Promise<Answer<T>> => {
     const wait = Math.min(limits.requestMs, deadline - Date.now());
     if (wait <= 0) return { ok: false, reason: "timeout" };
     const stop = new AbortController();
@@ -56,7 +58,8 @@ function budget(limits: SetupLimits) {
         resolve({ ok: false, reason: "timeout" });
       }, wait);
     });
-    const answer = (async (): Promise<Answer<T>> => ({ ok: true, value: await call(stop.signal) }))().catch(
+    const at = Date.now() + wait;
+    const answer = (async (): Promise<Answer<T>> => ({ ok: true, value: await call({ at, signal: stop.signal }) }))().catch(
       (err: unknown): Answer<T> => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }),
     );
     try {
@@ -73,7 +76,7 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
   const token = ctx.config?.slack?.botToken;
   if (!token) return ["no Slack bot token to read the listed channels with: run `pmk gateway init`"];
   const items: string[] = [];
-  const answer = await ask(() => ctx.runners.slackBotAuth(token));
+  const answer = await ask((deadline) => ctx.runners.slackBotAuth(token, deadline));
   const auth = answer.ok ? answer.value : undefined;
   if (!answer.ok) items.push(`Slack bot token: not checked: ${answer.reason}`);
   else if (!answer.value.ok) items.push(`Slack refused the bot token (${answer.value.error ?? "unknown"}): fix slack.botToken in ~/.pmk/gateway.json`);
@@ -90,7 +93,7 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
   }
   const botName = auth?.user ?? "pmk";
   for (const { channel, project } of listed) {
-    const read = await ask((signal) => ctx.runners.knowledgeReadCheck(token, channel, signal));
+    const read = await ask((deadline) => ctx.runners.knowledgeReadCheck(token, channel, deadline));
     if (!read.ok) {
       items.push(`channel ${channel} (project ${project}): not checked: ${read.reason}`);
       continue;

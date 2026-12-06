@@ -7,14 +7,12 @@ export type ReadCheck =
 /**
  * Can the bot read threads here? Reads the newest message, then the replies
  * of its thread (or of the message itself, which needs the same permission).
- * Once `signal` is aborted, sends nothing more.
  */
-export async function checkChannelReadable(client: KnowledgeWebClient, channel: string, signal?: AbortSignal): Promise<ReadCheck> {
+export async function checkChannelReadable(client: KnowledgeWebClient, channel: string): Promise<ReadCheck> {
   try {
     const history = await client.conversations.history({ channel, limit: 1 });
     const latest = history.messages?.[0];
     if (!latest?.ts) return { ok: true, checked: "empty-channel" };
-    if (signal?.aborted) return { ok: false, failure: { kind: "other", error: "timeout" } };
     await client.conversations.replies({ channel, ts: latest.thread_ts ?? latest.ts, limit: 1 });
     return { ok: true, checked: "replies" };
   } catch (err) {
