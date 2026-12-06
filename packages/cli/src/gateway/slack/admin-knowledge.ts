@@ -42,7 +42,7 @@ export async function adminKnowledge(args: {
       if (rest[0] === "remove") {
         const target = rest[1] ?? here;
         if (!target) return { text: ":x: usage: 在要移除的頻道裡輸入 `/pmk admin knowledge channel remove`，或在 DM 加上頻道 id" };
-        return { text: removeChannel(deps, target).text };
+        return { text: (await removeChannel(deps, target)).text };
       }
       const project = rest.join(" ").trim();
       if (!here) {

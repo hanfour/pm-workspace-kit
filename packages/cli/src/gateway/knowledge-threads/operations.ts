@@ -88,20 +88,49 @@ async function admitChannel(deps: KnowledgeOpsDeps, self: BotIdentity, channel: 
   return { ok: true, text: `added ${shown} (project ${project}); the bot can read its threads` };
 }
 
+function notAChannel(input: string): OpResult {
+  return { ok: false, text: `\`${input}\` is not a channel id (C… or G…) or a Slack message link` };
+}
+
+/** Why a link from another workspace than the bot token's cannot name a channel here; a bare id has no link. */
+function foreignLink(self: BotIdentity, link: ThreadRef | undefined): string | undefined {
+  if (!link) return undefined;
+  const workspace = linkWorkspace(self, link);
+  return workspace.ok ? undefined : workspace.step;
+}
+
 export async function addChannel(deps: KnowledgeOpsDeps, input: string, projectInput: string): Promise<OpResult> {
-  const channel = parseChannelOrLink(input);
-  if (!channel) return { ok: false, text: `\`${input}\` is not a channel id (C… or G…) or a Slack message link` };
+  const target = parseChannelOrLink(input);
+  if (!target) return notAChannel(input);
+  const { channel } = target;
   const project = projectInput.trim();
   if (!project) return { ok: false, text: "give a project name for this channel" };
   const me = await whoAmI(deps.client);
   if (!me.ok) return { ok: false, text: `not added: ${operatorStep(me.failure, label(deps, channel), "pmk")}` };
+  const foreign = foreignLink(me.self, target.link);
+  if (foreign) {
+    log(deps, "channel.add", false, `${channel} ${project}`, foreign);
+    return { ok: false, text: `not added: ${foreign}` };
+  }
   const added = await admitChannel(deps, me.self, channel, project);
   return added.ok ? added : { ok: false, text: `not added: ${added.text}` };
 }
 
-export function removeChannel(deps: KnowledgeOpsDeps, input: string): OpResult {
-  const channel = parseChannelOrLink(input);
-  if (!channel) return { ok: false, text: `\`${input}\` is not a channel id (C… or G…) or a Slack message link` };
+async function removalRefusal(deps: KnowledgeOpsDeps, channel: string, link: ThreadRef | undefined): Promise<string | undefined> {
+  if (!link) return undefined;
+  const me = await whoAmI(deps.client);
+  return me.ok ? foreignLink(me.self, link) : operatorStep(me.failure, label(deps, channel), "pmk");
+}
+
+export async function removeChannel(deps: KnowledgeOpsDeps, input: string): Promise<OpResult> {
+  const target = parseChannelOrLink(input);
+  if (!target) return notAChannel(input);
+  const { channel } = target;
+  const refused = await removalRefusal(deps, channel, target.link);
+  if (refused) {
+    log(deps, "channel.remove", false, channel, refused);
+    return { ok: false, text: `not removed: ${refused}` };
+  }
   let found = false;
   updateThreadChannels((current) => {
     found = current.some((c) => c.channel === channel);

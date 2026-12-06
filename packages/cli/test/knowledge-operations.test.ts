@@ -106,11 +106,11 @@ describe("knowledge channel add", () => {
 });
 
 describe("knowledge channel remove and list", () => {
-  it("removes, says when there was nothing to remove, and lists what is left with any invalid entry", () => {
+  it("removes, says when there was nothing to remove, and lists what is left with any invalid entry", async () => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "G0456EFGH", project: "acme-web" }, { channel: "bad", project: "x" }] });
     const d = deps().d;
-    assert.equal(removeChannel(d, "C0123ABCD").text, "removed C0123ABCD from the allowlist; its captures stay until you forget them");
-    assert.equal(removeChannel(d, "C0123ABCD").text, "C0123ABCD is not on the allowlist; nothing to do");
+    assert.equal((await removeChannel(d, "C0123ABCD")).text, "removed C0123ABCD from the allowlist; its captures stay until you forget them");
+    assert.equal((await removeChannel(d, "C0123ABCD")).text, "C0123ABCD is not on the allowlist; nothing to do");
     assert.equal(listChannels(d).text, [
       "knowledge thread channels (1):",
       "  G0456EFGH  project acme-web",
@@ -122,6 +122,29 @@ describe("knowledge channel remove and list", () => {
   it("says so when none are configured", () => {
     writeConfig();
     assert.match(listChannels(deps().d).text, /no knowledge thread channels yet/);
+  });
+});
+
+describe("knowledge channel links are checked against the bot's workspace", () => {
+  const foreign = LINK.replace("acme.slack.com", "other.slack.com");
+  const step = "the link is from other.slack.com, but the bot token belongs to acme.slack.com";
+
+  it("add refuses a link from another workspace and leaves the same-id entry alone", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const out = await addChannel(deps().d, foreign, "acme-web");
+    assert.deepEqual(out, { ok: false, text: `not added: ${step}` });
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-ads" }]);
+  });
+
+  it("remove refuses a link from another workspace; a link from the bot's workspace or a bare id removes", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "G0456EFGH", project: "acme-web" }] });
+    assert.deepEqual(await removeChannel(deps().d, foreign), { ok: false, text: `not removed: ${step}` });
+    assert.deepEqual(allowlist(), [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "G0456EFGH", project: "acme-web" }]);
+    assert.equal((await removeChannel(deps().d, LINK)).ok, true);
+    const bare = deps();
+    assert.equal((await removeChannel(bare.d, "G0456EFGH")).ok, true);
+    assert.deepEqual(bare.calls, [], "a bare channel id needs no Slack call");
+    assert.deepEqual(allowlist(), []);
   });
 });
 

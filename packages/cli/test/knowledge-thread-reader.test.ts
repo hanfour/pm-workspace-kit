@@ -49,9 +49,10 @@ describe("Slack message links", () => {
   });
 
   it("takes a channel id or any message link where a channel is expected", () => {
-    assert.equal(parseChannelOrLink("C0123ABCD"), "C0123ABCD");
-    assert.equal(parseChannelOrLink("<#G0123ABCD|incidents>"), "G0123ABCD");
-    assert.equal(parseChannelOrLink("https://acme.slack.com/archives/C0123ABCD/p1700000000000100"), "C0123ABCD");
+    assert.deepEqual(parseChannelOrLink("C0123ABCD"), { channel: "C0123ABCD" });
+    assert.deepEqual(parseChannelOrLink("<#G0123ABCD|incidents>"), { channel: "G0123ABCD" });
+    assert.deepEqual(parseChannelOrLink("https://acme.slack.com/archives/C0123ABCD/p1700000000000100"),
+      { channel: "C0123ABCD", link: { channel: "C0123ABCD", ts: "1700000000.000100", host: "acme.slack.com" } });
     assert.equal(parseChannelOrLink("general"), undefined);
   });
 });

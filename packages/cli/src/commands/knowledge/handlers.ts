@@ -67,7 +67,7 @@ export async function channelCmd(rest: string[], io: KnowledgeCliIo = defaultIo(
     }
     case "remove":
       if (positionals.length !== 1) return usage(io, "channel");
-      return report(io, removeChannel(io.ops(), positionals[0]));
+      return report(io, await removeChannel(io.ops(), positionals[0]));
     case "list":
       return report(io, listChannels(io.ops()));
     default:

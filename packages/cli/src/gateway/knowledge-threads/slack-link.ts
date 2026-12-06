@@ -41,12 +41,16 @@ export function parseSlackMessageLink(input: string): ThreadRef | undefined {
   };
 }
 
-/** A channel id, a `<#C…|name>` mention, or any message link in that channel. */
-export function parseChannelOrLink(input: string): string | undefined {
+/**
+ * A channel id, a `<#C…|name>` mention, or any message link in that channel.
+ * A link comes back whole, so its workspace can be checked like a capture's.
+ */
+export function parseChannelOrLink(input: string): { channel: string; link?: ThreadRef } | undefined {
   const mention = /^<#([A-Z0-9]+)(?:\|[^>]*)?>$/.exec(input.trim());
   const candidate = mention ? mention[1] : input.trim();
-  if (isThreadChannelId(candidate)) return candidate;
-  return parseSlackMessageLink(input)?.channel;
+  if (isThreadChannelId(candidate)) return { channel: candidate };
+  const link = parseSlackMessageLink(input);
+  return link ? { channel: link.channel, link } : undefined;
 }
 
 export function isSlackTs(value: string): boolean {
