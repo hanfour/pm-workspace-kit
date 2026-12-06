@@ -645,13 +645,17 @@ describe("a damaged capture on disk", () => {
     assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
   });
 
-  it("is not copied aside by a forget that Slack refuses", async () => {
+  it("is left as it is, and not copied, by a forget of a bare reply link that Slack refuses", async () => {
     writeConfig(listed);
-    writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');
-    await forgetLink(deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("ratelimited")) }).d, REPLY_LINK);
-    assert.deepEqual(threadFiles().filter((f) => f.includes(".corrupt-")), []);
+    const damaged = '{"schema":1,"messages":[{"text":"campaign ran outsi';
+    writeDamaged(damaged);
+    const { d, calls } = deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("not_in_channel")) });
+    const out = await forgetLink(d, "https://acme.slack.com/archives/C0123ABCD/p1700000001000001");
+    assert.deepEqual(out, { ok: false, text: "not forgotten: the bot is not in C0123ABCD: type `/invite @pmk` in that channel" });
+    assert.deepEqual(calls.map((c) => c.method), ["auth.test", "conversations.replies"]);
+    assert.deepEqual(threadFiles(), [`${PARENT}.json`]);
+    assert.equal(fs.readFileSync(threadFile(), "utf8"), damaged);
   });
-});
 });
 
 describe("a capture written before tickets existed", () => {
