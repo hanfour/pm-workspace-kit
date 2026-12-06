@@ -37,7 +37,7 @@ import {
   installedPlist,
   loadedService,
   serviceLabelValid,
-  SERVICE_EXIT_TIMEOUT_S,
+  STANDALONE_STOP_WAIT_S,
   SERVICE_LABEL,
   runningRelease,
   type GatewayRunState,
@@ -507,11 +507,9 @@ export function statsCmd(rest: string[]): void {
 // pmk gateway stop
 // ---------------------------------------------------------------------------
 
-/** The gateway exits within the LaunchAgent's ExitTimeOut of SIGTERM (its own
- *  terminate deadline is shorter, and launchd kills it at that point); poll a
- *  few seconds past it so restart waits for the full drain instead of
- *  force-killing or double-starting the daemon. */
-const STOP_POLL_MAX = SERVICE_EXIT_TIMEOUT_S + 5;
+/** awaitProcessExit waits on a standalone process only (launchd stops its
+ *  own); see STANDALONE_STOP_WAIT_S. */
+const STOP_POLL_MAX = STANDALONE_STOP_WAIT_S;
 
 function requireUid(): number {
   const uid = process.getuid?.();
@@ -586,7 +584,7 @@ function launchctlTarget(d: OpsDeps): { label: string; loaded: boolean } | undef
  * Decision tree:
  *   a) launchd-managed (running supervised OR service is loaded) → `launchctl bootout`
  *   b) no run-state at all → "not running" message, no side effects
- *   c) standalone process → SIGTERM + ~95s-poll to confirm exit (waits for the
+ *   c) standalone process → SIGTERM + poll (STANDALONE_STOP_WAIT_S) to confirm exit (waits for the
  *      graceful drain)
  */
 export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
@@ -609,7 +607,7 @@ export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
 
   // Standalone process path
   d.kill(live.pid, "SIGTERM");
-  return (await awaitProcessExit(live.pid, d)) ? "gateway stopped (graceful)." : "gateway still running after 95s — check ~/.pmk/logs/gateway.err.log";
+  return (await awaitProcessExit(live.pid, d)) ? "gateway stopped (graceful)." : `gateway still running after ${STOP_POLL_MAX}s — check ~/.pmk/logs/gateway.err.log`;
 }
 
 export async function stopCmd(): Promise<void> {

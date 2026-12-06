@@ -37,6 +37,31 @@ export const SERVICE_LABEL = "com.pmk.gateway";
  */
 export const SERVICE_EXIT_TIMEOUT_S = 60;
 
+/** How long a graceful drain waits for queued turns, and when the process is gone whatever hangs. */
+export interface ExitBudget {
+  drainMs: number;
+  deadlineMs: number;
+}
+
+/**
+ * The exit budget follows the supervisor. Under launchd it must end before
+ * ExitTimeOut: the deadline counts from the signal while the drain timer
+ * starts after the socket closes, so the drain leaves 8 s for both ends. A
+ * standalone process has no such limit and keeps the 90 s drain it always had.
+ */
+export function exitBudget(supervised: "launchd" | null): ExitBudget {
+  return supervised === "launchd"
+    ? { drainMs: 50_000, deadlineMs: 58_000 }
+    : { drainMs: 90_000, deadlineMs: 94_000 };
+}
+
+/**
+ * How long `stop` and `restart` wait for a standalone process to exit: past
+ * its deadline, so a restart never starts a second gateway beside one still
+ * draining (a gateway from an older build drains as long as this one).
+ */
+export const STANDALONE_STOP_WAIT_S = 95;
+
 function runStatePath(): string {
   return path.join(gatewayDir(), "runtime.json");
 }

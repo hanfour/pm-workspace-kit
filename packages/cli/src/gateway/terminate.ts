@@ -16,20 +16,12 @@
  * broadcasts offline from inside the adapter.
  */
 import { WATCHDOG_ALERT_TIMEOUT_MS } from "./slack/socket-watchdog";
+import { exitBudget } from "./run-state";
 
 export type TerminateKind = "signal" | "startup-failed" | "uncaught" | "watchdog";
 
-/**
- * How long a signal's graceful drain waits for queued turns. It and the
- * deadline below fit inside the LaunchAgent's ExitTimeOut (60 s, launchd's
- * maximum), so launchd never kills the gateway mid-drain.
- */
-export const GRACEFUL_DRAIN_MS = 54_000;
-/**
- * Once any exit starts, the process is gone by this time whatever hangs:
- * the drain budget plus a margin, before launchd's 60 s.
- */
-export const TERMINATE_DEADLINE_MS = GRACEFUL_DRAIN_MS + 4_000;
+/** The standalone budget, for callers that do not pass one (tests). */
+const DEFAULT_DEADLINE_MS = exitBudget(null).deadlineMs;
 
 type Drain =
   /** Stop the adapter: stop detached work, finish queued turns, broadcast offline. */
@@ -133,7 +125,7 @@ export function makeTerminate(
       deadline = setTimeout(() => {
         step(() => deps.log(`shutdown did not finish by its deadline; forcing exit`));
         finish(1);
-      }, opts.deadlineMs ?? TERMINATE_DEADLINE_MS);
+      }, opts.deadlineMs ?? DEFAULT_DEADLINE_MS);
       deadline.unref?.();
     }
     step(() => deps.log(`${reason}, shutting down…`));

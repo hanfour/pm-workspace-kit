@@ -8,6 +8,7 @@ import {
   loadGatewayConfig,
 } from "./config";
 import {
+  exitBudget,
   writeRunState,
   removeRunState,
   readGatewayRunStateRaw,
@@ -31,7 +32,7 @@ import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
-import { GRACEFUL_DRAIN_MS, makeTerminate } from "./terminate";
+import { makeTerminate } from "./terminate";
 import { sweepClosedEscalations } from "./session-store";
 import { releaseContaining } from "./deploy/paths";
 
@@ -180,6 +181,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   const dryRunStats = opts.dryRun ? createDryRunStats() : undefined;
   // Nothing calls terminate before the adapter below exists: the signal and
   // crash handlers are installed after it, and its watchdog starts in start().
+  const budget = exitBudget(process.env.PMK_SERVICE === "launchd" ? "launchd" : null);
   const terminate = makeTerminate({
     log,
     closeAdmission: () => adapter.closeAdmission(),
@@ -194,13 +196,13 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     clearHeartbeat,
     drainGracefully: async () => {
       try {
-        // GRACEFUL_DRAIN_MS budget. The drain awaits queued / in-flight free-chat turns
+        // The supervisor's drain budget (exitBudget). The drain awaits queued / in-flight free-chat turns
         // and drained reviews (until their children close), so users who saw "已排入隊伍" actually get their replies AND the
         // per-turn "服務重新啟動" restart notices have time to post; if a stuck
         // LLM round blows the budget we log + proceed so SIGKILL isn't what reaps
-        // the process. `pmk gateway restart` waits ≥95s (see ops.awaitProcessExit)
-        // so this full drain finishes before a new instance starts.
-        await adapter.stop({ drainTimeoutMs: GRACEFUL_DRAIN_MS });
+        // the process. A standalone restart waits past the deadline (see
+        // ops.awaitProcessExit) so this drain finishes before a new instance starts.
+        await adapter.stop({ drainTimeoutMs: budget.drainMs });
       } catch (err) {
         log(`adapter stop error: ${(err as Error).message}`);
       }
@@ -209,7 +211,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     drainNow: (kind) => adapter.drainDetachedWork(kind),
     removeRunState,
     exit: (code) => process.exit(code),
-  });
+  }, { deadlineMs: budget.deadlineMs });
   const adapter = new SlackAdapter({
     config: cfg,
     onLog: log,

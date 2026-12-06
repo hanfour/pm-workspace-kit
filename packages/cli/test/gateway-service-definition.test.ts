@@ -154,9 +154,10 @@ describe("evaluateServiceDefinition (doctor)", () => {
 
   it("a plist without ExitTimeOut, loaded as written: warn that launchd cuts the drain short", () => {
     const oldPlist = plist().replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>60<\/integer>/, "");
-    const r = evaluateServiceDefinition({ plistXml: oldPlist, print: { kind: "printed", text: printed({ exitTimeout: 20 }) }, label: "com.pmk.gateway", uid: 501, plistPath: "/p" });
+    const r = evaluateServiceDefinition({ plistXml: oldPlist, print: { kind: "printed", text: printed({ exitTimeout: 5 }) }, label: "com.pmk.gateway", uid: 501, plistPath: "/p" });
     assert.equal(r.severity, "warn");
     assert.match(r.message, /no ExitTimeOut/);
+    assert.match(r.message, /5 s/);
     assert.match(r.hint ?? "", /install-service --force/);
     assert.match(r.hint ?? "", /launchctl bootout gui\/501\/com\.pmk\.gateway/);
     assert.doesNotMatch(r.hint ?? "", /bootout[^\n]*&&[^\n]*bootstrap/);
