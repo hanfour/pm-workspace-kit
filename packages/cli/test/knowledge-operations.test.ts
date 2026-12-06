@@ -226,7 +226,7 @@ describe("knowledge capture racing forget", () => {
       fail: (c) => {
         if (c.method === "conversations.replies" && !forgotten) {
           forgotten = true;
-          forgetCapture("C0123ABCD", PARENT, new Date());
+          forgetCapture("C0123ABCD", PARENT);
         }
         return undefined;
       },
@@ -304,5 +304,80 @@ describe("knowledge links are checked against Slack", () => {
 describe("link files", () => {
   it("reads one link per line and skips blanks and # comments", () => {
     assert.deepEqual(parseLinkFile(`# eval set\n${LINK}\n\n  ${REPLY_LINK}   # second\n#${LINK}\n`), [LINK, REPLY_LINK]);
+  });
+});
+
+describe("knowledge capture and forget under a moving clock", () => {
+  const captureFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+
+  /** A client that runs `during` once, just before Slack answers the first replies read. */
+  function forgetDuringRead(during: () => Promise<unknown>) {
+    const base = deps();
+    let ran = false;
+    const replies = base.d.client.conversations.replies;
+    const client = {
+      ...base.d.client,
+      conversations: {
+        ...base.d.client.conversations,
+        replies: async (a: Parameters<typeof replies>[0]) => {
+          if (!ran) {
+            ran = true;
+            await during();
+          }
+          return replies(a);
+        },
+      },
+    };
+    return { ...base.d, client };
+  }
+
+  it("a forget while the clock reads earlier than the capture's start still keeps the thread forgotten", async (t) => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-06T09:00:00.000Z") });
+    await captureLinks(deps().d, [LINK]);
+    const d = forgetDuringRead(async () => {
+      t.mock.timers.setTime(Date.parse("2026-12-06T08:00:00.000Z"));
+      await forgetLink(deps().d, LINK);
+    });
+    const out = await captureLinks(d, [LINK]);
+    assert.equal(fs.existsSync(captureFile()), false, JSON.stringify(out.lines));
+    assert.equal(out.failed, 1);
+  });
+
+  it("a forget stamped by a clock running ahead does not block a capture that starts after it", async (t) => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-06T10:00:00.000Z") });
+    await captureLinks(deps().d, [LINK]);
+    await forgetLink(deps().d, LINK);
+    t.mock.timers.setTime(Date.parse("2026-12-06T09:00:00.000Z"));
+    const out = await captureLinks(deps().d, [LINK]);
+    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+    assert.equal(fs.existsSync(captureFile()), true);
+  });
+});
+
+describe("knowledge thread lock left by a stopped command", () => {
+  const captureFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+  const DEAD_PID = 2 ** 22 + 7;
+
+  function leaveDeadLock(): string {
+    const lock = `${captureFile()}.lock`;
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: DEAD_PID, startMs: Date.now() - 60_000, at: Date.now() - 60_000 }));
+    return lock;
+  }
+
+  it("blocks capture and forget for that thread, names the lock, and never removes it", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const lock = leaveDeadLock();
+    const first = await captureLinks(deps().d, [LINK]);
+    const second = await captureLinks(deps().d, [LINK]);
+    const forgot = await forgetLink(deps().d, LINK);
+    assert.equal(fs.existsSync(captureFile()), false, "no capture was written");
+    assert.equal(fs.existsSync(lock), true, "the lock is left for the operator");
+    for (const line of [first.lines[0], second.lines[0], forgot.text]) {
+      assert.match(line, new RegExp(`a previous capture of C0123ABCD/${PARENT} stopped while holding .*\\.lock .*remove it if no pmk knowledge command runs`));
+    }
+    assert.equal(forgot.ok, false);
   });
 });

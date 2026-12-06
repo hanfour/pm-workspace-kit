@@ -5,7 +5,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, forgetCapture, loadCapture, saveCapture, type ThreadCapture } from "./store";
+import { buildCapture, captureGeneration, forgetCapture, loadCapture, saveCapture, type SaveOutcome, type ThreadCapture } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -123,7 +123,7 @@ export function listChannels(deps: KnowledgeOpsDeps): OpResult {
   return { ok: true, text: lines.join("\n") };
 }
 
-function describeSaved(capture: ThreadCapture, outcome: ReturnType<typeof saveCapture>["outcome"]): string {
+function describeSaved(capture: ThreadCapture, outcome: SaveOutcome): string {
   const where = `${capture.channel.id}/${capture.threadTs}`;
   const count = `${capture.messages.length} messages`;
   const status = capture.status.state === "complete" ? "complete" : `partial (missing: ${capture.status.missing.join("; ")})`;
@@ -137,6 +137,25 @@ function describeSaved(capture: ThreadCapture, outcome: ReturnType<typeof saveCa
     default:
       return `captured ${where}: ${count}, ${status}`;
   }
+}
+
+/**
+ * Read a thread with the generation it had before the read began. A link to
+ * a reply only names its thread once Slack answers, so that thread is read
+ * again from its own generation.
+ */
+async function readFromGeneration(
+  deps: KnowledgeOpsDeps,
+  self: BotIdentity,
+  channel: string,
+  ts: string,
+  linked = true,
+): Promise<{ read: ThreadRead; generation: number }> {
+  const generation = captureGeneration(channel, ts);
+  const read = await readThread({ client: deps.client, sleep: deps.sleep }, channel, ts, self);
+  if (read.kind !== "read" || read.threadTs === ts) return { read, generation };
+  if (!linked) throw new Error(`Slack named thread ${read.threadTs} when asked for thread ${ts}; run it again`);
+  return readFromGeneration(deps, self, channel, read.threadTs, false);
 }
 
 async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, project: string | undefined): Promise<{ ok: boolean; lines: string[] }> {
@@ -156,8 +175,7 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     entry = { channel: ref.channel, project };
   }
   const now = deps.now ?? (() => new Date());
-  const readStartedAt = Date.now();
-  const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.threadTs ?? ref.ts, me.self);
+  const { read, generation } = await readFromGeneration(deps, me.self, ref.channel, ref.threadTs ?? ref.ts);
   if (read.kind === "not_a_thread") return blocked("not a thread (the message has no replies)");
   if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel), me.self.name));
   const stray = notInThread(ref, read);
@@ -171,9 +189,14 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     now: now(),
     identifierPatterns: knowledge.identifierPatterns,
   });
-  const saved = saveCapture(capture, readStartedAt);
-  log(deps, "capture", true, `${ref.channel}/${read.threadTs}`, saved.outcome);
-  return { ok: saved.outcome !== "forgotten", lines: [...lines, describeSaved(capture, saved.outcome)] };
+  const saved = saveCapture(capture, generation);
+  if (saved.kind === "held") {
+    log(deps, "capture", false, `${ref.channel}/${read.threadTs}`, saved.message);
+    return blocked(saved.message);
+  }
+  const { outcome } = saved.value;
+  log(deps, "capture", true, `${ref.channel}/${read.threadTs}`, outcome);
+  return { ok: outcome !== "forgotten", lines: [...lines, describeSaved(capture, outcome)] };
 }
 
 /** One line per link (plus a line for each channel added on the way). */
@@ -238,7 +261,9 @@ export async function forgetLink(deps: KnowledgeOpsDeps, input: string): Promise
   const thread = await threadForForget(deps, me.self, ref);
   if (!thread.ok) return refused(thread.step);
   const where = `${ref.channel}/${thread.threadTs}`;
-  const removed = forgetCapture(ref.channel, thread.threadTs, new Date());
+  const forgot = forgetCapture(ref.channel, thread.threadTs);
+  if (forgot.kind === "held") return refused(forgot.message);
+  const removed = forgot.value;
   log(deps, "forget", true, where, removed ? undefined : "nothing captured");
   return removed
     ? { ok: true, text: `forgot ${where}: deleted ${removed}` }

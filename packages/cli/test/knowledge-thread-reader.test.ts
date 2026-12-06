@@ -7,14 +7,17 @@ import { fakeSlack, platformError, rateLimited } from "./helpers/fake-slack";
 import { parseSlackMessageLink, parseChannelOrLink } from "../src/gateway/knowledge-threads/slack-link";
 import { extractMentions } from "../src/gateway/knowledge-threads/mentions";
 import { RATE_LIMIT_BUDGET_SEC, readThread } from "../src/gateway/knowledge-threads/reader";
-import { spawn } from "node:child_process";
-import { buildCapture, saveCapture, forgetCapture, threadCaptureFile } from "../src/gateway/knowledge-threads/store";
+import { buildCapture, captureGeneration, saveCapture, forgetCapture, threadCaptureFile, type ThreadLockDeps, type ThreadLocked } from "../src/gateway/knowledge-threads/store";
 import { resolveKnowledgeConfig } from "../src/gateway/knowledge-threads/config";
 
 const home = useIsolatedHome("pmk-knowledge-reader-");
 const SELF = { userId: "U0PMKBOT1", botId: "B0PMKBOT1" };
 const noSleep = async () => {};
-const READ_START = Date.parse("2026-12-06T00:00:00.000Z");
+
+function ran<T>(r: ThreadLocked<T>): T {
+  if (r.kind !== "ran") throw new Error(`expected the lock to be taken: ${r.message}`);
+  return r.value;
+}
 
 function thread(replyCount: number) {
   const parent = { ts: "1700000000.000100", thread_ts: "1700000000.000100", reply_count: replyCount, user: "U0ALICE01", text: "report shows 120% completion" };
@@ -213,11 +216,11 @@ describe("readThread completeness", () => {
     const complete = await readThread({ client: full, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     assert.equal(complete.kind === "read" && complete.status.state, "complete");
     if (complete.kind !== "read") return;
-    saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }), READ_START);
+    saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }), 0);
     const [parent, ...replies] = thread(4);
     const short = await readThread({ client: scripted([{ messages: [parent, ...replies.slice(0, 1)], has_more: true }]), sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     if (short.kind !== "read") return assert.fail("expected a read");
-    const result = saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }), READ_START);
+    const result = ran(saveCapture(buildCapture({ ref, workspaceHost: "acme.slack.com", read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }), 0));
     assert.equal(result.outcome, "kept-complete");
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).messages.length, 5);
   });
@@ -236,7 +239,7 @@ describe("capture store", () => {
 
   it("writes the documented fields at threads/<channel>/<thread-ts>.json", async () => {
     const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
-    const saved = saveCapture(capture, READ_START);
+    const saved = ran(saveCapture(capture, 0));
     assert.equal(saved.outcome, "created");
     assert.equal(saved.file, path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", "1700000000.000100.json"));
     const doc = JSON.parse(fs.readFileSync(saved.file, "utf8"));
@@ -248,8 +251,8 @@ describe("capture store", () => {
   });
 
   it("re-capturing the same content keeps capturedAt and only moves checkedAt", async () => {
-    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
-    const again = saveCapture(await captureOf(thread(1), "2026-12-06T02:00:00.000Z"), READ_START);
+    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), 0);
+    const again = ran(saveCapture(await captureOf(thread(1), "2026-12-06T02:00:00.000Z"), 0));
     assert.equal(again.outcome, "unchanged");
     const doc = JSON.parse(fs.readFileSync(again.file, "utf8"));
     assert.equal(doc.capturedAt, "2026-12-06T01:00:00.000Z");
@@ -257,67 +260,116 @@ describe("capture store", () => {
   });
 
   it("a newer reply makes it an update", async () => {
-    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
-    const again = saveCapture(await captureOf(thread(2), "2026-12-06T02:00:00.000Z"), READ_START);
+    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), 0);
+    const again = ran(saveCapture(await captureOf(thread(2), "2026-12-06T02:00:00.000Z"), 0));
     assert.equal(again.outcome, "updated");
     assert.equal(JSON.parse(fs.readFileSync(again.file, "utf8")).messages.length, 3);
   });
 
   it("never replaces a complete capture with a partial read", async () => {
-    saveCapture(await captureOf(thread(2), "2026-12-06T01:00:00.000Z"), READ_START);
+    saveCapture(await captureOf(thread(2), "2026-12-06T01:00:00.000Z"), 0);
     const partial = await captureOf(thread(2), "2026-12-06T02:00:00.000Z");
-    const result = saveCapture({ ...partial, status: { state: "partial", missing: ["page 2"] } }, READ_START);
+    const result = ran(saveCapture({ ...partial, status: { state: "partial", missing: ["page 2"] } }, 0));
     assert.equal(result.outcome, "kept-complete");
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).status.state, "complete");
   });
 
   it("forget deletes the file and says whether there was one", async () => {
-    const saved = saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
-    assert.equal(forgetCapture("C0123ABCD", "1700000000.000100", new Date("2026-12-06T03:00:00.000Z")), saved.file);
+    const saved = ran(saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), 0));
+    assert.equal(ran(forgetCapture("C0123ABCD", "1700000000.000100")), saved.file);
     assert.equal(fs.existsSync(saved.file), false);
-    assert.equal(forgetCapture("C0123ABCD", "1700000000.000100", new Date("2026-12-06T03:00:01.000Z")), undefined);
+    assert.equal(ran(forgetCapture("C0123ABCD", "1700000000.000100")), undefined);
   });
 
-  it("a capture whose read began before a forget is not saved, so the thread stays forgotten", async () => {
+  it("a capture whose read began before a forget is not saved; one that began after it is", async () => {
     const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
-    saveCapture(capture, READ_START);
-    forgetCapture("C0123ABCD", "1700000000.000100", new Date(READ_START + 1000));
-    const late = saveCapture(capture, READ_START + 500);
+    const before = captureGeneration("C0123ABCD", "1700000000.000100");
+    ran(forgetCapture("C0123ABCD", "1700000000.000100"));
+    const late = ran(saveCapture(capture, before));
     assert.equal(late.outcome, "forgotten");
     assert.equal(fs.existsSync(late.file), false);
-    const fresh = saveCapture(capture, READ_START + 2000);
-    assert.equal(fresh.outcome, "created", "a capture started after the forget is a new decision");
+    const after = captureGeneration("C0123ABCD", "1700000000.000100");
+    assert.equal(ran(saveCapture(capture, after)).outcome, "created", "a capture started after the forget is a new decision");
   });
 
-  function holdLock(file: string): Promise<{ stop: () => void }> {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    return new Promise((resolve) => child.once("spawn", () => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: child.pid, at: Date.now() }));
-      resolve({ stop: () => child.kill() });
-    }));
-  }
-
-  it("save and forget wait for another process's lock on the thread and refuse when it stays held", async () => {
+  it("each forget ends every capture that began before it, however many forgets came before", async () => {
     const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
-    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
-    const holder = await holdLock(file);
-    try {
-      assert.throws(() => saveCapture(capture, READ_START), /busy in another process/);
-      assert.throws(() => forgetCapture("C0123ABCD", "1700000000.000100", new Date()), /busy in another process/);
-      assert.equal(fs.existsSync(file), false);
-    } finally {
-      holder.stop();
-    }
+    ran(forgetCapture("C0123ABCD", "1700000000.000100"));
+    const between = captureGeneration("C0123ABCD", "1700000000.000100");
+    ran(forgetCapture("C0123ABCD", "1700000000.000100"));
+    assert.equal(ran(saveCapture(capture, between)).outcome, "forgotten");
   });
 
-  it("takes over a lock left by a process that died", async () => {
+  it("a damaged generation file stops capture and forget with the file to remove", async () => {
     const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
     const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: 2 ** 22 + 7, at: Date.now() }));
-    assert.equal(saveCapture(capture, READ_START).outcome, "created");
-    assert.equal(fs.existsSync(`${file}.lock`), false);
+    fs.writeFileSync(file.replace(/\.json$/, ".generation"), "{");
+    assert.throws(() => captureGeneration("C0123ABCD", "1700000000.000100"), /\.generation is damaged; remove it/);
+    assert.throws(() => saveCapture(capture, 0), /\.generation is damaged/);
+    assert.throws(() => forgetCapture("C0123ABCD", "1700000000.000100"), /\.generation is damaged/);
+    assert.equal(fs.existsSync(`${file}.lock`), false, "the lock is released after the error");
+  });
+
+  const DEAD: ThreadLockDeps["ps"] = () => ({ kind: "gone" });
+  const RUNNING = (startMs: number): ThreadLockDeps["ps"] => () => ({ kind: "running", startMs, command: "node" });
+  const lockOf = (file: string) => `${file}.lock`;
+
+  it("two processes judging the same dead lock both refuse, and neither writes", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const dead = JSON.stringify({ pid: 41, startMs: 1_000 });
+    fs.writeFileSync(lockOf(file), dead);
+    const a: ThreadLockDeps = { self: { pid: 42, startMs: 2_000 }, ps: DEAD };
+    const b: ThreadLockDeps = { self: { pid: 43, startMs: 3_000 }, ps: DEAD };
+    const results = [saveCapture(capture, 0, a), saveCapture(capture, 0, b), forgetCapture("C0123ABCD", "1700000000.000100", a)];
+    for (const r of results) {
+      assert.equal(r.kind, "held");
+      if (r.kind === "held") assert.match(r.message, /a previous capture of C0123ABCD\/1700000000\.000100 stopped while holding .*\.lock \(pid 41 is no longer running\); remove it if no pmk knowledge command runs/);
+    }
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(lockOf(file), "utf8"), dead);
+  });
+
+  it("a lock whose pid now runs a later process counts as left behind; one held by a live holder waits, then refuses", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lockOf(file), JSON.stringify({ pid: 41, startMs: 1_000 }));
+    const reused = saveCapture(capture, 0, { self: { pid: 42, startMs: 2_000 }, ps: RUNNING(50_000) });
+    assert.match(reused.kind === "held" ? reused.message : "", /pid 41 now runs another process/);
+    const busy = saveCapture(capture, 0, { self: { pid: 42, startMs: 2_000 }, ps: RUNNING(1_000) });
+    assert.match(busy.kind === "held" ? busy.message : "", /being captured or forgotten by another pmk knowledge command; run this again when it finishes/);
+    assert.equal(fs.existsSync(file), false);
+  });
+
+  it("a lock that names no holder blocks the thread rather than being reclaimed", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(lockOf(file), "");
+    const r = saveCapture(capture, 0, { self: { pid: 42, startMs: 2_000 }, ps: DEAD });
+    assert.match(r.kind === "held" ? r.message : "", /stopped while holding .*\(it names no holder\)/);
+    assert.equal(fs.readFileSync(lockOf(file), "utf8"), "");
+  });
+
+  it("releasing never removes a lock another owner holds", async (t) => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    const other = JSON.stringify({ pid: 99, startMs: 9_000 });
+    const read = fs.readFileSync;
+    // The module object itself: the namespace import is a read-only view of it.
+    const nodeFs = require("node:fs") as typeof fs;
+    t.mock.method(nodeFs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+      // While this save holds the lock, the operator removes it and another command takes it.
+      if (String(args[0]).endsWith(".generation")) fs.writeFileSync(lockOf(file), other);
+      return read(...args);
+    });
+    const r = saveCapture(capture, 0, { self: { pid: 42, startMs: 2_000 }, ps: DEAD });
+    assert.equal(r.kind, "ran");
+    t.mock.restoreAll();
+    assert.equal(fs.readFileSync(lockOf(file), "utf8"), other);
   });
 
   it("refuses a path built from anything but a channel id and a ts", () => {

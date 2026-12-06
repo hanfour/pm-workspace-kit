@@ -3,6 +3,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { knowledgeRoot } from "../knowledge";
 import { isRecord, readJsonFile, writeJsonFile } from "../json-store";
+import { createOwnedLock, holderGone, readLock, releaseOwnedLock, type Holder } from "../owned-lock";
+import type { PsResult } from "../service-control/observe";
+import { realPs, selfStartMs } from "../service-control/real-deps";
 import { isThreadChannelId, type IdentifierPattern } from "./config";
 import { extractMentions, type Mention } from "./mentions";
 import type { CapturedMessage, PageStatus, ReadStatus, ThreadRead } from "./reader";
@@ -84,116 +87,139 @@ export function loadCapture(channel: string, threadTs: string): ThreadCapture | 
 
 export type SaveOutcome = "created" | "updated" | "unchanged" | "kept-complete" | "forgotten";
 
-const LOCK_WAIT_MS = 2_000;
-const LOCK_STALE_MS = 30_000;
-const LOCK_POLL_MS = 25;
-
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
+export interface SaveResult {
+  outcome: SaveOutcome;
+  file: string;
+  previous?: ThreadCapture;
 }
 
-function lockIsDead(lock: string): boolean {
-  try {
-    const owner = JSON.parse(fs.readFileSync(lock, "utf8")) as { pid?: unknown; at?: unknown };
-    if (typeof owner.pid !== "number" || typeof owner.at !== "number") throw new Error("no owner");
-    return !pidAlive(owner.pid) || Date.now() - owner.at > LOCK_STALE_MS;
-  } catch {
-    // Unreadable or ownerless: dead only once it has sat past the stale bound.
-    try {
-      return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
-    } catch {
-      return false;
+/** Who this process is when it takes a thread's lock, and how to see whether another holder still runs. */
+export interface ThreadLockDeps {
+  self: Holder;
+  ps: (pid: number) => PsResult;
+}
+
+export type ThreadLocked<T> = { kind: "ran"; value: T } | { kind: "held"; message: string };
+
+const LOCK_WAIT_MS = 2_000;
+const LOCK_POLL_MS = 25;
+
+function realThreadLockDeps(): ThreadLockDeps {
+  return { self: { pid: process.pid, startMs: selfStartMs() }, ps: realPs };
+}
+
+/** Why the lock cannot be taken now, or undefined while its holder may still release it. */
+function deadOrOrphaned(lock: string, thread: string, ps: ThreadLockDeps["ps"]): string | undefined {
+  const found = readLock(lock);
+  if (found.kind === "missing") return undefined;
+  const gone = found.kind === "held" ? holderGone(ps, found.holder) : "it names no holder";
+  if (!gone) return undefined;
+  return `a previous capture of ${thread} stopped while holding ${lock} (${gone}); remove it if no pmk knowledge command runs, then run this again`;
+}
+
+/**
+ * Hold `<capture>.lock` for one read-compare-write of a thread's files, so two
+ * processes capturing or forgetting the same thread take turns. Held for
+ * milliseconds; the Slack read happens outside it. A lock is never taken over:
+ * one whose holder is gone blocks this thread until the operator removes it.
+ */
+function withThreadLock<T>(file: string, d: ThreadLockDeps, fn: () => T): ThreadLocked<T> {
+  const lock = `${file}.lock`;
+  const thread = `${path.basename(path.dirname(file))}/${path.basename(file, ".json")}`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (let first = true; !createOwnedLock(lock, d.self); first = false) {
+    const timedOut = Date.now() >= deadline;
+    if (first || timedOut) {
+      const dead = deadOrOrphaned(lock, thread, d.ps);
+      if (dead) return { kind: "held", message: dead };
     }
+    if (timedOut) {
+      return { kind: "held", message: `${thread} is being captured or forgotten by another pmk knowledge command; run this again when it finishes` };
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
+  }
+  try {
+    return { kind: "ran", value: fn() };
+  } finally {
+    releaseOwnedLock(lock, d.self);
   }
 }
 
 /**
- * Hold `<capture>.lock` (created with O_EXCL) for one read-compare-write of a
- * thread's files, so two processes capturing or forgetting the same thread
- * take turns. Held for milliseconds; the Slack read happens outside it.
+ * How many times the thread was forgotten. Changed only under the thread's
+ * lock; a capture saves only if it is unchanged since its read began.
  */
-function withThreadLock<T>(file: string, fn: () => T): T {
-  const lock = `${file}.lock`;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 });
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (lockIsDead(lock)) {
-        fs.rmSync(lock, { force: true });
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`${path.basename(file, ".json")} is busy in another process (lock ${lock}); run it again`);
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    fs.rmSync(lock, { force: true });
-  }
+function generationFile(file: string): string {
+  return file.replace(/\.json$/, ".generation");
 }
 
-/** Left by forget: a capture whose read began before this time is not saved. */
-function tombstoneFile(file: string): string {
-  return file.replace(/\.json$/, ".forgotten");
-}
-
-function forgottenAt(file: string): number | undefined {
+function generationAt(file: string): number {
+  const at = generationFile(file);
+  let text: string;
   try {
-    const at = (JSON.parse(fs.readFileSync(tombstoneFile(file), "utf8")) as { forgottenAt?: unknown }).forgottenAt;
-    return typeof at === "string" ? Date.parse(at) : undefined;
+    text = fs.readFileSync(at, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw err;
+  }
+  let value: unknown;
+  try {
+    value = (JSON.parse(text) as { generation?: unknown }).generation;
   } catch {
-    return undefined;
+    value = undefined;
   }
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${at} is damaged; remove it if no pmk knowledge command runs, then forget this thread again`);
+  }
+  return value;
+}
+
+/** Read before a capture reads Slack; pass it to saveCapture. */
+export function captureGeneration(channel: string, threadTs: string): number {
+  return generationAt(threadCaptureFile(channel, threadTs));
 }
 
 /**
  * Converges on the newest complete reading: same content keeps the first
  * capture time and moves only `checkedAt`; a partial read never replaces a
- * complete one; a read that began before the thread was forgotten is
- * dropped. Written atomically under the thread's lock.
+ * complete one; a read that began before the thread was forgotten
+ * (`generation` no longer current) is dropped. Written atomically under the
+ * thread's lock.
  */
 export function saveCapture(
   next: ThreadCapture,
-  readStartedAt: number,
-): { outcome: SaveOutcome; file: string; previous?: ThreadCapture } {
+  generation: number,
+  lock: ThreadLockDeps = realThreadLockDeps(),
+): ThreadLocked<SaveResult> {
   const file = threadCaptureFile(next.channel.id, next.threadTs);
-  return withThreadLock(file, () => {
-    const forgot = forgottenAt(file);
-    if (forgot !== undefined && forgot >= readStartedAt) return { outcome: "forgotten" as const, file };
+  return withThreadLock(file, lock, (): SaveResult => {
+    if (generationAt(file) !== generation) return { outcome: "forgotten", file };
     const previous = loadCapture(next.channel.id, next.threadTs);
     if (previous && previous.status.state === "complete" && next.status.state !== "complete") {
-      return { outcome: "kept-complete" as const, file, previous };
+      return { outcome: "kept-complete", file, previous };
     }
     if (previous?.contentHash === next.contentHash) {
       writeJsonFile(file, { ...next, capturedAt: previous.capturedAt, capturedBy: previous.capturedBy }, { mode: 0o600 });
-      return { outcome: "unchanged" as const, file, previous };
+      return { outcome: "unchanged", file, previous };
     }
     writeJsonFile(file, next, { mode: 0o600 });
-    return previous ? { outcome: "updated" as const, file, previous } : { outcome: "created" as const, file };
+    return previous ? { outcome: "updated", file, previous } : { outcome: "created", file };
   });
 }
 
 /**
- * Delete a capture and leave a tombstone so a capture already reading this
- * thread does not write it back. Returns the file it removed, or undefined
- * when there was none.
+ * Advance the thread's generation, so a capture already reading it does not
+ * write it back, then delete the capture. The value is the file it removed,
+ * or undefined when there was none.
  */
-export function forgetCapture(channel: string, threadTs: string, at: Date): string | undefined {
+export function forgetCapture(
+  channel: string,
+  threadTs: string,
+  lock: ThreadLockDeps = realThreadLockDeps(),
+): ThreadLocked<string | undefined> {
   const file = threadCaptureFile(channel, threadTs);
-  return withThreadLock(file, () => {
-    writeJsonFile(tombstoneFile(file), { forgottenAt: at.toISOString() }, { mode: 0o600 });
+  return withThreadLock(file, lock, () => {
+    writeJsonFile(generationFile(file), { generation: generationAt(file) + 1 }, { mode: 0o600 });
     try {
       fs.unlinkSync(file);
       return file;
