@@ -184,6 +184,31 @@ export function reviewInProgressMessage(input: {
 }
 
 /**
+ * The reply when an earlier run of this commit reached its review POST, died,
+ * and GitHub does not show the review yet. The POST may still land, so the
+ * answer is final only at `conclusiveAt`.
+ */
+export function postMayStillLandMessage(input: { slug: string; pr: number; headSha: string; conclusiveAt: string }): string {
+  const subject = `${input.slug}#${input.pr} 這個 commit（\`${input.headSha.slice(0, 7)}\`）`;
+  const when = taipeiStamp(input.conclusiveAt) ?? input.conclusiveAt;
+  return `:warning: ${subject}上一次 review 已送出貼文請求，但 GitHub 上還看不到，請求可能還在途中。為避免貼出兩份 review，這次沒有執行；${when} 之後再試即可確定結果。`;
+}
+
+/**
+ * The reply when the claim of an earlier run of this commit is unreadable. It
+ * lost the run id, so no later check can say whether that run posted: only an
+ * admin who looked at the PR can decide to review it again.
+ */
+export function priorRunUnreadableMessage(input: { slug: string; pr: number; headSha: string; isAdmin?: boolean }): string {
+  const subject = `${input.slug}#${input.pr} 這個 commit（\`${input.headSha.slice(0, 7)}\`）`;
+  const rerun = `\`rerun https://github.com/${input.slug}/pull/${input.pr}\``;
+  const next = input.isAdmin
+    ? `請先到 PR 上確認；沒有這次的 review 就回覆 ${rerun} 重新執行。`
+    : `需要 PMK admin 到 PR 上確認後回覆 ${rerun} 重新執行。`;
+  return `:warning: ${subject}上一次 review 的紀錄檔已損毀，無法得知它是否已貼出 review。為避免貼出兩份 review，這次沒有執行。${next}`;
+}
+
+/**
  * The reply when the bot cannot READ the thread root it needs. Distinct from
  * "this thread has no PR review": that one is a fact about the thread, this one
  * is a fact about the bot's own access, and reporting the second as the first

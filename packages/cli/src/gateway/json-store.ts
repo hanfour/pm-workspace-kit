@@ -110,6 +110,35 @@ export function writeJsonFile(
   value: unknown,
   opts: { mode?: number } = {},
 ): void {
+  publishJson(file, value, opts, (tmp) => fs.renameSync(tmp, file));
+}
+
+/**
+ * Create a JSON document only if none exists, atomically: the same durable
+ * temp file as writeJsonFile, published by a hard link, which fails with
+ * EEXIST instead of replacing. A crash before the link leaves no document; a
+ * crash after it leaves a whole one. Returns false when the document existed.
+ */
+export function createJsonFile(
+  file: string,
+  value: unknown,
+  opts: { mode?: number } = {},
+): boolean {
+  try {
+    publishJson(file, value, opts, (tmp) => fs.linkSync(tmp, file));
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+function publishJson(
+  file: string,
+  value: unknown,
+  opts: { mode?: number },
+  publish: (tmp: string) => void,
+): void {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const json = JSON.stringify(value, null, 2);
@@ -130,15 +159,15 @@ export function writeJsonFile(
     // openSync's mode is subject to umask; re-assert it so a restrictive
     // request (0o600 for secrets) is exact rather than best-effort.
     if (opts.mode !== undefined) fs.chmodSync(tmp, opts.mode);
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    // Leave the target untouched — the previous document is still the truth.
+    publish(tmp);
+  } finally {
+    // After a rename the temp name is gone; after a link it is a second name
+    // for the published document. Either way the target is what remains.
     try {
       fs.rmSync(tmp, { force: true });
     } catch {
       /* temp already gone or undeletable — nothing further to do */
     }
-    throw err;
   }
 }
 

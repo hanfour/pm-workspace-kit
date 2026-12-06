@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { formatFindingBody } from "./mra-review-protocol";
+import { execInGroup } from "./process-group";
 
 const execFileAsync = promisify(execFile);
 
@@ -91,6 +92,15 @@ const defaultExec: GithubExec = async (file, args, opts) => {
   });
   return { stdout };
 };
+
+/**
+ * For a gh call that writes to GitHub: under the leash, so the request cannot
+ * outlive the gateway and land after its claim was released, and bounded by
+ * `timeoutMs` even when the gateway itself is stuck.
+ */
+const leashedExec: GithubExec = async (file, args, opts) => ({
+  stdout: await execInGroup(file, args, { env: opts.env, signal: opts.signal, timeoutMs: opts.timeoutMs ?? 30_000, leashed: true }),
+});
 
 const FALLBACK_GH_PATHS = [
   "/opt/homebrew/bin/gh",
@@ -364,29 +374,94 @@ export async function hasPullRequestApproval(
   }
 }
 
-export function buildGhArgs_findPostedReview(args: { slug: string; pr: number; commitId: string; artifactSha256: string; actor: string }): string[] {
-  // COMMENTED / CHANGES_REQUESTED only: the approval for the same artifact
-  // carries the same digest in its body and must never be mistaken for the review.
+/** A random run id as crypto.randomUUID writes it. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The hidden line PMK puts in the body of every review it posts, naming the
+ * run that posted it. GitHub keeps HTML comments in review bodies and does
+ * not render them, so the marker is invisible on the PR.
+ */
+export function reviewRunMarker(runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error("review run id must be a UUID");
+  return `<!-- pmk-review-run: ${runId} -->`;
+}
+
+export function buildGhArgs_findReviewByRunId(args: { slug: string; pr: number; runId: string }): string[] {
   return ["api", "--paginate", `repos/${args.slug}/pulls/${args.pr}/reviews`, "--jq",
-    `.[] | select((.state == \"COMMENTED\" or .state == \"CHANGES_REQUESTED\") and .commit_id == \"${args.commitId}\" and .user.login == \"${args.actor}\" and (.body // \"\" | contains(\"${args.artifactSha256}\"))) | \"\\(.id) \\(.state)\"`];
+    `.[] | select((.body // "") | contains(${JSON.stringify(reviewRunMarker(args.runId))})) | "\\(.id) \\(.state)"`];
 }
 
 /**
- * Look for a review this identity already posted for this commit and artifact.
- * Used after a review POST failed on our side, when GitHub may have accepted it
- * anyway. `null` means GitHub answered and has none; `undefined` means the
- * question could not be answered, which callers must not read as "none".
+ * The review the run `runId` posted on this PR, found by the marker in its
+ * body across every page of the PR's reviews. Nothing else is compared: not
+ * the account, the commit or the time. `null` means GitHub answered and holds
+ * none; `undefined` means the question could not be answered, which callers
+ * must not read as "none".
  */
-export async function findPostedReview(
-  args: { slug: string; pr: number; commitId: string; artifactSha256: string; actor: string; token?: string },
+export async function findReviewByRunId(
+  args: { slug: string; pr: number; runId: string; token?: string },
   deps: GithubDeps = {},
 ): Promise<{ reviewId: number; state: string } | null | undefined> {
   const exec = deps.exec ?? defaultExec;
   const gh = (deps.findBinary ?? findGhBinary)();
-  if (!gh || !/^[0-9a-f]{40}$/i.test(args.commitId) || !/^[0-9a-f]{64}$/i.test(args.artifactSha256) || !/^[A-Za-z0-9-]+$/.test(args.actor)) return undefined;
+  if (!gh || !isSafeRepoPath(args.slug) || !Number.isInteger(args.pr) || !RUN_ID.test(args.runId)) return undefined;
   try {
     const env = args.token ? { ...process.env, GH_TOKEN: args.token } : process.env;
-    const { stdout } = await exec(gh, buildGhArgs_findPostedReview(args), { env, timeoutMs: 15_000 });
+    const { stdout } = await exec(gh, buildGhArgs_findReviewByRunId(args), { env, timeoutMs: 15_000 });
+    const first = stdout.trim().split("\n").find(Boolean);
+    if (!first) return null;
+    const [id, state] = first.trim().split(/\s+/);
+    const reviewId = Number(id);
+    return Number.isInteger(reviewId) && state ? { reviewId, state } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Legacy mra's review body starts with this heading. */
+export const MRA_REVIEW_HEADING = "## MRA Code Review Summary";
+/** The summary line of mra's REVIEW_INCOMPLETE placeholder starts with this. */
+export const MRA_INCOMPLETE_LINE_PREFIX = "⚠️ REVIEW_INCOMPLETE —";
+
+/** GitHub's `submitted_at` shape, so the jq filter can compare the two as strings. */
+function githubInstant(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+export function buildGhArgs_findMraReviewOnCommit(args: { slug: string; pr: number; commitId: string; actor: string; since: number }): string[] {
+  // A placeholder evaluated nothing, so a retry must stay possible after one.
+  // It is recognised by the line it starts with, never by the token anywhere:
+  // a finished review can mention REVIEW_INCOMPLETE in its text.
+  const q = JSON.stringify;
+  return ["api", "--paginate", `repos/${args.slug}/pulls/${args.pr}/reviews`, "--jq",
+    `.[] | select(.commit_id == ${q(args.commitId)} and .user.login == ${q(args.actor)}`
+    + ` and (.state == "COMMENTED" or .state == "CHANGES_REQUESTED")`
+    + ` and (.submitted_at // "") >= ${q(githubInstant(args.since))}`
+    + ` and ((.body // "") | startswith(${q(MRA_REVIEW_HEADING)}))`
+    + ` and ((.body // "") | split("\\n") | any(.[]; startswith(${q(MRA_INCOMPLETE_LINE_PREFIX)})) | not))`
+    + ` | "\\(.id) \\(.state)"`];
+}
+
+/**
+ * The review legacy mra posted on this commit as `actor` at or after `since`,
+ * if any. Only mra's own complete review counts: its heading opens the body,
+ * the state is COMMENTED or CHANGES_REQUESTED, and it is not the placeholder.
+ * A review the same account wrote by hand, or one from before this run, does
+ * not. `env` is the environment gh runs with; pass the one the review child
+ * got, so gh answers as the account that posted. `null` means GitHub answered
+ * and has none; `undefined` means the question could not be answered, which
+ * callers must not read as "none".
+ */
+export async function findMraReviewOnCommit(
+  args: { slug: string; pr: number; commitId: string; actor: string; since: number; env?: NodeJS.ProcessEnv },
+  deps: GithubDeps = {},
+): Promise<{ reviewId: number; state: string } | null | undefined> {
+  const exec = deps.exec ?? defaultExec;
+  const gh = (deps.findBinary ?? findGhBinary)();
+  if (!gh || !isSafeRepoPath(args.slug) || !/^[0-9a-f]{40}$/i.test(args.commitId) || !/^[A-Za-z0-9-]+$/.test(args.actor) || !Number.isFinite(args.since)) return undefined;
+  try {
+    const { stdout } = await exec(gh, buildGhArgs_findMraReviewOnCommit(args), { env: args.env ?? process.env, timeoutMs: 15_000 });
     const last = stdout.trim().split("\n").filter(Boolean).at(-1);
     if (!last) return null;
     const [id, state] = last.trim().split(/\s+/);
@@ -558,6 +633,17 @@ export function describeGhFailure(err: unknown): string {
   return parts.join(", ");
 }
 
+/**
+ * True when GitHub answered a request with a refusal, so it cannot have taken
+ * effect: a 4xx other than 408 (request timeout). Read off the message
+ * {@link describeGhFailure} puts in the error. A timeout, a 5xx or no status
+ * leaves the outcome unknown.
+ */
+export function ghRequestRefused(err: unknown): boolean {
+  const status = Number(/HTTP (\d{3})/.exec(err instanceof Error ? err.message : String(err))?.[1]);
+  return status >= 400 && status < 500 && status !== 408;
+}
+
 export async function createPullRequestReview(
   args: {
     slug: string; pr: number; commitId: string; body: string;
@@ -565,7 +651,7 @@ export async function createPullRequestReview(
   },
   deps: GithubDeps = {},
 ): Promise<PullRequestApprovalResult> {
-  const exec = deps.exec ?? defaultExec;
+  const exec = deps.exec ?? leashedExec;
   const gh = (deps.findBinary ?? findGhBinary)();
   if (!gh) throw new Error("gh is unavailable");
   const dir = mkdtempSync(path.join(os.tmpdir(), "pmk-gh-review-"));
@@ -594,7 +680,7 @@ export async function createPullRequestApproval(
   args: { slug: string; pr: number; commitId: string; body: string; token?: string },
   deps: GithubDeps = {},
 ): Promise<PullRequestApprovalResult> {
-  const exec = deps.exec ?? defaultExec;
+  const exec = deps.exec ?? leashedExec;
   const gh = (deps.findBinary ?? findGhBinary)();
   if (!gh) throw new Error("gh is unavailable");
   try {
@@ -617,7 +703,8 @@ export async function createPullRequestApproval(
  * any failure. No-leak: errors are swallowed, never logged or rethrown.
  */
 export async function getAuthUser(
-  opts: { token?: string } = {},
+  /** `env` is the base environment gh runs with; `token`, when set, is added to it as GH_TOKEN. */
+  opts: { token?: string; env?: NodeJS.ProcessEnv } = {},
   deps: GithubDeps = {},
 ): Promise<string | undefined> {
   const exec = deps.exec ?? defaultExec;
@@ -625,7 +712,8 @@ export async function getAuthUser(
   const gh = findBinary();
   if (!gh) return undefined;
   try {
-    const env = opts.token ? { ...process.env, GH_TOKEN: opts.token } : process.env;
+    const base = opts.env ?? process.env;
+    const env = opts.token ? { ...base, GH_TOKEN: opts.token } : base;
     const { stdout } = await exec(gh, buildGhArgs_getAuthUser(), { env, timeoutMs: 15_000 });
     const login = stdout.trim();
     return login || undefined;

@@ -83,7 +83,7 @@ test("the discussion reaches mra through the request", () => {
     { id: 1, inReplyToId: null, author: "op", kind: "inline" as const, path: "a.ts", line: 1, body: "[HIGH] x", createdAt: "1", isPriorReview: true },
   ];
   const args = buildReviewMraArgs({
-    reviewWorkspace: "/ws", project: "web", pr: 1, strategy: "standard",
+    reviewWorkspace: "/ws", project: "web", pr: 1, strategy: "standard", path: "protocol",
     head: { sha: "abc", title: "t", body: "b", updatedAt: "u" },
     baseRef: "main", signal: new AbortController().signal,
     discussion,
@@ -94,7 +94,7 @@ test("the discussion reaches mra through the request", () => {
 
 test("no discussion supplied leaves the request exactly as it was", () => {
   const args = buildReviewMraArgs({
-    reviewWorkspace: "/ws", project: "web", pr: 1, strategy: "standard",
+    reviewWorkspace: "/ws", project: "web", pr: 1, strategy: "standard", path: "protocol",
     head: { sha: "abc", title: "t" }, baseRef: "main", signal: new AbortController().signal,
   });
   assert.equal(args.prContext?.discussion, undefined);

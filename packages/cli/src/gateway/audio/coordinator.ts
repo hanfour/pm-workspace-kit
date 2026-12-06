@@ -8,6 +8,7 @@
  *   appendAttachment (raw transcript) → finalizeAudio →
  *   summarizeMeeting → post summary;
  *   on any failure: releaseAudio + post error;
+ *   once stopped by a shutdown: post nothing more, releaseAudio;
  *   always: inFlight.delete + rmSync tempDir.
  *
  * Mirrors ReviewCoordinator (slack/review.ts) for the detached pattern:
@@ -52,7 +53,11 @@ interface InFlightJob {
   fileId: string;
   channelId: string;
   threadTs: string;
-  tempDir: string;
+  /**
+   * Set synchronously right before the final summary post. From then on the
+   * summary may already be on Slack, so a drain must not ask for a retry.
+   */
+  postingSummary: boolean;
 }
 
 export interface AudioCoordinatorDeps {
@@ -93,6 +98,12 @@ export interface AudioRunArgs {
 
 export class AudioCoordinator {
   private readonly inFlight = new Set<InFlightJob>();
+  /**
+   * Jobs posting their final summary, each settled once the job has ended.
+   * Kept apart from inFlight, which the drain clears: the exit still waits
+   * for these.
+   */
+  private readonly summaryPosts = new Set<Promise<void>>();
   /** Set when the gateway starts to exit: no new job may claim from then on. */
   private admissionClosed = false;
 
@@ -104,9 +115,14 @@ export class AudioCoordinator {
   }
 
   /**
-   * On gateway shutdown: abort every in-flight job, release its claim so the
-   * file is immediately re-processable, clean up temp dir, and post a retry
-   * notice in its thread. Returns one notice per drained job, still posting.
+   * On gateway shutdown: abort every in-flight job and post a retry notice in
+   * its thread. Returns one notice per drained job, still posting.
+   *
+   * The claim and the temp dir are left to the job. Past transcription a job
+   * can still be posting its summary, and a claim released here would let a
+   * retry summarise the same file a second time. The job releases the claim
+   * once it has stopped posting; if the process exits first, the claim stays
+   * and `retry` in the thread releases it.
    */
   drainOnShutdown(log: (m: string) => void): Promise<void>[] {
     this.closeAdmission();
@@ -118,26 +134,25 @@ export class AudioCoordinator {
       } catch {
         /* best-effort */
       }
-      releaseAudio(e.fileId);
-      try {
-        fs.rmSync(e.tempDir, { recursive: true, force: true });
-      } catch {
-        /* noop */
-      }
-      log(
-        `audio: interrupted ${e.fileId} by shutdown — released + temp cleaned`,
-      );
+      log(`audio: interrupted ${e.fileId} by shutdown${e.postingSummary ? " while posting its summary" : ""} — claim released once the job stops`);
       // reply() swallows its own errors, so a notice never rejects.
       notices.push(
         this.reply(
           e.channelId,
           e.threadTs,
-          ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
+          e.postingSummary
+            ? ":warning: 服務重新啟動時，這則音訊的摘要正在貼出，摘要可能已經在本 thread 裡。"
+            : ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
         ).then(() => undefined),
       );
     }
     this.inFlight.clear();
     return notices;
+  }
+
+  /** Resolves once every summary post under way has settled. */
+  async whenSummaryPostsSettle(): Promise<void> {
+    await Promise.allSettled([...this.summaryPosts]);
   }
 
   /** Refuse every job that has not claimed yet. Idempotent. */
@@ -303,9 +318,10 @@ export class AudioCoordinator {
       fileId: file.id,
       channelId: args.channelId,
       threadTs: args.threadTs,
-      tempDir,
+      postingSummary: false,
     };
     this.inFlight.add(job);
+    let summaryPosted: (() => void) | undefined;
 
     const t0 = now();
     // Hoisted so the catch block can refund quota if it was reserved.
@@ -317,8 +333,12 @@ export class AudioCoordinator {
     // True once transcription has incurred real API cost; catch must not refund then.
     let transcribeSucceeded = false;
 
-    /** Update the ack message if we have its ts; otherwise post a new reply. */
+    /**
+     * Update the ack message if we have its ts; otherwise post a new reply.
+     * Silent once stopped: the drain already told the thread how to retry.
+     */
     const post = async (text: string): Promise<void> => {
+      if (controller.signal.aborted) return;
       if (ackTs) {
         await this.update(args.channelId, ackTs, text);
       } else {
@@ -328,7 +348,6 @@ export class AudioCoordinator {
 
     try {
       tempDir = makeTempDir(file.id);
-      job.tempDir = tempDir;
       const ack = await this.reply(
         args.channelId,
         args.threadTs,
@@ -460,6 +479,17 @@ export class AudioCoordinator {
         actor: args.userId,
       });
 
+      // Stopped while summarising: post nothing, and give the file back so the
+      // retry the drain asked for produces the only summary.
+      if (controller.signal.aborted) {
+        releaseAudio(file.id);
+        return;
+      }
+      job.postingSummary = true;
+      const summaryPost = new Promise<void>((resolve) => (summaryPosted = resolve));
+      this.summaryPosts.add(summaryPost);
+      void summaryPost.then(() => this.summaryPosts.delete(summaryPost));
+
       appendGatewayEvent({
         type: "audio.summarized",
         actor: args.userId,
@@ -511,6 +541,7 @@ export class AudioCoordinator {
       );
     } finally {
       this.inFlight.delete(job);
+      summaryPosted?.();
       try {
         if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
       } catch {

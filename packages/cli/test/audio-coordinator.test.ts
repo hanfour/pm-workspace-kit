@@ -377,4 +377,76 @@ describe("AudioCoordinator", () => {
     resolveHang();
     await p;
   });
+
+  // The final post may already be on Slack when the drain runs; a notice that
+  // invites `retry` there leads to a second summary of the same file.
+  it("a drain during the final summary post does not invite a retry", async () => {
+    const posted: string[] = [];
+    const updated: string[] = [];
+    let drainNotices: Promise<void>[] = [];
+    let co!: AudioCoordinator;
+    const web = {
+      chat: {
+        postMessage: async (a: { text?: string }) => {
+          posted.push(a.text ?? "");
+          return { ts: "p1" };
+        },
+        update: async (a: { text?: string }) => {
+          if ((a.text ?? "").includes("摘要內容")) drainNotices = co.drainOnShutdown(() => {});
+          updated.push(a.text ?? "");
+          return {};
+        },
+      },
+    } as never;
+    co = new AudioCoordinator({
+      web,
+      config: cfg,
+      onLog: () => {},
+      llm: llmStub,
+      deps: deps({
+        summarize: async () => ({ text: "摘要內容", mode: "long" as const, title: "摘要標題", tags: [] as string[] }),
+      }) as never,
+    });
+    await co.run({ threadKey: KEY, channelId: "C", threadTs: "1.2", userId: "U1", botToken: "t", files: [af()], tier: "pm", scope: "general" });
+    await Promise.all(drainNotices);
+    assert.equal(drainNotices.length, 1, "the drain saw the job");
+    const notice = posted.at(-1) ?? "";
+    assert.ok(updated.some((m) => m.includes("摘要內容")), "the summary was posted");
+    assert.doesNotMatch(notice, /retry/, notice);
+    assert.match(notice, /摘要/, notice);
+  });
+
+  // Past transcription the job can still post a summary. A claim released by
+  // the drain at that point lets a retry produce a second one.
+  it("a job stopped after transcription posts no summary and holds its claim until it has stopped", async () => {
+    const posted: string[] = [];
+    const updated: string[] = [];
+    let summarizing!: () => void;
+    const summarizingP = new Promise<void>((r) => (summarizing = r));
+    let finishSummary!: () => void;
+    const summaryGate = new Promise<void>((r) => (finishSummary = r));
+    const co = new AudioCoordinator({
+      web: makeWeb(posted, updated),
+      config: cfg,
+      onLog: () => {},
+      llm: llmStub,
+      deps: deps({
+        summarize: async () => {
+          summarizing();
+          await summaryGate;
+          return { text: "摘要內容", mode: "long" as const, title: "摘要標題", tags: [] as string[] };
+        },
+      }) as never,
+    });
+    const job = co.run({ threadKey: KEY, channelId: "C", threadTs: "1.2", userId: "U1", botToken: "t", files: [af()], tier: "pm", scope: "general" });
+    await summarizingP;
+
+    await Promise.all(co.drainOnShutdown(() => {}));
+    assert.equal(claimAudio("AF1"), false, "the claim is held while the job can still post");
+
+    finishSummary();
+    await job;
+    assert.ok(![...posted, ...updated].some((m) => m.includes("摘要內容")), "no summary after the stop");
+    assert.equal(claimAudio("AF1"), true, "released once the job has stopped, so a retry runs it once");
+  });
 });

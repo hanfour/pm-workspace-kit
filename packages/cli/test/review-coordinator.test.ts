@@ -32,6 +32,9 @@ function gw(over: Partial<ReviewGateway> = {}): ReviewGateway {
     reviewGateStatus: async () => true,
     createPullRequestApproval: async (a: { commitId: string }) => ({ reviewId: 99, state: "APPROVED", commitId: a.commitId, actor: "expected-bot" }),
     createPullRequestReview: async (a: { commitId: string; event: string }) => ({ reviewId: 98, state: a.event === "REQUEST_CHANGES" ? "CHANGES_REQUESTED" : "COMMENTED", commitId: a.commitId, actor: "expected-bot" }),
+    resolveReviewPath: () => "protocol",
+    findMraReviewOnCommit: async () => null,
+    findReviewByRunId: async () => null,
     ensureReviewWorkspaceMeta: () => {},
     prepareReviewClone: async () => ({ ok: true, cloneDir: path.join(tmp, "proj"), baseRef: "main" }),
     runMraReview: async () => ({ ok: true, status: "CHANGES_REQUESTED", commentCount: 2, stdout: "", stderr: "" }),
@@ -912,6 +915,93 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
     await run;
     await c.whenRunsSettle();
     assert.equal(claimReview(ref), true, "released once the child has closed");
+  });
+
+  // The child posts its review and is stopped before it reports back. A
+  // released claim would let the restarted gateway review the commit again.
+  it("a child that posted and was then stopped keeps the commit reviewed across a restart", async () => {
+    const { spawn } = await import("node:child_process");
+    const ledger = path.join(tmp, "github-reviews.jsonl");
+    const reviewsOnGithub = (): Array<{ commitId: string; actor: string }> =>
+      fs.existsSync(ledger) ? fs.readFileSync(ledger, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+    const findMraReviewOnCommit = async (a: { commitId: string; actor: string }) =>
+      reviewsOnGithub().some((r) => r.commitId === a.commitId && r.actor === a.actor) ? { reviewId: 1, state: "COMMENTED" } : null;
+    let child: ReturnType<typeof spawn> | undefined;
+    let posted!: () => void;
+    const postedP = new Promise<void>((r) => (posted = r));
+    const first = coord(
+      new FakeWebClient(),
+      gw({
+        resolveReviewPath: () => "legacy",
+        resolveRepoSlug: async () => "acme/widgets",
+        findMraReviewOnCommit: findMraReviewOnCommit as never,
+        runMraReview: ((args: { signal?: AbortSignal }) =>
+          new Promise((resolve) => {
+            // Posts, then keeps working on whatever follows the post.
+            const script = `require("fs").appendFileSync(${JSON.stringify(ledger)}, JSON.stringify({commitId:"headsha",actor:"expected-bot"})+"\\n");console.log("posted");setInterval(()=>{},1000)`;
+            child = spawn(process.execPath, ["-e", script]);
+            child.stdout?.once("data", () => posted());
+            args.signal?.addEventListener("abort", () => child?.kill("SIGTERM"));
+            child.on("close", () => resolve({ ok: false, reason: "aborted (gateway shutdown)", stdout: "", stderr: "" }));
+          })) as never,
+      }),
+    );
+    const run = first.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: <https://github.com/acme/widgets/pull/3|#3>" });
+    try {
+      await postedP;
+      first.drainOnShutdown(() => {});
+      await run;
+      await first.whenRunsSettle();
+    } finally {
+      child?.kill("SIGKILL");
+    }
+    assert.equal(reviewsOnGithub().length, 1);
+
+    // The restarted gateway gets the same trigger again.
+    let reran = false;
+    const web = new FakeWebClient();
+    const second = coord(
+      web,
+      gw({
+        resolveReviewPath: () => "legacy",
+        resolveRepoSlug: async () => "acme/widgets",
+        findMraReviewOnCommit: findMraReviewOnCommit as never,
+        runMraReview: (async () => {
+          reran = true;
+          fs.appendFileSync(ledger, JSON.stringify({ commitId: "headsha", actor: "expected-bot" }) + "\n");
+          return { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" };
+        }) as never,
+      }),
+    );
+    await second.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: <https://github.com/acme/widgets/pull/3|#3>" });
+    await second.whenRunsSettle();
+    assert.equal(reran, false, "the restarted gateway does not review the commit again");
+    assert.equal(reviewsOnGithub().length, 1, "GitHub holds one review of the commit");
+  });
+
+  it("a stopped run whose post cannot be confirmed keeps its claim, unconfirmed", async () => {
+    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => (started = r));
+    const c = coord(
+      new FakeWebClient(),
+      gw({
+        resolveReviewPath: () => "legacy",
+        resolveRepoSlug: async () => "acme/widgets",
+        findMraReviewOnCommit: async () => undefined,
+        runMraReview: ((args: { signal?: AbortSignal }) =>
+          new Promise((resolve) => {
+            started();
+            args.signal?.addEventListener("abort", () => resolve({ ok: false, reason: "aborted (gateway shutdown)", stdout: "", stderr: "" }));
+          })) as never,
+      }),
+    );
+    const run = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: <https://github.com/acme/widgets/pull/3|#3>" });
+    await startedP;
+    c.drainOnShutdown(() => {});
+    await run;
+    await c.whenRunsSettle();
+    assert.equal(readReviewClaimState({ owner: "acme", repo: "widgets", pr: 3, headSha: "headsha" }).kind, "unsettled");
   });
 
   it("refuses a review that reaches its claim after admission closed: no claim, no child", async () => {
@@ -2390,12 +2480,15 @@ describe("ReviewCoordinator once the review is on GitHub", () => {
     const { reviewClaimKey } = await import("../src/gateway/review-claim");
     const claimFile = path.join(tmp, ".pmk", "gateway", "reviews",
       `${reviewClaimKey({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" })}.json`);
-    const gateway = gw({ runMraReview: async () => {
-      fs.chmodSync(claimFile, 0o400); // finalizeReview's write will fail
-      return eligibleReviewResult();
-    } } as unknown as Partial<ReviewGateway>);
+    const gateway = gw({
+      runMraReview: async () => eligibleReviewResult(),
+      createPullRequestReview: async (a: { commitId: string }) => {
+        fs.chmodSync(path.dirname(claimFile), 0o500); // finalizeReview's write will fail
+        return { reviewId: 98, state: "COMMENTED", commitId: a.commitId, actor: "expected-bot" };
+      },
+    } as unknown as Partial<ReviewGateway>);
     await cr(coord(web, gateway));
-    fs.chmodSync(claimFile, 0o600);
+    fs.chmodSync(path.dirname(claimFile), 0o700);
 
     const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     assert.ok(!texts.some((t) => /例外/.test(t)), texts.join("\n"));

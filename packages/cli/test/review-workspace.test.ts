@@ -135,6 +135,34 @@ describe("prepareReviewClone", () => {
     assert.equal(res.ok, true);
     if (res.ok) assert.equal(g(res.cloneDir, "rev-parse", "HEAD"), headSha);
   });
+
+  it("a hanging fetch neither blocks the event loop nor outlives the run's abort", async () => {
+    // A remote whose transport never answers: git waits on `sleep` for the
+    // protocol bytes, as it would on a stalled network.
+    const cloneDir = path.join(reviewWs, "proj");
+    execFileSync("git", ["clone", "-q", origin, cloneDir]);
+    g(cloneDir, "remote", "set-url", "origin", "ext::sleep 5");
+    g(cloneDir, "config", "protocol.ext.allow", "always");
+    const controller = new AbortController();
+    let ticks = 0;
+    const ticker = setInterval(() => ticks++, 20);
+    const abortAt = setTimeout(() => controller.abort(), 300);
+    const t0 = Date.now();
+    try {
+      const res = await prepareReviewClone({
+        mainClone, reviewWorkspace: reviewWs, project: "proj",
+        slug: "o/r", pr: 1, expectedHeadSha: headSha, baseRef: "main",
+        signal: controller.signal,
+      });
+      const elapsed = Date.now() - t0;
+      assert.equal(res.ok, false);
+      assert.ok(elapsed < 2_000, `returned ${elapsed} ms after start`);
+      assert.ok(ticks >= 5, `timers ran ${ticks} times while git waited`);
+    } finally {
+      clearInterval(ticker);
+      clearTimeout(abortAt);
+    }
+  });
 });
 
 describe("pkbNeedsBuild (what a review does with mra's PKB state)", () => {

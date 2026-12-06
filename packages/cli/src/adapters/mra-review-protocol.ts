@@ -40,6 +40,13 @@ export type ReviewStrategy = "debate" | "personas" | "standard";
 export type ReviewProviderMode = "codex" | "claude" | "fallback" | "dual";
 
 /**
+ * Who posts a review. `protocol`: mra only analyses and PMK posts the review
+ * itself, so PMK can mark it with the run id. `legacy`: mra posts it, as the
+ * host's ambient gh account, and PMK cannot mark it.
+ */
+export type ReviewPath = "protocol" | "legacy";
+
+/**
  * Build the argv for `mra review <project> --pr <pr>`. For strategy
  * "debate" appends `--strategy debate`; for "standard" appends
  * `--strategy standard`; for "personas" the flag is omitted and the

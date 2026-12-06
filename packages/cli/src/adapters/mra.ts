@@ -17,6 +17,7 @@
 
 import type { PrDiscussionItem } from "./github";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { spawnLeashed, stopLeashed } from "./process-group";
 import { promisify } from "node:util";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -37,6 +38,7 @@ import {
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
+  type ReviewPath,
 } from "./mra-review-protocol";
 export {
   buildReviewArgv,
@@ -45,6 +47,7 @@ export {
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
+  type ReviewPath,
 } from "./mra-review-protocol";
 
 /**
@@ -119,6 +122,16 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
   } catch { /* legacy or unavailable */ }
   integrationCapabilityCache.set(key, { expiresAt: Date.now() + 60_000, value });
   return value;
+}
+
+function protocolCapabilities(binary: string, providerMode: ReviewProviderMode | undefined): MraIntegrationCapabilities | undefined {
+  return providerMode === "codex" || providerMode === undefined ? mraIntegrationCapabilities(binary) : undefined;
+}
+
+/** Which path a review with this provider takes on the installed mra. */
+export function resolveReviewPath(providerMode?: ReviewProviderMode): ReviewPath {
+  const binary = findMraBinary();
+  return binary && protocolCapabilities(binary, providerMode) ? "protocol" : "legacy";
 }
 
 export function mraSupportsReviewProvider(binary: string): boolean {
@@ -662,8 +675,11 @@ function runMraAskOnce(
  * can customise both without duplicating the machinery.
  *
  * Behaviour is identical to `runMraAskOnce` (chunks, overflow guard,
- * SIGTERM on timeout, settle-once). On success, `parseResult` is called
- * on the accumulated stdout and merged into the returned value.
+ * timeout, settle-once). A review or analyze child runs on a leash (see
+ * spawnLeashed): in its own process group, stopped as a group, and stopped
+ * too when the gateway dies. It settles only once that group is gone. On success,
+ * `parseResult` is called on the accumulated stdout and merged into the
+ * returned value.
  */
 function spawnMraCommand(
   binary: string,
@@ -672,7 +688,7 @@ function spawnMraCommand(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   onProgress: ((line: string) => void) | undefined,
-  /** When aborted (gateway shutdown / drain), SIGTERM the child and settle. */
+  /** When aborted (gateway shutdown / drain), stop the child's process group and settle. */
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; stdout: string; stderr: string; reason?: string }> {
   return new Promise((resolve) => {
@@ -694,7 +710,7 @@ function spawnMraCommand(
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(binary, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
+      child = spawnLeashed(binary, argv, { cwd, env });
     } catch (err) {
       settle({ ok: false, stdout: "", stderr: "", reason: (err as Error).message });
       return;
@@ -707,17 +723,18 @@ function spawnMraCommand(
     let timedOut = false;
     let aborted = false;
     let stdoutOverflowed = false;
+    let stopped: Promise<void> = Promise.resolve();
+    const stop = (): void => {
+      stopped = stopLeashed(child);
+    };
 
-    // A: on gateway shutdown, kill the in-flight review child so it can't run
-    // on as an orphan (wasting compute, possibly posting after the claim is
-    // released). The close handler reports an "aborted" reason.
+    // A: on gateway shutdown, stop the in-flight review child and its
+    // descendants so none runs on as an orphan (wasting compute, possibly
+    // posting after the claim is released). The close handler reports an
+    // "aborted" reason.
     onAbort = () => {
       aborted = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
+      stop();
     };
     if (signal) {
       if (signal.aborted) onAbort();
@@ -726,11 +743,7 @@ function spawnMraCommand(
 
     timeoutHandle = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
+      stop();
     }, timeoutMs);
 
     child.stdout?.setEncoding("utf8");
@@ -740,11 +753,7 @@ function spawnMraCommand(
         stdoutBytes += Buffer.byteLength(chunk, "utf8");
         if (stdoutBytes > MAX_MRA_STDOUT_BYTES) {
           stdoutOverflowed = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            /* already gone */
-          }
+          stop();
         }
       }
       lineBuf += chunk;
@@ -776,7 +785,7 @@ function spawnMraCommand(
       });
     });
 
-    child.on("close", (code, signal) => {
+    child.on("close", (code, signal) => void stopped.then(() => {
       const stdout = stdoutChunks.join("");
       const stderr = stderrChunks.join("");
       const ok = !timedOut && !stdoutOverflowed && !aborted && code === 0;
@@ -798,7 +807,7 @@ function spawnMraCommand(
         }${stderr.trim() ? `: ${lastStderrLine}` : ""}`;
       }
       settle({ ok: false, stdout, stderr, reason });
-    });
+    }));
   });
 }
 
@@ -816,9 +825,15 @@ export async function runMraReview(
     strategy: ReviewStrategy;
     cwd: string;
     timeoutMs?: number;
-    /** Abort to SIGTERM the review child (gateway shutdown / drain). */
+    /** Abort to stop the review child and its descendants (gateway shutdown / drain). */
     signal?: AbortSignal;
     providerMode?: ReviewProviderMode;
+    /**
+     * Who posts, decided before the run claimed (see resolveReviewPath). When
+     * set, the run never falls back to the other path: a run claimed as
+     * `protocol` must not end up posted by mra without PMK's run marker.
+     */
+    path?: ReviewPath;
     expectedHeadSha?: string;
     baseRef?: string;
     baseSha?: string;
@@ -830,9 +845,10 @@ export async function runMraReview(
   if (!binary) {
     return { ok: false, stdout: "", stderr: "", reason: "`mra` binary not found on PATH" };
   }
-  const protocol = args.providerMode === "codex" || args.providerMode === undefined
-    ? mraIntegrationCapabilities(binary)
-    : undefined;
+  const protocol = args.path === "legacy" ? undefined : protocolCapabilities(binary, args.providerMode);
+  if (args.path === "protocol" && !protocol) {
+    return { ok: false, stdout: "", stderr: "", reason: "installed `mra` no longer offers the review protocol this run was claimed for" };
+  }
   if (protocol) {
     const checkout = path.join(args.workspace, args.project);
     const expectedHead = args.expectedHeadSha ?? "";

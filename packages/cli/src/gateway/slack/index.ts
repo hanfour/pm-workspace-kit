@@ -531,12 +531,17 @@ export class SlackAdapter {
    * posting, for an exit that wants to wait for them.
    */
   /**
-   * Queued turns, the notices of drained detached work, and drained reviews
-   * until their children close and they release their claims: all inside the
-   * one drain budget.
+   * Queued turns, the notices of drained detached work, drained reviews until
+   * their children close and they release their claims, and audio summaries
+   * already being posted: all inside the one drain budget.
    */
   private async waitForDrain(notices: Promise<void>[]): Promise<void> {
-    await Promise.all([this.queue.waitForAll(), Promise.allSettled(notices), this.review.whenRunsSettle()]);
+    await Promise.all([
+      this.queue.waitForAll(),
+      Promise.allSettled(notices),
+      this.review.whenRunsSettle(),
+      this.audio.whenSummaryPostsSettle(),
+    ]);
   }
 
   /** Refuse new reviews, audio jobs and auto-fixes; the drain below also does this. */

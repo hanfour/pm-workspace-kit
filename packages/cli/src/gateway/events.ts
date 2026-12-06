@@ -372,8 +372,11 @@ export interface ReviewDedupedEvent {
   repo: string;
   pr: number;
   headSha: string;
-  /** `settling`/`interrupted`: the earlier run was cut off (see review-claim). */
-  state: "already-reviewed" | "running" | "settling" | "interrupted";
+  /**
+   * `settling`/`interrupted`: the earlier run was cut off (see review-claim).
+   * `unconfirmed`: GitHub could not say whether the earlier run posted.
+   */
+  state: "already-reviewed" | "running" | "settling" | "interrupted" | "unconfirmed";
   forced?: boolean;
 }
 

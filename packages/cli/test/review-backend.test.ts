@@ -22,6 +22,7 @@ const failRes = (over: Partial<MraReviewResult> = {}): MraReviewResult => ({
   ...over,
 });
 const noopBackoff = async () => {};
+const RUN_ID = "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f";
 const liveSignal = { aborted: false } as AbortSignal;
 const abortedSignal = { aborted: true } as AbortSignal;
 const retryOpts = (signal: AbortSignal) => ({
@@ -41,6 +42,7 @@ describe("buildReviewMraArgs", () => {
       pr: 7,
       strategy: "standard",
       providerMode: "codex",
+      path: "protocol",
       head: { sha: "abc", baseSha: "base", title: "T", body: "B", updatedAt: "u" },
       baseRef: "release/x",
       signal,
@@ -157,7 +159,7 @@ describe("postProtocolV1Review", () => {
   it("skips (policy-revoked) when review has been disabled", async () => {
     const r = await postProtocolV1Review(gw(), {
       config: makeConfig({ enabled: false }),
-      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes(),
+      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes(),
     });
     assert.deepEqual(r.ok, false);
     if (!r.ok) assert.equal(r.reason, "policy-revoked");
@@ -166,7 +168,7 @@ describe("postProtocolV1Review", () => {
   it("skips (policy-revoked) when the actor is on the blocklist", async () => {
     const r = await postProtocolV1Review(gw(), {
       config: makeConfig({}, ["U1"]),
-      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes(),
+      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes(),
     });
     assert.equal(r.ok, false);
   });
@@ -174,7 +176,7 @@ describe("postProtocolV1Review", () => {
   it("skips (policy-revoked) when the repo left the allowlist", async () => {
     const r = await postProtocolV1Review(gw(), {
       config: makeConfig({ repoAllowlist: ["other/repo"] }),
-      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes(),
+      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes(),
     });
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.reason, "policy-revoked");
@@ -183,7 +185,7 @@ describe("postProtocolV1Review", () => {
   it("skips (gh-actor-revoked) when the posting identity changed", async () => {
     const r = await postProtocolV1Review(gw({ getAuthUser: async () => "someone-else" }), {
       config: makeConfig(),
-      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes(),
+      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes(),
     });
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.reason, "gh-actor-revoked");
@@ -192,7 +194,7 @@ describe("postProtocolV1Review", () => {
   it("skips (review-head-changed) when the head moved during analysis", async () => {
     const r = await postProtocolV1Review(gw({ getPrHead: async () => ({ sha: "NEWHEAD" }) }), {
       config: makeConfig(),
-      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes(),
+      slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes(),
     });
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.reason, "review-head-changed");
@@ -202,18 +204,27 @@ describe("postProtocolV1Review", () => {
     let posted: { event: string } | undefined;
     const r = await postProtocolV1Review(
       gw({ createPullRequestReview: async (a: { event: string }) => { posted = a; return { reviewId: 1, state: "COMMENTED", commitId: "HEAD", actor: "bot" }; } }),
-      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes({ status: "COMMENT" }) },
+      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes({ status: "COMMENT" }) },
     );
     assert.equal(r.ok, true);
     if (r.ok) assert.equal(r.status, "COMMENTED");
     assert.equal(posted?.event, "COMMENT");
   });
 
+  it("ends the review body with the run's hidden marker", async () => {
+    let posted: { body: string } | undefined;
+    await postProtocolV1Review(
+      gw({ createPullRequestReview: async (a: { body: string }) => { posted = a; return { reviewId: 1, state: "COMMENTED", commitId: "HEAD", actor: "bot" }; } }),
+      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes({ status: "COMMENT", summary: "Clean." }) },
+    );
+    assert.ok(posted!.body.endsWith(`\n\n<!-- pmk-review-run: ${RUN_ID} -->`), posted!.body);
+  });
+
   it("adds no label legend to a review that has no findings", async () => {
     let posted: { body: string } | undefined;
     await postProtocolV1Review(
       gw({ createPullRequestReview: async (a: { body: string }) => { posted = a; return { reviewId: 1, state: "COMMENTED", commitId: "HEAD", actor: "bot" }; } }),
-      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes({ status: "COMMENT", summary: "Clean.", findings: [] }) },
+      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes({ status: "COMMENT", summary: "Clean.", findings: [] }) },
     );
     assert.match(posted!.body, /^Clean\./);
     assert.doesNotMatch(posted!.body, /non-blocking/);
@@ -223,7 +234,7 @@ describe("postProtocolV1Review", () => {
     let posted: { event: string } | undefined;
     const r = await postProtocolV1Review(
       gw({ createPullRequestReview: async (a: { event: string }) => { posted = a; return { reviewId: 1, state: "CHANGES_REQUESTED", commitId: "HEAD", actor: "bot" }; } }),
-      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", res: okRes({ status: "CHANGES_REQUESTED" }) },
+      { config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID, res: okRes({ status: "CHANGES_REQUESTED" }) },
     );
     assert.equal(r.ok, true);
     assert.equal(posted?.event, "REQUEST_CHANGES");
@@ -232,39 +243,35 @@ describe("postProtocolV1Review", () => {
   describe("a POST that failed on our side", () => {
     const failingPost = { createPullRequestReview: async () => { throw new Error("GitHub review post failed (exit ?, timed out)"); } };
     const params = () => ({
-      config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1",
+      config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID,
       res: okRes({ status: "CHANGES_REQUESTED", artifactSha256: "b".repeat(64) }),
     });
 
-    it("counts as posted when GitHub already holds this exact review", async () => {
+    it("counts as posted when GitHub holds a review carrying this run's marker", async () => {
       let asked: Record<string, unknown> | undefined;
       const r = await postProtocolV1Review(gw({
         ...failingPost,
-        findPostedReview: async (a: Record<string, unknown>) => { asked = a; return { reviewId: 7, state: "CHANGES_REQUESTED" }; },
+        findReviewByRunId: async (a: Record<string, unknown>) => { asked = a; return { reviewId: 7, state: "CHANGES_REQUESTED" }; },
       }), params());
       assert.deepEqual(r, { ok: true, status: "CHANGES_REQUESTED", recovered: true });
-      assert.deepEqual(
-        { commitId: asked?.commitId, artifactSha256: asked?.artifactSha256, actor: asked?.actor },
-        { commitId: "HEAD", artifactSha256: "b".repeat(64), actor: "bot" },
-      );
+      assert.deepEqual({ slug: asked?.slug, pr: asked?.pr, runId: asked?.runId }, { slug: "o/r", pr: 3, runId: RUN_ID });
     });
 
     it("still fails when GitHub does not have it", async () => {
       await assert.rejects(
-        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => null }), params()),
+        postProtocolV1Review(gw({ ...failingPost, findReviewByRunId: async () => null }), params()),
         /timed out/,
       );
     });
 
-    it("still fails with the original error when the lookup itself cannot answer", async () => {
-      await assert.rejects(
-        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => undefined }), params()),
-        /timed out/,
-      );
-      await assert.rejects(
-        postProtocolV1Review(gw({ ...failingPost, findPostedReview: async () => { throw new Error("lookup down"); } }), params()),
-        /timed out/,
-      );
+    // A released claim would let a retry post a second review if the first one landed.
+    it("is unconfirmed, not failed, when the lookup itself cannot answer", async () => {
+      for (const findReviewByRunId of [async () => undefined, async () => { throw new Error("lookup down"); }]) {
+        const r = await postProtocolV1Review(gw({ ...failingPost, findReviewByRunId }), params());
+        assert.equal(r.ok, false);
+        assert.equal(!r.ok && r.reason, "post-unconfirmed");
+        assert.match(!r.ok ? r.message : "", /timed out/);
+      }
     });
   });
 
@@ -280,7 +287,7 @@ describe("postProtocolV1Review", () => {
         createPullRequestReview: async (a: never) => { sent = a; return { reviewId: 1, state: "CHANGES_REQUESTED", commitId: "HEAD", actor: "bot" }; },
         ...over,
       }), {
-        config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1",
+        config: makeConfig(), slug: "o/r", ref, headSha: "HEAD", reactorUserId: "U1", runId: RUN_ID,
         res: okRes({ status: "CHANGES_REQUESTED", artifactSha256: "b".repeat(64), summary: "Summary.", findings }),
       });
       return { r, sent: sent! };

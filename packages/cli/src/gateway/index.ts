@@ -7,6 +7,8 @@ import { createDryRunStats } from "./slack/dry-run-wrapper";
 import {
   hasValidSlackTokens,
   loadGatewayConfig,
+  resolveGithubToken,
+  resolveReviewGhToken,
 } from "./config";
 import {
   exitBudget,
@@ -28,6 +30,8 @@ import {
   installUnhandledRejectionGuard,
 } from "./crash-guard";
 import { recoverReviewClaims } from "./review-claim";
+import { reconcileRun } from "./review-reconcile";
+import { findMraReviewOnCommit, findReviewByRunId } from "../adapters/github";
 import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
 import { sweepStaleReviewRuns } from "./review-workspace";
 import { rotateLogIfLarge } from "./log-rotate";
@@ -116,14 +120,18 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   log(`heartbeat ticking every ${HEARTBEAT_INTERVAL_MS / 1000}s`);
   const keepAwake = startKeepAwake({ onLog: log });
 
-  // B: self-heal review claims orphaned by a previous instance that
-  // crashed/restarted mid-review (claimed but never finalized) — release them
-  // so the PR can be re-`:cr:`-reviewed instead of falsely reporting "already
-  // reviewed". The stale window (45 min) exceeds the longest review (on-demand
-  // PKB build ~15m + debate ~20m) so a still-finishing orphaned mra isn't
-  // released out from under it (which would risk a duplicate review).
+  // B: settle review claims left by a previous instance that crashed or
+  // restarted mid-review. A claim with a run id is checked on GitHub by that
+  // id: posted → recorded as reviewed, nothing → released, no answer → kept
+  // as unconfirmed for the next trigger. A legacy (mra-posts) run is asked
+  // only after the stale window (45 min), which exceeds the longest review
+  // (on-demand PKB build ~15m + debate ~20m), so a still-finishing orphaned
+  // mra cannot post after the answer. Claims from older builds, with no run
+  // id, are released on age alone.
   const REVIEW_STALE_CLAIM_MS = 45 * 60 * 1000;
-  const recoveredClaims = recoverReviewClaims(REVIEW_STALE_CLAIM_MS, log);
+  const reviewToken = resolveReviewGhToken(cfg.review) ?? resolveGithubToken(cfg.github);
+  const recoveredClaims = await recoverReviewClaims(REVIEW_STALE_CLAIM_MS, log, (run) =>
+    reconcileRun({ findReviewByRunId, findMraReviewOnCommit }, run, { token: reviewToken }));
   if (recoveredClaims > 0) {
     log(`recovered ${recoveredClaims} orphaned review claim(s) from a prior run`);
   }

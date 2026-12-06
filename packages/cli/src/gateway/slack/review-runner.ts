@@ -7,16 +7,22 @@
  * creates and removes. A run never works in a directory another run made. Its
  * correctness protocol is that every early exit passes through the `finally`,
  * which reads `posted` to decide whether the claim survives as an idempotency
- * record or is released for retry. That is why the bracket is NOT split — it
- * moved whole, and the state it owns (`inFlight`) moved with it.
+ * record or is released for retry (once the run could have posted, only after
+ * GitHub says it holds nothing from this run; see settleOwnClaim). That is why
+ * the bracket is NOT split — it moved whole, and the state it owns
+ * (`inFlight`) moved with it.
  */
+import { randomUUID } from "node:crypto";
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
 import { scrubForAudit } from "../crash-guard";
 import type { PrRef } from "../pr-ref";
-import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
+import {
+  claimReview, forceClaimReview, finalizeReview, markReviewUnconfirmed, readFinalizedReview, readReviewClaimState,
+  releaseReview, setRunPhase, settleRunClaim, type ReviewRef, type ReviewRun, type RunOutcome, type RunPhase,
+} from "../review-claim";
 import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review-approval";
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
@@ -27,6 +33,8 @@ import {
   alreadyReviewedMessage,
   approveOfferNote,
   reviewInProgressMessage,
+  postMayStillLandMessage,
+  priorRunUnreadableMessage,
   canConfirmApproveFromReview,
   reviewResultText,
   describeMraFailure,
@@ -38,6 +46,7 @@ import {
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
 import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
+import { mraChildGhEnv, reconcileRun } from "../review-reconcile";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
@@ -107,12 +116,13 @@ export class ReviewRunner {
 
   /**
    * A (graceful drain): on gateway shutdown, close admission and abort every
-   * in-flight review, which SIGTERMs its mra child so it doesn't run on as an
-   * orphan. The claim is NOT released here: a child that outlives SIGTERM can
-   * still post, and a released claim would let the next gateway start a
-   * second review of the same commit. The run's own finally releases it after
-   * the child has closed; if the process exits first, the claim stays
-   * interrupted and the 20-minute takeover rule protects it. Returns one
+   * in-flight review, which stops its mra child's process group so nothing it
+   * started runs on as an orphan. The claim is NOT released here: until the
+   * group is gone a descendant can still post, and a released claim would
+   * let the next gateway start a second review of the same commit. The run's
+   * own finally settles it after the child has closed, releasing it only when
+   * GitHub holds no review from this run; if the process exits first, the
+   * claim keeps its run id and the next gateway asks GitHub by it. Returns one
    * thread notice per drained review, still posting, so an exit can wait.
    */
   drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
@@ -162,6 +172,68 @@ export class ReviewRunner {
       void this.deps.reply(w.channelId, w.threadTs, `:white_check_mark: 現在可以開始 review ${w.label} 了，請再發送一次原本的指令：${w.url}`);
     }
     this.waiting = stillWaiting;
+  }
+
+  /** What GitHub holds from this run, asked by its run id. */
+  private reconcile(run: ReviewRun, token: string | undefined): Promise<RunOutcome> {
+    return reconcileRun(this.deps.gateway, run, { token });
+  }
+
+  /**
+   * Settle this run's own claim when it did not see its review posted. By the
+   * time this runs the child's process group is gone, so GitHub's answer is
+   * final: found finalizes the claim, so a retry is told it was reviewed; none
+   * releases it; no answer marks it unconfirmed, so the next trigger asks
+   * again instead of reading it as still running. A POST that failed on our
+   * side may still land, so none after posting is not final either: the claim
+   * stays unconfirmed and the next trigger waits out POST_SETTLE_MS.
+   */
+  private async settleOwnClaim(claimRef: ReviewRef, run: ReviewRun, ctx: { slug: string; url: string; token?: string }): Promise<void> {
+    const outcome = await this.reconcile(run, ctx.token);
+    const label = `${ctx.slug}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)}`;
+    if (outcome.kind === "none" && run.phase === "posting") {
+      this.deps.onLog(`review: ${label} is not on GitHub yet, but its POST could still land — claim marked unconfirmed`);
+      markReviewUnconfirmed(claimRef);
+    } else if (outcome.kind === "none") {
+      releaseReview(claimRef);
+    } else if (outcome.kind === "found") {
+      this.deps.onLog(`review: ${label} is on GitHub although the run did not see it posted — claim kept as reviewed`);
+      finalizeReview(claimRef, { status: outcome.state, reviewUrl: ctx.url });
+    } else {
+      this.deps.onLog(`review: could not tell whether ${label} was posted — claim marked unconfirmed`);
+      markReviewUnconfirmed(claimRef);
+    }
+  }
+
+  /**
+   * A claim whose run ended unconfirmed or whose gateway died: ask GitHub by
+   * the claim's run id before anything else touches the commit. `clear`: no
+   * such claim, or GitHub holds nothing from it and it was released.
+   * `reviewed`: the run posted, and its claim now says so. `unknown`: GitHub
+   * could not answer, so nothing may run. `pending`: GitHub holds nothing yet
+   * from a run that reached posting, and its POST could still land until
+   * `conclusiveAt`. `wait`: a legacy run cut off too recently; its orphaned
+   * child could still post. `unreadable`: the claim lost its run id, so no
+   * answer can ever come.
+   */
+  private async settlePriorRun(claimRef: ReviewRef, ctx: { url: string; token?: string }): Promise<PriorRun> {
+    const state = readReviewClaimState(claimRef);
+    if (state.kind === "unreadable") return { kind: "unreadable" };
+    if (state.kind !== "unsettled") return { kind: "clear" };
+    if (!state.ready) return { kind: "wait" };
+    const outcome = await this.reconcile(state.run, ctx.token);
+    const settled = settleRunClaim(claimRef, state.run.runId, outcome, { reviewUrl: ctx.url }) ?? outcome;
+    switch (settled.kind) {
+      case "found":
+        this.deps.onLog(`review: ${claimRef.owner}/${claimRef.repo}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)} had been posted by an earlier run — recorded as reviewed`);
+        return { kind: "reviewed" };
+      case "none":
+        return { kind: "clear" };
+      case "pending":
+        return settled;
+      case "unknown":
+        return { kind: "unknown" };
+    }
   }
 
   /** Wait before a single retry, unless the run was aborted (shutdown drain). */
@@ -253,6 +325,14 @@ export class ReviewRunner {
       return;
     }
     const { project, slug, head } = target;
+    const reviewPath = gateway.resolveReviewPath(ctx.review.providerMode);
+    // The account the review will be posted as. Protocol: PMK posts with the
+    // pinned token. Legacy: mra posts as the host's ambient account, with
+    // GH_TOKEN stripped. Read before the claim, like the target: the
+    // admission check and the claim below must stay in one synchronous run.
+    const poster = reviewPath === "protocol"
+      ? await gateway.getAuthUser({ token: ctx.token })
+      : await gateway.getAuthUser({ env: mraChildGhEnv() });
 
     const slugParts = slug.split("/");
     const [slugOwner, slugRepo] =
@@ -270,6 +350,18 @@ export class ReviewRunner {
       headSha: head.sha,
     };
     const projectKey = `${slugOwner}/${slugRepo}`;
+    const prior = await this.settlePriorRun(claimRef, { url: ref.url, token: ctx.token });
+    const blocked = priorRunBlocksMessage(prior, {
+      slug, pr: ref.number, headSha: head.sha,
+      forceRerun: ctx.forceRerun === true, isAdmin: isAdmin(this.deps.currentConfig(), ctx.reactorUserId),
+    });
+    if (blocked) {
+      recordDedupedAs(ctx, slug, ref.number, head.sha, "unconfirmed");
+      await this.deps.reply(ctx.channelId, ctx.threadTs, blocked);
+      return;
+    }
+    // A forced rerun asked for after "no result": that run did post, so report it instead.
+    const forceRerun = ctx.forceRerun === true && prior.kind !== "reviewed";
     // Which of the three limits fired is decided in review-admission, so the
     // reply can name it instead of listing all three joined by "或".
     const refusal = admissionRefusal(this.inFlight, {
@@ -303,27 +395,25 @@ export class ReviewRunner {
       return;
     }
     const recordDeduped = (state: ReviewDedupedEvent["state"]): void =>
-      appendGatewayEvent({
-        type: "review.deduped",
-        actor: ctx.reactorUserId,
-        repo: slug,
-        pr: ref.number,
-        headSha: head.sha,
-        state,
-        ...(ctx.forceRerun ? { forced: true } : {}),
-      });
+      recordDedupedAs({ ...ctx, forceRerun }, slug, ref.number, head.sha, state);
     // Checked in the same synchronous run as the claim and the inFlight
     // registration below, so a drain either sees this review or refuses it.
     if (this.admissionClosed) {
       await skip("shutdown", ":warning: 服務正在重新啟動，這個 review 沒有開始；上線後在本 thread 回 `retry` 即可。");
       return;
     }
-    const claimed = ctx.forceRerun ? forceClaimReview(claimRef) : claimReview(claimRef);
+    const runId = randomUUID();
+    // No later than the claim's own time, so a legacy lookup window covers the run.
+    const runClaimedAt = new Date().toISOString();
+    const claimOpts = { run: { runId, path: reviewPath, ...(poster ? { poster } : {}) } };
+    const claimed = forceRerun ? forceClaimReview(claimRef, claimOpts) : claimReview(claimRef, claimOpts);
     if (!claimed) {
       const claimState = readReviewClaimState(claimRef);
-      if (claimState.kind === "running" || claimState.kind === "interrupted") {
+      if (claimState.kind === "running" || claimState.kind === "interrupted" || claimState.kind === "unsettled") {
         const phase =
-          claimState.kind === "running" ? "running" : claimState.forceable ? "interrupted" : "settling";
+          claimState.kind === "running" ? "running"
+          : claimState.kind === "interrupted" && claimState.forceable ? "interrupted"
+          : "settling";
         onLog(`review: ${phase} ${slug}#${ref.number}@${head.sha.slice(0, 8)}`);
         recordDeduped(phase);
         await this.deps.reply(
@@ -370,8 +460,8 @@ export class ReviewRunner {
       return;
     }
 
-    // A: register this review so a shutdown can abort it (SIGTERM the mra
-    // child) and release its claim, instead of orphaning it.
+    // A: register this review so a shutdown can abort it (stop the mra
+    // child's process group) and release its claim, instead of orphaning it.
     const inflight: InFlightReview = {
       claimRef,
       controller,
@@ -383,6 +473,16 @@ export class ReviewRunner {
       projectKey,
     };
     this.inFlight.add(inflight);
+    // How far the run got, recorded in the claim before each step it names.
+    let phase: RunPhase = "claimed";
+    const advance = (next: RunPhase): void => {
+      phase = next;
+      setRunPhase(claimRef, next);
+    };
+    const thisRun = (): ReviewRun => ({
+      runId, path: reviewPath, phase, ref: claimRef, claimedAt: runClaimedAt,
+      ...(poster ? { poster } : {}),
+    });
     let settleRun!: () => void;
     const run = new Promise<void>((r) => (settleRun = r));
     this.runs.add(run);
@@ -435,6 +535,7 @@ export class ReviewRunner {
         expectedHeadSha: head.sha,
         baseRef: head.baseRef,
         ghToken: ctx.token, // pin git clone/fetch auth (stable vs active gh)
+        signal: controller.signal,
       });
       if (!prep.ok) {
         await skip(
@@ -444,12 +545,8 @@ export class ReviewRunner {
         return;
       }
 
-      // Verify the identity mra will POST under. With a pinned review token,
-      // mra posts as THAT token (reviewEnv sets GH_TOKEN), so we verify the
-      // token's identity. Without a pin, ctx.token is undefined → getAuthUser
-      // checks the HOST AMBIENT gh identity (what mra falls back to). Either
-      // way this checks "who the review will be posted as".
-      const actor = await gateway.getAuthUser({ token: ctx.token });
+      // The account the review will be posted as, read above for this path.
+      const actor = poster;
       if (ctx.review.expectedGhUser && actor !== ctx.review.expectedGhUser) {
         await skip(
           "gh-actor",
@@ -479,6 +576,7 @@ export class ReviewRunner {
         pr: ref.number,
         strategy,
         providerMode: ctx.review.providerMode,
+        path: reviewPath,
         head,
         baseRef: prep.baseRef,
         signal: controller.signal,
@@ -490,12 +588,15 @@ export class ReviewRunner {
       };
       // Invoke the backend with the transient-failure / REVIEW_INCOMPLETE retry
       // policy; res.status may be reassigned below on the protocol-v1 path.
+      advance("child-started");
       const { res, retried } = await runMraReviewWithRetry(gateway, mraArgs, {
         onProgress,
         onLog,
         backoff: (ms, signal) => this.backoff(ms, signal),
         signal: controller.signal,
         label: `review ${slug}#${ref.number}`,
+        // A failed child may have posted before it failed; a second one would post again.
+        mayRetry: async () => (await this.reconcile(thisRun(), ctx.token)).kind === "none",
       });
       // Incomplete is checked first: the adapter reports it with ok=false, so the
       // failure branch below would otherwise swallow it and tell the user the run
@@ -530,6 +631,9 @@ export class ReviewRunner {
           headSha: head.sha,
           reactorUserId: ctx.reactorUserId,
           res,
+          runId,
+          beforePost: () => advance("posting"),
+          postRefused: () => advance("child-started"),
         });
         if (!posting.ok) {
           // The PR moved while it was being analysed. The person asked for a
@@ -563,7 +667,7 @@ export class ReviewRunner {
         providerMode: ctx.review.providerMode,
         strategy,
         headSha: head.sha,
-        forced: ctx.forceRerun,
+        forced: forceRerun,
         durationMs: Date.now() - t0,
       });
       // Record the verdict, not just "done": a later trigger on this same commit
@@ -615,7 +719,14 @@ export class ReviewRunner {
     } finally {
       progress?.dispose();
       this.inFlight.delete(inflight);
-      if (!posted) releaseReview(claimRef);
+      if (!posted) {
+        try {
+          await this.settleOwnClaim(claimRef, thisRun(), { slug, url: ref.url, token: ctx.token });
+        } catch (err) {
+          // The claim stays as it is; a run must still settle so an exit is not kept waiting.
+          onLog(`review: could not settle the claim of ${slug}#${ref.number}: ${(err as Error).message}`);
+        }
+      }
       this.runs.delete(run);
       settleRun();
       try {
@@ -636,4 +747,40 @@ export class ReviewRunner {
       }
     }
   }
+}
+
+type PriorRun =
+  | { kind: "clear" | "reviewed" | "unknown" | "wait" | "unreadable" }
+  | { kind: "pending"; conclusiveAt: string };
+
+/** Why an earlier run of this commit keeps this trigger from running, or undefined when it does not. */
+function priorRunBlocksMessage(
+  prior: PriorRun,
+  input: { slug: string; pr: number; headSha: string; forceRerun: boolean; isAdmin: boolean },
+): string | undefined {
+  switch (prior.kind) {
+    case "unknown":
+      return `:warning: 無法向 GitHub 確認 ${input.slug}#${input.pr} 上一次的 review 是否已貼出。為避免貼出兩份 review，這次沒有執行，請稍後再試。`;
+    case "pending":
+      return postMayStillLandMessage({ ...input, conclusiveAt: prior.conclusiveAt });
+    case "unreadable":
+      return input.forceRerun ? undefined : priorRunUnreadableMessage(input);
+    default:
+      return undefined;
+  }
+}
+
+function recordDedupedAs(
+  ctx: { reactorUserId: string; forceRerun?: boolean },
+  slug: string, pr: number, headSha: string, state: ReviewDedupedEvent["state"],
+): void {
+  appendGatewayEvent({
+    type: "review.deduped",
+    actor: ctx.reactorUserId,
+    repo: slug,
+    pr,
+    headSha,
+    state,
+    ...(ctx.forceRerun ? { forced: true } : {}),
+  });
 }

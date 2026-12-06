@@ -13,6 +13,7 @@ import {
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
+  type ReviewPath,
   runMraReview as runMraReviewImpl,
 } from "../../adapters/mra";
 import type { ReviewGateway } from "./review";
@@ -24,7 +25,7 @@ import {
   type GatewayConfig,
 } from "../config";
 import type { PrRef } from "../pr-ref";
-import type { PrDiscussionItem } from "../../adapters/github";
+import { ghRequestRefused, reviewRunMarker, type PrDiscussionItem } from "../../adapters/github";
 import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-review-protocol";
 
 /** Backoff before a single transient-failure retry of the mra review call. */
@@ -40,6 +41,8 @@ export function buildReviewMraArgs(params: {
   pr: number;
   strategy: ReviewStrategy;
   providerMode?: ReviewProviderMode;
+  /** Who posts; the run claimed for this path and must not fall back to the other. */
+  path: ReviewPath;
   head: { sha: string; baseSha?: string; title?: string; body?: string; updatedAt?: string };
   baseRef: string;
   signal: AbortSignal;
@@ -57,6 +60,7 @@ export function buildReviewMraArgs(params: {
     strategy: params.strategy,
     cwd: params.reviewWorkspace,
     providerMode: params.providerMode,
+    path: params.path,
     expectedHeadSha: params.head.sha,
     baseRef: params.baseRef,
     baseSha: params.head.baseSha,
@@ -66,7 +70,7 @@ export function buildReviewMraArgs(params: {
       updatedAt: params.head.updatedAt,
       ...(params.discussion && params.discussion.length > 0 ? { discussion: params.discussion } : {}),
     },
-    signal: params.signal, // shutdown aborts → SIGTERM the review child
+    signal: params.signal, // shutdown aborts → stop the review child's process group
   };
 }
 
@@ -86,6 +90,12 @@ export async function runMraReviewWithRetry(
     signal: AbortSignal;
     /** `${verb} ${slug}#${pr}` — used in the retry log line. */
     label: string;
+    /**
+     * Asked right before the second attempt. A child that failed may have
+     * posted first; false (GitHub holds a review, or could not say) skips the
+     * retry so it cannot post a second one.
+     */
+    mayRetry?: () => Promise<boolean>;
   },
 ): Promise<{ res: MraReviewResult; retried: boolean }> {
   let res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
@@ -105,7 +115,9 @@ export async function runMraReviewWithRetry(
       `mra ${opts.label} 第一次${why}，${MRA_RETRY_BACKOFF_MS / 1000}s 後重試一次`,
     );
     await opts.backoff(MRA_RETRY_BACKOFF_MS, opts.signal);
-    if (!opts.signal.aborted) {
+    if (!opts.signal.aborted && opts.mayRetry && !(await opts.mayRetry())) {
+      opts.onLog(`mra ${opts.label} 不重試：GitHub 上可能已有這次的 review，或無法確認`);
+    } else if (!opts.signal.aborted) {
       retried = true;
       res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
     }
@@ -148,6 +160,11 @@ export function placeFindings(
 export type ProtocolV1PostResult =
   /** `recovered`: our POST call failed, but GitHub turned out to hold the review. */
   | { ok: true; status: string; recovered?: true }
+  /**
+   * `post-unconfirmed`: our POST call failed and GitHub could not say whether
+   * it holds the review. The claim must not be released: a retry could post a
+   * second one.
+   */
   | { ok: false; reason: string; message: string };
 
 /**
@@ -157,7 +174,7 @@ export type ProtocolV1PostResult =
  * an { ok: false } skip verdict the runner routes through its own skip().
  */
 export async function postProtocolV1Review(
-  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview" | "findPostedReview" | "getPrDiffHunks">,
+  gateway: Pick<ReviewGateway, "getAuthUser" | "getPrHead" | "createPullRequestReview" | "findReviewByRunId" | "getPrDiffHunks">,
   params: {
     config: GatewayConfig; // live snapshot at post time
     slug: string;
@@ -165,9 +182,15 @@ export async function postProtocolV1Review(
     headSha: string;
     reactorUserId: string;
     res: MraReviewResult;
+    /** Carried in the review body as a hidden marker, so GitHub can say whether this run posted. */
+    runId: string;
+    /** Called right before the POST; a throw stops it. */
+    beforePost?: () => void;
+    /** Called when GitHub refused the POST outright, so it cannot land later. */
+    postRefused?: () => void;
   },
 ): Promise<ProtocolV1PostResult> {
-  const { config, slug, ref, headSha, reactorUserId, res } = params;
+  const { config, slug, ref, headSha, reactorUserId, res, runId, beforePost, postRefused } = params;
   const liveReview = resolveReviewConfig(config.review);
   if (!liveReview.enabled || config.blocklist.includes(reactorUserId)) {
     return { ok: false, reason: "policy-revoked", message: ":no_entry: review policy 在分析期間已撤銷，未貼 GitHub review。" };
@@ -194,6 +217,7 @@ export async function postProtocolV1Review(
       .then(() => gateway.getPrDiffHunks({ slug, pr: ref.number, token: liveToken }))
       .catch(() => undefined),
   );
+  beforePost?.();
   try {
     const postedReview = await gateway.createPullRequestReview({
       slug,
@@ -201,21 +225,32 @@ export async function postProtocolV1Review(
       commitId: headSha,
       token: liveToken,
       event: res.status === "CHANGES_REQUESTED" ? "REQUEST_CHANGES" : "COMMENT",
-      body: `${res.summary ?? "MRA review completed"}${placed.bodyAppendix}${legend}\n\nMRA artifact: ${res.artifactSha256}`,
+      body: `${res.summary ?? "MRA review completed"}${placed.bodyAppendix}${legend}\n\nMRA artifact: ${res.artifactSha256}\n\n${reviewRunMarker(runId)}`,
       comments: placed.inline,
     });
     return { ok: true, status: postedReview.state };
   } catch (err) {
+    // GitHub answered with a refusal: nothing was posted and nothing can land
+    // later, so the run is no longer "posting" and its claim may be released.
+    if (ghRequestRefused(err)) {
+      postRefused?.();
+      throw err;
+    }
     // A failure on our side (typically the 30 s timeout) does not mean GitHub
     // refused the review. Reporting it as failed would release the claim, and
     // the retry would put a second review on the PR. Ask GitHub; only a
     // positive answer changes the outcome, anything else keeps the failure.
-    const existing = res.artifactSha256
-      ? await Promise.resolve()
-          .then(() => gateway.findPostedReview({ slug, pr: ref.number, commitId: headSha, artifactSha256: res.artifactSha256!, actor: liveActor, token: liveToken }))
-          .catch(() => undefined)
-      : undefined;
+    const existing = await Promise.resolve()
+      .then(() => gateway.findReviewByRunId({ slug, pr: ref.number, runId, token: liveToken }))
+      .catch(() => undefined);
     if (existing) return { ok: true, status: existing.state, recovered: true };
+    if (existing === undefined) {
+      return {
+        ok: false,
+        reason: "post-unconfirmed",
+        message: `:warning: PR #${ref.number} 的 review 送出時出錯（${(err as Error).message}），也無法向 GitHub 確認是否已貼出。為避免重複，這個 commit 暫時不重跑；請到 PR 上確認。`,
+      };
+    }
     throw err;
   }
 }
