@@ -299,6 +299,22 @@ describe("protocol path: a run is found on GitHub by its run id, and by nothing 
   });
 });
 
+describe("a live run whose POST failed keeps its claim while that POST could still land", () => {
+  it("GitHub showing nothing right after a timed-out POST does not let a retry run", async () => {
+    await runToEnd(coord(gw({
+      runMraReview: (async () => PROTOCOL_RESULT) as never,
+      getPrDiffHunks: async () => undefined,
+      createPullRequestReview: async () => { throw new Error("GitHub review post failed (exit ?, timed out)"); },
+      findReviewByRunId: async () => null,
+    } as never)));
+    assert.equal(readReviewClaimState(REF).kind, "unsettled");
+    let calls = 0;
+    const c = coord(gw({ runMraReview: (async () => { calls += 1; return PROTOCOL_RESULT; }) as never }));
+    await runToEnd(c, { ...TRIGGER, threadTs: "2.2" });
+    assert.equal(calls, 0);
+  });
+});
+
 describe("a run whose outcome nobody could confirm is unconfirmed, not running", () => {
   const unconfirmedRun = async (): Promise<void> => {
     await runToEnd(coord(gw({
@@ -316,8 +332,15 @@ describe("a run whose outcome nobody could confirm is unconfirmed, not running",
     assert.equal(state.kind === "unsettled" && state.ready, true);
   });
 
-  it("the next trigger asks GitHub again and runs once GitHub holds nothing from that run", async () => {
+  // Its POST timed out, so it could still land: GitHub's "nothing" is final
+  // only once the settle window since posting has passed.
+  it("the next trigger asks GitHub again and runs once GitHub holds nothing from that run after the settle window", async () => {
     await unconfirmedRun();
+    const { reviewClaimKey, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
+    const record = JSON.parse(fs.readFileSync(p, "utf8"));
+    assert.equal(record.phase, "posting");
+    fs.writeFileSync(p, JSON.stringify({ ...record, postingAt: new Date(Date.now() - POST_SETTLE_MS).toISOString() }));
     const web = new FakeWebClient();
     let calls = 0;
     const config = {
@@ -384,14 +407,17 @@ describe("a claim left by a dead gateway is settled by its run id", () => {
   const RERUN = { ...TRIGGER, threadTs: "2.2", text: "rerun https://github.com/acme/widgets/pull/7" };
   const RUN_ID = "0b6f3c1e-2d4a-4e8b-9c7d-1a2b3c4d5e6f";
 
-  /** A claim whose gateway died `ago` ms ago, mid-run. */
-  async function orphanedClaim(path_: "protocol" | "legacy", phase: string, ago: number): Promise<number> {
+  /** A claim whose gateway died `ago` ms ago, mid-run; one in posting began posting `postingAgo` ms ago. */
+  async function orphanedClaim(path_: "protocol" | "legacy", phase: string, ago: number, postingAgo = ago): Promise<number> {
     const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
     claimReview(REF, { run: { runId: RUN_ID, path: path_, poster: "review-bot" } });
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
     const claimedAt = Date.now() - ago;
     const record = JSON.parse(fs.readFileSync(p, "utf8"));
-    fs.writeFileSync(p, JSON.stringify({ ...record, phase, ownerPid: 999_999_999, claimedAt: new Date(claimedAt).toISOString() }));
+    fs.writeFileSync(p, JSON.stringify({
+      ...record, phase, ownerPid: 999_999_999, claimedAt: new Date(claimedAt).toISOString(),
+      ...(phase === "posting" ? { postingAt: new Date(Date.now() - postingAgo).toISOString() } : {}),
+    }));
     return claimedAt;
   }
 
@@ -463,5 +489,54 @@ describe("a claim left by a dead gateway is settled by its run id", () => {
     assert.equal(calls(), 0);
     assert.equal(asked, 0);
     assert.ok(web.posted.some((p) => /20 分鐘/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
+  });
+  // The dead gateway's POST may still be on its way to GitHub: one read that
+  // misses it proves nothing until no request it opened could still land.
+  it("a run that died while posting, with nothing on GitHub yet, blocks a trigger and says until when", async () => {
+    await orphanedClaim("protocol", "posting", 2 * 60_000, 60_000);
+    let asked = 0;
+    const { c, web, calls } = reviewer({ findReviewByRunId: (async () => { asked += 1; return null; }) as never });
+    await runToEnd(c);
+    assert.equal(asked, 1);
+    assert.equal(calls(), 0, "no second review while the first POST may land");
+    assert.equal(readReviewClaimState(REF).kind, "unsettled");
+    assert.ok(web.posted.some((p) => /還在途中/.test(p.text ?? "") && /\d{2}:\d{2}/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
+  });
+
+  it("a run that died while posting longer ago than the settle window is released on none", async () => {
+    await orphanedClaim("protocol", "posting", HOUR, 11 * 60_000);
+    const { c, calls } = reviewer();
+    await runToEnd(c);
+    assert.equal(calls(), 1);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+
+  // A claim cut short by a crash mid-write lost its run id: nothing can ask
+  // GitHub about it, so only an admin's rerun may run the commit again.
+  async function unreadableClaim(): Promise<void> {
+    const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+    claimReview(REF, { run: { runId: RUN_ID, path: "protocol" } });
+    fs.writeFileSync(path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`), '{"key":"acme__wid');
+  }
+
+  it("a trigger on a commit whose claim is unreadable does not run, and names rerun as the way past it", async () => {
+    await unreadableClaim();
+    const { c, web, calls } = reviewer();
+    await runToEnd(c);
+    assert.equal(calls(), 0);
+    assert.equal(readReviewClaimState(REF).kind, "unreadable");
+    assert.ok(
+      web.posted.some((p) => /無法得知/.test(p.text ?? "") && /rerun https:\/\/github.com\/acme\/widgets\/pull\/7/.test(p.text ?? "")),
+      web.posted.map((p) => p.text).join("\n"),
+    );
+  });
+
+  it("an admin rerun overrides an unreadable claim", async () => {
+    await unreadableClaim();
+    const { c, calls } = reviewer();
+    await c.rerunInThread(RERUN);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 1);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
   });
 });

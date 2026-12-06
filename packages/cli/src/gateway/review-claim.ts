@@ -1,13 +1,15 @@
 /**
  * Idempotency for PR reviews. A claim file per (owner,repo,pr,headSha) ensures
  * the same head SHA is never reviewed twice (re-reactions, multiple reactors),
- * while new commits (new SHA) form a fresh claim → re-review. Atomic create via
- * wx flag. Mirrors the storage discipline of issue-candidate.ts.
+ * while new commits (new SHA) form a fresh claim → re-review. Every write is
+ * atomic (json-store): a crash mid-write leaves the previous claim or the new
+ * one, never a partial file that has lost its run id.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { gatewayDir } from "./config"; // SAME base as issue-candidate.ts (imports gatewayDir from ./config)
+import { createJsonFile, isRecord, writeJsonFile } from "./json-store";
 import type { ReviewPath } from "../adapters/mra-review-protocol";
 
 export interface ReviewRef {
@@ -37,6 +39,8 @@ export interface ReviewRun {
   /** Legacy path: the ambient gh login mra posts as, when it was known. */
   poster?: string;
   claimedAt: string;
+  /** When the run entered `posting`. */
+  postingAt?: string;
 }
 
 interface ClaimRecord {
@@ -48,6 +52,7 @@ interface ClaimRecord {
   runId?: string;
   path?: ReviewPath;
   phase?: RunPhase;
+  postingAt?: string;
   poster?: string;
   /**
    * The run has ended and nobody could tell whether it posted. The claim is
@@ -114,6 +119,30 @@ function claimPath(r: ReviewRef): string {
 }
 
 /**
+ * A claim file as found on disk. `unreadable`: it exists but holds no claim,
+ * such as a file left empty or half written by a build that wrote in place.
+ * It names no run to ask GitHub about, so it is never released on age.
+ */
+function readClaim(p: string): ClaimRecord | "missing" | "unreadable" {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(p, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    return isRecord(value) ? (value as unknown as ClaimRecord) : "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+
+function writeClaim(p: string, rec: ClaimRecord): void {
+  writeJsonFile(p, rec, { mode: 0o600 });
+}
+
+/**
  * A sanitized ISO instant, i.e. the shape a legacy `contextVersion` segment
  * takes on disk (`2026-07-13T08_42_44Z`). Matching the SHAPE rather than any
  * `key__…` suffix matters: older versions also wrote approve claims as the
@@ -142,16 +171,10 @@ function hasFinalizedLegacyClaim(key: string): boolean {
     if (!name.endsWith(".json") || !name.startsWith(`${key}__`)) continue;
     const suffix = name.slice(key.length + 2, -".json".length);
     if (!LEGACY_CONTEXT_SUFFIX.test(suffix)) continue;
-    try {
-      const rec = JSON.parse(
-        fs.readFileSync(path.join(reviewsDir(), name), "utf8"),
-      ) as ClaimRecord;
-      // Only a FINALIZED legacy claim counts. An unfinalized one is an orphan
-      // from a crashed run, which recoverReviewClaims would have released.
-      if (rec.done === true) return true;
-    } catch {
-      /* unreadable — treat as absent rather than blocking a fresh review */
-    }
+    // Only a FINALIZED legacy claim counts. An unfinalized one is an orphan
+    // from a crashed run, which recoverReviewClaims would have released.
+    const rec = readClaim(path.join(reviewsDir(), name));
+    if (typeof rec === "object" && rec.done === true) return true;
   }
   return false;
 }
@@ -175,26 +198,17 @@ export function claimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
         }
       : {}),
   };
-  try {
-    fs.writeFileSync(claimPath(r), JSON.stringify(rec), { flag: "wx", mode: 0o600 });
-    activeOwners.set(key, ownerId);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw err;
-  }
+  if (!createJsonFile(claimPath(r), rec, { mode: 0o600 })) return false;
+  activeOwners.set(key, ownerId);
+  return true;
 }
 
 /** This process's own claim, or undefined when it no longer holds it. */
 function readOwnClaim(r: ReviewRef): ClaimRecord | undefined {
   const ownerId = activeOwners.get(reviewClaimKey(r));
   if (!ownerId) return undefined;
-  try {
-    const rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
-    return rec.ownerId === ownerId ? rec : undefined;
-  } catch {
-    return undefined;
-  }
+  const rec = readClaim(claimPath(r));
+  return typeof rec === "object" && rec.ownerId === ownerId ? rec : undefined;
 }
 
 /**
@@ -204,36 +218,33 @@ function readOwnClaim(r: ReviewRef): ClaimRecord | undefined {
 export function setRunPhase(r: ReviewRef, phase: RunPhase): void {
   const rec = readOwnClaim(r);
   if (!rec) throw new Error(`review claim ${reviewClaimKey(r)} is no longer held`);
-  fs.writeFileSync(claimPath(r), JSON.stringify({ ...rec, phase }), { mode: 0o600 });
+  writeClaim(claimPath(r), { ...rec, phase, ...(phase === "posting" ? { postingAt: nowIso() } : {}) });
 }
 
 /** This process's run ended and GitHub could not say whether it posted. */
 export function markReviewUnconfirmed(r: ReviewRef): void {
   const rec = readOwnClaim(r);
   if (!rec) return;
-  fs.writeFileSync(claimPath(r), JSON.stringify({ ...rec, unconfirmed: true }), { mode: 0o600 });
+  writeClaim(claimPath(r), { ...rec, unconfirmed: true });
   activeOwners.delete(reviewClaimKey(r));
 }
 
 /**
  * Archive a completed claim and atomically claim the same SHA again. This
  * only checks what the file says; a claim with a run id is settled with
- * GitHub first (settleRunClaim).
+ * GitHub first (settleRunClaim). An unreadable claim is taken over: nothing
+ * can ever settle it, and a forced claim is the admin's call.
  */
 export function forceClaimReview(r: ReviewRef, opts: ClaimOptions = {}): boolean {
   const p = claimPath(r);
-  let rec: ClaimRecord;
-  try {
-    rec = JSON.parse(fs.readFileSync(p, "utf8")) as ClaimRecord;
-  } catch {
-    return claimReview(r, opts);
-  }
+  const rec = readClaim(p);
+  if (rec === "missing") return claimReview(r, opts);
   // An unfinalized claim normally belongs to a review that is still running and
   // must not be stolen. A claim from an older build (no run id) whose owner is
   // gone is taken over on age alone: INTERRUPTED_TAKEOVER_MIN_AGE_MS outlasts
   // its orphaned child. A claim with a run id is settled by asking GitHub
   // (settleRunClaim) and never taken over here.
-  if (rec.done !== true && !(!rec.runId && ownerGone(rec) && isForceable(rec, Date.now()))) return false;
+  if (rec !== "unreadable" && rec.done !== true && !(!rec.runId && ownerGone(rec) && isForceable(rec, Date.now()))) return false;
   const archive = path.join(
     reviewsDir(),
     `${reviewClaimKey(r)}.history.${Date.now()}.${process.pid}.json`,
@@ -265,7 +276,7 @@ function writeFinalized(p: string, rec: ClaimRecord, info: FinalizeInfo): void {
     commentCount: info.commentCount,
     finalizedAt: nowIso(),
   };
-  fs.writeFileSync(p, JSON.stringify(updated), { mode: 0o600 });
+  writeClaim(p, updated);
 }
 
 export function finalizeReview(r: ReviewRef, info: FinalizeInfo): void {
@@ -279,24 +290,46 @@ export function finalizeReview(r: ReviewRef, info: FinalizeInfo): void {
 export type RunOutcome = { kind: "found"; state: string } | { kind: "none" } | { kind: "unknown" };
 
 /**
- * Settle the claim of a run this process does not hold, once GitHub answered
- * for it: found records the commit as reviewed, none removes the claim,
- * unknown marks it unconfirmed. Only the claim of that same run is touched.
- * Returns whether it wrote.
+ * How long after a run entered `posting` an empty answer from GitHub counts.
+ * The run's gateway is gone, but the review POST it sent may still be in
+ * flight: 10 minutes outlasts any HTTP request that process could still have
+ * open, so after it a review that is not on GitHub never will be.
  */
-export function settleRunClaim(r: ReviewRef, runId: string, outcome: RunOutcome, info: { reviewUrl?: string } = {}): boolean {
+export const POST_SETTLE_MS = 10 * 60 * 1000;
+
+/**
+ * What an answer about a run another process held settles. `pending`: GitHub
+ * holds nothing from a run that reached posting, too soon to be final; the
+ * claim stays unconfirmed until `conclusiveAt`.
+ */
+export type Settlement = RunOutcome | { kind: "pending"; conclusiveAt: string };
+
+/**
+ * Settle the claim of a run this process does not hold, once GitHub answered
+ * for it: found records the commit as reviewed, none removes the claim (for a
+ * run that reached posting, only after POST_SETTLE_MS), anything else marks it
+ * unconfirmed. Only the claim of that same run is touched. Returns what was
+ * settled, or undefined when the claim was not that run's.
+ */
+export function settleRunClaim(
+  r: ReviewRef, runId: string, outcome: RunOutcome, info: { reviewUrl?: string } = {}, now: number = Date.now(),
+): Settlement | undefined {
   const p = claimPath(r);
-  let rec: ClaimRecord;
-  try {
-    rec = JSON.parse(fs.readFileSync(p, "utf8")) as ClaimRecord;
-  } catch {
-    return false;
-  }
-  if (rec.done === true || rec.runId !== runId) return false;
-  if (outcome.kind === "found") writeFinalized(p, rec, { status: outcome.state, reviewUrl: info.reviewUrl });
-  else if (outcome.kind === "none") fs.rmSync(p, { force: true });
-  else if (rec.unconfirmed !== true) fs.writeFileSync(p, JSON.stringify({ ...rec, unconfirmed: true }), { mode: 0o600 });
-  return true;
+  const rec = readClaim(p);
+  if (typeof rec !== "object" || rec.done === true || rec.runId !== runId) return undefined;
+  const settled = rec.phase === "posting" && outcome.kind === "none" ? postingSettlement(rec, now) : outcome;
+  if (settled.kind === "found") writeFinalized(p, rec, { status: settled.state, reviewUrl: info.reviewUrl });
+  else if (settled.kind === "none") fs.rmSync(p, { force: true });
+  else if (rec.unconfirmed !== true) writeClaim(p, { ...rec, unconfirmed: true });
+  return settled;
+}
+
+/** None for a run that reached posting. A claim without its posting time is never final. */
+function postingSettlement(rec: ClaimRecord, now: number): Settlement {
+  const postingAt = Date.parse(rec.postingAt ?? "");
+  if (!Number.isFinite(postingAt)) return { kind: "unknown" };
+  const conclusiveAt = postingAt + POST_SETTLE_MS;
+  return now >= conclusiveAt ? { kind: "none" } : { kind: "pending", conclusiveAt: new Date(conclusiveAt).toISOString() };
 }
 
 /**
@@ -305,13 +338,8 @@ export function settleRunClaim(r: ReviewRef, runId: string, outcome: RunOutcome,
  * predates outcome recording). Callers treat undefined as "no detail to add".
  */
 export function readFinalizedReview(r: ReviewRef): FinalizedReview | undefined {
-  let rec: ClaimRecord;
-  try {
-    rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
-  } catch {
-    return undefined;
-  }
-  if (rec.done !== true) return undefined;
+  const rec = readClaim(claimPath(r));
+  if (typeof rec !== "object" || rec.done !== true) return undefined;
   return {
     status: rec.status,
     reviewUrl: rec.reviewUrl,
@@ -339,23 +367,24 @@ export const INTERRUPTED_TAKEOVER_MIN_AGE_MS = 20 * 60 * 1000;
  *
  * `interrupted`: a claim from an older build, with no run id, whose owner is
  * gone. It becomes `forceable` on age alone.
+ *
+ * `unreadable`: a claim file that holds no claim. Whether its run posted can
+ * never be known, so only an admin's forced rerun replaces it.
  */
 export type ReviewClaimState =
   | { kind: "none" }
   | { kind: "running"; claimedAt: string }
   | { kind: "unsettled"; run: ReviewRun; ready: boolean }
   | { kind: "interrupted"; claimedAt: string; forceable: boolean }
+  | { kind: "unreadable" }
   | { kind: "finalized"; prior: FinalizedReview };
 
 export function readReviewClaimState(r: ReviewRef, now: number = Date.now()): ReviewClaimState {
   const prior = readFinalizedReview(r);
   if (prior) return { kind: "finalized", prior };
-  let rec: ClaimRecord;
-  try {
-    rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
-  } catch {
-    return { kind: "none" };
-  }
+  const rec = readClaim(claimPath(r));
+  if (rec === "missing") return { kind: "none" };
+  if (rec === "unreadable") return { kind: "unreadable" };
   const run = runOf(rec);
   if (run) {
     if (rec.unconfirmed === true) return { kind: "unsettled", run, ready: true };
@@ -371,6 +400,7 @@ function runOf(rec: ClaimRecord): ReviewRun | undefined {
   return {
     runId: rec.runId, path: rec.path, phase: rec.phase ?? "claimed", ref: rec.ref, claimedAt: rec.claimedAt,
     ...(rec.poster ? { poster: rec.poster } : {}),
+    ...(rec.postingAt ? { postingAt: rec.postingAt } : {}),
   };
 }
 
@@ -407,12 +437,8 @@ export function releaseReview(r: ReviewRef): void {
 }
 
 export function isReviewDone(r: ReviewRef): boolean {
-  try {
-    const rec = JSON.parse(fs.readFileSync(claimPath(r), "utf8")) as ClaimRecord;
-    return rec.done === true;
-  } catch {
-    return false;
-  }
+  const rec = readClaim(claimPath(r));
+  return typeof rec === "object" && rec.done === true;
 }
 
 /**
@@ -424,15 +450,18 @@ export function isReviewDone(r: ReviewRef): boolean {
  *
  * A claim with a run id is settled by asking GitHub about that run
  * (`reconcile`): found records the commit as reviewed, none releases the
- * claim, no answer marks it unconfirmed so the next trigger asks again. A
+ * claim (for a run that reached posting, only POST_SETTLE_MS after it began),
+ * no answer marks it unconfirmed so the next trigger asks again. A
  * legacy run cut off by its gateway is asked only once older than `staleMs`,
  * which exceeds the longest a review can run, so an orphaned mra cannot post
  * after the answer. A protocol run is asked at once: only the gateway posts.
  *
  * A claim from an older build (no run id) is released on age alone, as
- * before: `staleMs`. Returns the number of claims released. Best-effort:
- * unreadable files are treated as old-build orphans; a file that vanishes
- * mid-sweep is skipped, never fatal.
+ * before: `staleMs`. An unreadable claim is kept whatever its age: it lost its
+ * run id, so nothing can tell whether that run posted (an archived history
+ * file is not a claim and keeps the age rule). Returns the number of claims
+ * released. Best-effort: a file that vanishes mid-sweep is skipped, never
+ * fatal.
  */
 export async function recoverReviewClaims(
   staleMs: number,
@@ -455,12 +484,13 @@ export async function recoverReviewClaims(
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
     const p = path.join(dir, name);
-    let record: ClaimRecord | undefined;
-    try {
-      record = JSON.parse(fs.readFileSync(p, "utf8")) as ClaimRecord;
-    } catch {
-      record = undefined; // unreadable / malformed — treat as a non-finalized orphan
+    const read = readClaim(p);
+    if (read === "missing") continue;
+    if (read === "unreadable" && !name.includes(".history.")) {
+      onWarn(`kept unreadable review claim ${name}: whether its run posted cannot be known — an admin \`rerun\` replaces it`);
+      continue;
     }
+    const record = typeof read === "object" ? read : undefined;
     if (record?.done === true) continue; // completed review — keep (idempotency record)
     const unconfirmed = record?.unconfirmed === true;
     if (!unconfirmed && record && !ownerGone(record) && record.ownerPid) continue; // another live gateway still owns it
@@ -475,13 +505,16 @@ export async function recoverReviewClaims(
     if (run && record) {
       if (!unconfirmed && run.path === "legacy" && ageMs < staleMs) continue;
       const outcome = await reconcile(run).catch((): RunOutcome => ({ kind: "unknown" }));
+      let settled: Settlement | undefined;
       try {
-        settleRunClaim(run.ref, run.runId, outcome);
+        settled = settleRunClaim(run.ref, run.runId, outcome);
       } catch {
         continue; // concurrent removal / permission — skip, don't abort the sweep
       }
-      if (outcome.kind === "found") onWarn(`review claim ${name}: its run had posted before its gateway stopped — recorded as reviewed`);
-      else if (outcome.kind === "unknown") onWarn(`kept review claim ${name} as unconfirmed: GitHub could not say whether its run posted`);
+      if (!settled) continue;
+      if (settled.kind === "found") onWarn(`review claim ${name}: its run had posted before its gateway stopped — recorded as reviewed`);
+      else if (settled.kind === "pending") onWarn(`kept review claim ${name} as unconfirmed: its review POST could still land until ${settled.conclusiveAt}`);
+      else if (settled.kind === "unknown") onWarn(`kept review claim ${name} as unconfirmed: GitHub could not say whether its run posted`);
       else {
         released += 1;
         onWarn(`released review claim ${name}: GitHub holds no review from its run — PR can be re-reviewed`);

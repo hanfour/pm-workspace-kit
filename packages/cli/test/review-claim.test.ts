@@ -1,7 +1,9 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as os from "node:os";
 import * as fs from "node:fs";
+// The module object itself: a namespace import cannot be stubbed.
+import fsModule from "node:fs";
 import * as path from "node:path";
 
 // gatewayDir() resolves under os.homedir(); existing gateway-storage tests
@@ -336,5 +338,126 @@ describe("recoverReviewClaims (B self-heal)", () => {
     let asked = 0;
     assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => { asked += 1; return { kind: "unknown" }; }), 1);
     assert.equal(asked, 0);
+  });
+});
+
+describe("a claim survives a crash in the middle of writing it", () => {
+  const r = { owner: "o", repo: "rr", pr: 11, headSha: "sha11" };
+  const RUN = { runId: "4d1c2b3a-0000-4e8b-9c7d-1a2b3c4d5e6f", path: "protocol" as const };
+  const HOUR = 60 * 60 * 1000;
+  const claimFile = async (): Promise<string> => {
+    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    return path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
+  };
+  afterEach(() => mock.restoreAll());
+
+  // An empty or half file has lost the only run id: nothing can ask GitHub
+  // about that run, so its age proves nothing either.
+  for (const [label, content] of [["empty", ""], ["truncated", '{"key":"o__rr__11__sha11","claimedAt":"20']] as const) {
+    it(`the startup sweep keeps an ${label} claim, however old, and asks nobody`, async () => {
+      const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+      claimReview(r, { run: RUN });
+      const p = await claimFile();
+      fs.writeFileSync(p, content);
+      const old = new Date(Date.now() - HOUR);
+      fs.utimesSync(p, old, old);
+      let asked = 0;
+      const warns: string[] = [];
+      const released = await recoverReviewClaims(10 * 60 * 1000, (m) => warns.push(m), async () => { asked += 1; return { kind: "none" }; });
+      assert.equal(released, 0);
+      assert.equal(asked, 0);
+      assert.ok(fs.existsSync(p), "the claim file is still there");
+      assert.equal(readReviewClaimState(r).kind, "unreadable");
+      assert.equal(claimReview(r), false, "a plain claim still loses to it");
+      assert.ok(warns.some((w) => /unreadable/.test(w)), warns.join("\n"));
+    });
+  }
+
+  it("an admin's forced claim takes over an unreadable claim", async () => {
+    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r, { run: RUN });
+    fs.writeFileSync(await claimFile(), "{");
+    assert.equal(forceClaimReview(r, { run: RUN }), true);
+    assert.equal(readReviewClaimState(r).kind, "running");
+  });
+
+  it("a phase write that dies before its rename leaves the previous claim whole", async () => {
+    const { claimReview, setRunPhase, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r, { run: RUN });
+    const p = await claimFile();
+    const before = fs.readFileSync(p, "utf8");
+    mock.method(fsModule, "renameSync", () => { throw new Error("killed before rename"); });
+    assert.throws(() => setRunPhase(r, "posting"), /killed before rename/);
+    mock.restoreAll();
+    assert.equal(fs.readFileSync(p, "utf8"), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(p)), [path.basename(p)], "no temp file left beside it");
+    const state = readReviewClaimState(r);
+    assert.equal(state.kind, "running");
+  });
+
+  it("a claim create that dies before it is published leaves no claim at all", async () => {
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    mock.method(fsModule, "linkSync", () => { throw new Error("killed before publish"); });
+    assert.throws(() => claimReview(r, { run: RUN }), /killed before publish/);
+    mock.restoreAll();
+    assert.equal(readReviewClaimState(r).kind, "none");
+    assert.deepEqual(fs.readdirSync(path.dirname(await claimFile())), [], "no temp file left behind");
+    assert.equal(claimReview(r, { run: RUN }), true);
+  });
+});
+
+describe("a dead run that reached posting is not released while its POST could still land", () => {
+  const r = { owner: "o", repo: "rr", pr: 12, headSha: "sha12" };
+  const RUN = { runId: "5e2d3c4b-0000-4e8b-9c7d-1a2b3c4d5e6f", path: "protocol" as const };
+  const claimFile = async (): Promise<string> => {
+    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    return path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
+  };
+  /** The run reached posting, then its gateway died. Returns when posting began. */
+  const diedWhilePosting = async (postingAgoMs = 0): Promise<number> => {
+    const { claimReview, setRunPhase } = await import("../src/gateway/review-claim");
+    claimReview(r, { run: RUN });
+    setRunPhase(r, "posting");
+    const p = await claimFile();
+    const rec = JSON.parse(fs.readFileSync(p, "utf8"));
+    const postingAt = Date.parse(rec.postingAt) - postingAgoMs;
+    assert.ok(Number.isFinite(postingAt), "posting records when it began");
+    fs.writeFileSync(p, JSON.stringify({ ...rec, ownerPid: 999_999_999, postingAt: new Date(postingAt).toISOString() }));
+    return postingAt;
+  };
+
+  it("inside the settle window, none keeps the claim and says when the answer is final", async () => {
+    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const postingAt = await diedWhilePosting();
+    const result = settleRunClaim(r, RUN.runId, { kind: "none" }, {}, postingAt + POST_SETTLE_MS - 1000);
+    assert.deepEqual(result, { kind: "pending", conclusiveAt: new Date(postingAt + POST_SETTLE_MS).toISOString() });
+    const state = readReviewClaimState(r);
+    assert.equal(state.kind, "unsettled");
+  });
+
+  it("once the window has passed, none releases the claim", async () => {
+    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const postingAt = await diedWhilePosting();
+    assert.deepEqual(settleRunClaim(r, RUN.runId, { kind: "none" }, {}, postingAt + POST_SETTLE_MS), { kind: "none" });
+    assert.equal(readReviewClaimState(r).kind, "none");
+  });
+
+  it("inside the window, a review found by its marker still finalizes at once", async () => {
+    const { settleRunClaim, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const postingAt = await diedWhilePosting();
+    assert.deepEqual(settleRunClaim(r, RUN.runId, { kind: "found", state: "COMMENTED" }, {}, postingAt + 1000), { kind: "found", state: "COMMENTED" });
+    assert.equal(readReviewClaimState(r).kind, "finalized");
+  });
+
+  it("the startup sweep keeps a claim that began posting moments ago, and releases one past the window", async () => {
+    const { recoverReviewClaims, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    await diedWhilePosting(60_000);
+    const none = async () => ({ kind: "none" as const });
+    assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, none), 0);
+    assert.equal(readReviewClaimState(r).kind, "unsettled");
+    fs.rmSync(await claimFile());
+    await diedWhilePosting(POST_SETTLE_MS + 60_000);
+    assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, none), 1);
+    assert.equal(readReviewClaimState(r).kind, "none");
   });
 });

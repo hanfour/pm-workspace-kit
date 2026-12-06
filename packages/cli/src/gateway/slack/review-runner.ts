@@ -33,6 +33,8 @@ import {
   alreadyReviewedMessage,
   approveOfferNote,
   reviewInProgressMessage,
+  postMayStillLandMessage,
+  priorRunUnreadableMessage,
   canConfirmApproveFromReview,
   reviewResultText,
   describeMraFailure,
@@ -182,12 +184,17 @@ export class ReviewRunner {
    * time this runs the child's process group is gone, so GitHub's answer is
    * final: found finalizes the claim, so a retry is told it was reviewed; none
    * releases it; no answer marks it unconfirmed, so the next trigger asks
-   * again instead of reading it as still running.
+   * again instead of reading it as still running. A POST that failed on our
+   * side may still land, so none after posting is not final either: the claim
+   * stays unconfirmed and the next trigger waits out POST_SETTLE_MS.
    */
   private async settleOwnClaim(claimRef: ReviewRef, run: ReviewRun, ctx: { slug: string; url: string; token?: string }): Promise<void> {
     const outcome = await this.reconcile(run, ctx.token);
     const label = `${ctx.slug}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)}`;
-    if (outcome.kind === "none") {
+    if (outcome.kind === "none" && run.phase === "posting") {
+      this.deps.onLog(`review: ${label} is not on GitHub yet, but its POST could still land — claim marked unconfirmed`);
+      markReviewUnconfirmed(claimRef);
+    } else if (outcome.kind === "none") {
       releaseReview(claimRef);
     } else if (outcome.kind === "found") {
       this.deps.onLog(`review: ${label} is on GitHub although the run did not see it posted — claim kept as reviewed`);
@@ -203,20 +210,30 @@ export class ReviewRunner {
    * the claim's run id before anything else touches the commit. `clear`: no
    * such claim, or GitHub holds nothing from it and it was released.
    * `reviewed`: the run posted, and its claim now says so. `unknown`: GitHub
-   * could not answer, so nothing may run. `wait`: a legacy run cut off too
-   * recently; its orphaned child could still post.
+   * could not answer, so nothing may run. `pending`: GitHub holds nothing yet
+   * from a run that reached posting, and its POST could still land until
+   * `conclusiveAt`. `wait`: a legacy run cut off too recently; its orphaned
+   * child could still post. `unreadable`: the claim lost its run id, so no
+   * answer can ever come.
    */
-  private async settlePriorRun(claimRef: ReviewRef, ctx: { url: string; token?: string }): Promise<"clear" | "reviewed" | "unknown" | "wait"> {
+  private async settlePriorRun(claimRef: ReviewRef, ctx: { url: string; token?: string }): Promise<PriorRun> {
     const state = readReviewClaimState(claimRef);
-    if (state.kind !== "unsettled") return "clear";
-    if (!state.ready) return "wait";
+    if (state.kind === "unreadable") return { kind: "unreadable" };
+    if (state.kind !== "unsettled") return { kind: "clear" };
+    if (!state.ready) return { kind: "wait" };
     const outcome = await this.reconcile(state.run, ctx.token);
-    settleRunClaim(claimRef, state.run.runId, outcome, { reviewUrl: ctx.url });
-    if (outcome.kind === "found") {
-      this.deps.onLog(`review: ${claimRef.owner}/${claimRef.repo}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)} had been posted by an earlier run — recorded as reviewed`);
-      return "reviewed";
+    const settled = settleRunClaim(claimRef, state.run.runId, outcome, { reviewUrl: ctx.url }) ?? outcome;
+    switch (settled.kind) {
+      case "found":
+        this.deps.onLog(`review: ${claimRef.owner}/${claimRef.repo}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)} had been posted by an earlier run — recorded as reviewed`);
+        return { kind: "reviewed" };
+      case "none":
+        return { kind: "clear" };
+      case "pending":
+        return settled;
+      case "unknown":
+        return { kind: "unknown" };
     }
-    return outcome.kind === "none" ? "clear" : "unknown";
   }
 
   /** Wait before a single retry, unless the run was aborted (shutdown drain). */
@@ -334,17 +351,17 @@ export class ReviewRunner {
     };
     const projectKey = `${slugOwner}/${slugRepo}`;
     const prior = await this.settlePriorRun(claimRef, { url: ref.url, token: ctx.token });
-    if (prior === "unknown") {
+    const blocked = priorRunBlocksMessage(prior, {
+      slug, pr: ref.number, headSha: head.sha,
+      forceRerun: ctx.forceRerun === true, isAdmin: isAdmin(this.deps.currentConfig(), ctx.reactorUserId),
+    });
+    if (blocked) {
       recordDedupedAs(ctx, slug, ref.number, head.sha, "unconfirmed");
-      await this.deps.reply(
-        ctx.channelId,
-        ctx.threadTs,
-        `:warning: 無法向 GitHub 確認 ${slug}#${ref.number} 上一次的 review 是否已貼出。為避免貼出兩份 review，這次沒有執行，請稍後再試。`,
-      );
+      await this.deps.reply(ctx.channelId, ctx.threadTs, blocked);
       return;
     }
     // A forced rerun asked for after "no result": that run did post, so report it instead.
-    const forceRerun = ctx.forceRerun === true && prior !== "reviewed";
+    const forceRerun = ctx.forceRerun === true && prior.kind !== "reviewed";
     // Which of the three limits fired is decided in review-admission, so the
     // reply can name it instead of listing all three joined by "或".
     const refusal = admissionRefusal(this.inFlight, {
@@ -728,6 +745,27 @@ export class ReviewRunner {
         } else this.announceFreeSlots();
       }
     }
+  }
+}
+
+type PriorRun =
+  | { kind: "clear" | "reviewed" | "unknown" | "wait" | "unreadable" }
+  | { kind: "pending"; conclusiveAt: string };
+
+/** Why an earlier run of this commit keeps this trigger from running, or undefined when it does not. */
+function priorRunBlocksMessage(
+  prior: PriorRun,
+  input: { slug: string; pr: number; headSha: string; forceRerun: boolean; isAdmin: boolean },
+): string | undefined {
+  switch (prior.kind) {
+    case "unknown":
+      return `:warning: 無法向 GitHub 確認 ${input.slug}#${input.pr} 上一次的 review 是否已貼出。為避免貼出兩份 review，這次沒有執行，請稍後再試。`;
+    case "pending":
+      return postMayStillLandMessage({ ...input, conclusiveAt: prior.conclusiveAt });
+    case "unreadable":
+      return input.forceRerun ? undefined : priorRunUnreadableMessage(input);
+    default:
+      return undefined;
   }
 }
 

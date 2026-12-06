@@ -2483,12 +2483,12 @@ describe("ReviewCoordinator once the review is on GitHub", () => {
     const gateway = gw({
       runMraReview: async () => eligibleReviewResult(),
       createPullRequestReview: async (a: { commitId: string }) => {
-        fs.chmodSync(claimFile, 0o400); // finalizeReview's write will fail
+        fs.chmodSync(path.dirname(claimFile), 0o500); // finalizeReview's write will fail
         return { reviewId: 98, state: "COMMENTED", commitId: a.commitId, actor: "expected-bot" };
       },
     } as unknown as Partial<ReviewGateway>);
     await cr(coord(web, gateway));
-    fs.chmodSync(claimFile, 0o600);
+    fs.chmodSync(path.dirname(claimFile), 0o700);
 
     const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     assert.ok(!texts.some((t) => /例外/.test(t)), texts.join("\n"));
