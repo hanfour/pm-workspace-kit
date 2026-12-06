@@ -1,7 +1,7 @@
 import { appendAdminLog } from "../admin-log";
 import { shareableReason } from "../shareable-error";
 import { gatewayConfigNotJson, loadRawGatewayConfig } from "../config";
-import { resolveKnowledgeConfig, updateThreadChannels, type ThreadChannel } from "./config";
+import { problemText, resolveKnowledgeConfig, updateThreadChannels, type ThreadChannel } from "./config";
 import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
@@ -149,7 +149,13 @@ export function listChannels(deps: KnowledgeOpsDeps): OpResult {
   const lines = threadChannels.length
     ? [`knowledge thread channels (${threadChannels.length}):`, ...threadChannels.map((c) => `  ${label(deps, c.channel)}  project ${c.project}`)]
     : ["no knowledge thread channels yet"];
-  if (problems.length) lines.push("not used (fix in gateway.json):", ...problems.map((p) => `  ${p}`));
+  if (problems.length) {
+    const show = deps.surface === "cli" ? "with-detail" : "position-only";
+    lines.push("not used (fix in gateway.json):", ...problems.map((p) => `  ${problemText(p, show)}`));
+    if (show === "position-only") {
+      for (const p of problems) console.warn(`[pmk] gateway.json ${problemText(p, "with-detail")}`);
+    }
+  }
   return { ok: true, text: lines.join("\n") };
 }
 

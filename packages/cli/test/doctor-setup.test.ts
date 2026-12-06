@@ -61,7 +61,7 @@ describe("doctor setup section", () => {
     assert.equal(r.severity, "warn");
     assert.equal(r.message, "4 settings wait on you");
     assert.deepEqual(r.items, [
-      'gateway.json knowledge: threadChannels entry "nope" is not a channel id (C… or G…): fix or remove the entry',
+      'gateway.json knowledge.threadChannels[3].channel is not a channel id (C… or G…): "nope"; fix or remove the entry',
       "the Slack app lacks `groups:history`, needed to read threads in private channels (G0777PRIV): add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app",
       "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: type `/invite @pmk` in that channel",
       "project acme-web has no repository named acme-web in the mra workspace /work/mra: add the repo to the mra workspace",
@@ -92,7 +92,7 @@ describe("doctor setup section", () => {
     const { ctx, seen } = ctxWith({ knowledge: { threadChannels: { C0123ABCD: "acme-ads" } } });
     const r = await setupCheck(ctx);
     assert.equal(r.severity, "warn");
-    assert.deepEqual(r.items, ["gateway.json knowledge: threadChannels is not a list (found object): fix or remove the entry"]);
+    assert.deepEqual(r.items, ["gateway.json knowledge.threadChannels is not a list (found object); fix or remove the entry"]);
     assert.deepEqual(seen, []);
   });
 

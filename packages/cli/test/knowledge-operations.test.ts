@@ -115,8 +115,30 @@ describe("knowledge channel remove and list", () => {
       "knowledge thread channels (1):",
       "  G0456EFGH  project acme-web",
       "not used (fix in gateway.json):",
-      '  threadChannels entry "bad" is not a channel id (C… or G…)',
+      '  knowledge.threadChannels[1].channel is not a channel id (C… or G…): "bad"',
     ].join("\n"));
+  });
+
+  it("names only the position and reason of a rejected entry in Slack, and its value on the host", (t) => {
+    const TOKEN = "xoxb-0000-FAKE-TOKEN";
+    writeConfig({
+      threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }, { channel: "C0456EFGH", project: [TOKEN] }, { channel: TOKEN, project: "acme-ads" }, TOKEN],
+      identifierPatterns: [{ kind: "campaign", regex: `(${TOKEN}` }],
+    });
+    const warned: string[] = [];
+    t.mock.method(console, "warn", (line: string) => warned.push(line));
+    const positions = [
+      "knowledge.threadChannels[1].project is not a project name",
+      "knowledge.threadChannels[2].channel is not a channel id (C… or G…)",
+      "knowledge.threadChannels[3] is not an object",
+      "knowledge.identifierPatterns[0].regex is not a valid regular expression",
+    ];
+    const slack = listChannels(deps({}, "slack").d).text;
+    assert.equal(slack, ["knowledge thread channels (1):", "  <#C0123ABCD>  project acme-ads", "not used (fix in gateway.json):", ...positions.map((p) => `  ${p}`)].join("\n"));
+    assert.ok(warned.some((w) => w.includes(TOKEN)), "the detail is kept in the local log");
+    const cli = listChannels(deps().d).text;
+    for (const p of positions) assert.ok(cli.includes(`  ${p}: `), `${p} with its detail on the host:\n${cli}`);
+    assert.ok(cli.includes(TOKEN));
   });
 
   it("says so when none are configured", () => {

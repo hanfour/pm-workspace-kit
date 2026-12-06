@@ -13,11 +13,35 @@ export interface IdentifierPattern {
   regex: RegExp;
 }
 
+/**
+ * A part of the knowledge block that did not validate. `at` and `reason`
+ * never quote the file; `detail` does (the rejected value, the RegExp
+ * engine's message) and may hold a secret pasted into the wrong field.
+ */
+export interface ConfigProblem {
+  /** The field's position, e.g. `knowledge.threadChannels[2].channel`. */
+  at: string;
+  reason: string;
+  detail?: string;
+}
+
 export interface KnowledgeConfig {
   threadChannels: readonly ThreadChannel[];
   identifierPatterns: readonly IdentifierPattern[];
-  /** One line per entry that did not validate, naming the entry and why. */
-  problems: readonly string[];
+  problems: readonly ConfigProblem[];
+}
+
+/**
+ * The one text of a problem. "position-only" for anything that may reach
+ * Slack; "with-detail" only where the reader is on the host that holds the file.
+ */
+export function problemText(p: ConfigProblem, show: "position-only" | "with-detail"): string {
+  const text = `${p.at} ${p.reason}`;
+  return show === "with-detail" && p.detail !== undefined ? `${text}: ${p.detail}` : text;
+}
+
+function found(value: unknown): string {
+  return value === undefined ? "missing" : JSON.stringify(value);
 }
 
 /** Public (C) or private (G) channel. DMs are never captured. */
@@ -27,28 +51,27 @@ export function isThreadChannelId(value: string): boolean {
   return CHANNEL_ID_RE.test(value);
 }
 
-function parseThreadChannel(raw: unknown): ThreadChannel | string {
-  if (!isRecord(raw)) return `threadChannels entry ${JSON.stringify(raw)} is not an object`;
+function parseThreadChannel(raw: unknown, at: string): ThreadChannel | ConfigProblem {
+  if (!isRecord(raw)) return { at, reason: "is not an object", detail: found(raw) };
   const channel = typeof raw.channel === "string" ? raw.channel.trim() : "";
   const project = typeof raw.project === "string" ? raw.project.trim() : "";
   if (!isThreadChannelId(channel)) {
-    return `threadChannels entry ${JSON.stringify(raw.channel)} is not a channel id (C… or G…)`;
+    return { at: `${at}.channel`, reason: "is not a channel id (C… or G…)", detail: found(raw.channel) };
   }
-  if (!project) return `threadChannels entry ${channel} has no project name`;
+  if (!project) return { at: `${at}.project`, reason: "is not a project name", detail: found(raw.project) };
   return { channel, project };
 }
 
-function parseIdentifierPattern(raw: unknown): IdentifierPattern | string {
-  if (!isRecord(raw)) return `identifierPatterns entry ${JSON.stringify(raw)} is not an object`;
+function parseIdentifierPattern(raw: unknown, at: string): IdentifierPattern | ConfigProblem {
+  if (!isRecord(raw)) return { at, reason: "is not an object", detail: found(raw) };
   const kind = typeof raw.kind === "string" ? raw.kind.trim() : "";
-  if (!kind) return `identifierPatterns entry ${JSON.stringify(raw)} has no kind`;
-  if (typeof raw.regex !== "string" || raw.regex === "") {
-    return `identifierPatterns entry ${kind} has no regex`;
-  }
+  if (!kind) return { at: `${at}.kind`, reason: "is not a kind name", detail: found(raw.kind) };
+  const regex = { at: `${at}.regex`, reason: "is not a valid regular expression" };
+  if (typeof raw.regex !== "string" || raw.regex === "") return { ...regex, detail: found(raw.regex) };
   try {
     return { kind, regex: new RegExp(raw.regex, "g") };
   } catch (err) {
-    return `identifierPatterns entry ${kind} has an invalid regex: ${(err as Error).message}`;
+    return { ...regex, detail: (err as Error).message };
   }
 }
 
@@ -56,38 +79,42 @@ function typeName(v: unknown): string {
   return v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
 }
 
-/** `name` must be a list when present; anything else is a problem, never an empty list. */
-function partition<T>(
-  name: string,
+function isProblem<T>(v: T | ConfigProblem): v is ConfigProblem {
+  return isRecord(v) && typeof v.at === "string" && typeof v.reason === "string";
+}
+
+/** `at` must be a list when present; anything else is a problem, never an empty list. */
+function partition<T extends object>(
+  at: string,
   raw: unknown,
-  parse: (v: unknown) => T | string,
-): { valid: T[]; problems: string[]; rejected: unknown[]; notAList: boolean } {
+  parse: (v: unknown, at: string) => T | ConfigProblem,
+): { valid: T[]; problems: ConfigProblem[]; rejected: unknown[]; notAList: boolean } {
   const valid: T[] = [];
-  const problems: string[] = [];
+  const problems: ConfigProblem[] = [];
   const rejected: unknown[] = [];
   if (raw !== undefined && !Array.isArray(raw)) {
-    return { valid, problems: [`${name} is not a list (found ${typeName(raw)})`], rejected, notAList: true };
+    return { valid, problems: [{ at, reason: `is not a list (found ${typeName(raw)})` }], rejected, notAList: true };
   }
-  for (const entry of raw ?? []) {
-    const parsed = parse(entry);
-    if (typeof parsed === "string") {
+  (raw ?? []).forEach((entry: unknown, i: number) => {
+    const parsed = parse(entry, `${at}[${i}]`);
+    if (isProblem(parsed)) {
       problems.push(parsed);
       rejected.push(entry);
     } else {
       valid.push(parsed);
     }
-  }
+  });
   return { valid, problems, rejected, notAList: false };
 }
 
 /** Validate the raw `knowledge` block of gateway.json. Called on every use. */
 export function resolveKnowledgeConfig(raw: unknown): KnowledgeConfig {
   if (raw !== undefined && !isRecord(raw)) {
-    return { threadChannels: [], identifierPatterns: [], problems: [`knowledge is not an object (found ${typeName(raw)})`] };
+    return { threadChannels: [], identifierPatterns: [], problems: [{ at: "knowledge", reason: `is not an object (found ${typeName(raw)})` }] };
   }
   const block = raw ?? {};
-  const channels = partition("threadChannels", block.threadChannels, parseThreadChannel);
-  const patterns = partition("identifierPatterns", block.identifierPatterns, parseIdentifierPattern);
+  const channels = partition("knowledge.threadChannels", block.threadChannels, parseThreadChannel);
+  const patterns = partition("knowledge.identifierPatterns", block.identifierPatterns, parseIdentifierPattern);
   return {
     threadChannels: channels.valid,
     identifierPatterns: patterns.valid,
@@ -128,7 +155,7 @@ export function updateThreadChannels(
       throw new Error(`knowledge is not an object in ${file}; fix it by hand before changing channels`);
     }
     const knowledge = doc.knowledge ?? {};
-    const current = partition("threadChannels", knowledge.threadChannels, parseThreadChannel);
+    const current = partition("knowledge.threadChannels", knowledge.threadChannels, parseThreadChannel);
     if (current.notAList) {
       throw new Error(`knowledge.threadChannels is not a list in ${file}; fix it by hand before changing channels`);
     }

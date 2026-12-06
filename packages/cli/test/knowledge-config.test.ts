@@ -9,6 +9,7 @@ import {
   saveGatewayConfig,
 } from "../src/gateway/config";
 import {
+  problemText,
   resolveKnowledgeConfig,
   updateThreadChannels,
 } from "../src/gateway/knowledge-threads/config";
@@ -45,9 +46,16 @@ describe("knowledge config", () => {
       { channel: "G0123ABCD", project: "acme-ads" },
     ]);
     assert.deepEqual(cfg.identifierPatterns.map((p) => p.kind), ["campaign"]);
-    assert.equal(cfg.problems.length, 6, cfg.problems.join("\n"));
-    assert.ok(cfg.problems.some((p) => p.includes("not-an-id")));
-    assert.ok(cfg.problems.some((p) => p.includes("order")));
+    assert.deepEqual(cfg.problems.map((p) => problemText(p, "position-only")), [
+      "knowledge.threadChannels[2].channel is not a channel id (C… or G…)",
+      "knowledge.threadChannels[3].project is not a project name",
+      "knowledge.threadChannels[4].channel is not a channel id (C… or G…)",
+      "knowledge.threadChannels[5] is not an object",
+      "knowledge.identifierPatterns[1].kind is not a kind name",
+      "knowledge.identifierPatterns[2].regex is not a valid regular expression",
+    ]);
+    assert.equal(problemText(cfg.problems[0], "with-detail"), 'knowledge.threadChannels[2].channel is not a channel id (C… or G…): "not-an-id"');
+    assert.match(problemText(cfg.problems[5], "with-detail"), /regex is not a valid regular expression: Invalid regular expression: \/\(\/g?: /);
   });
 
   it("treats a missing knowledge block as empty without a problem", () => {
@@ -61,14 +69,14 @@ describe("knowledge config", () => {
       [null, ["knowledge is not an object (found null)"]],
       ["x", ["knowledge is not an object (found string)"]],
       [[], ["knowledge is not an object (found array)"]],
-      [{ threadChannels: "C0123ABCD" }, ["threadChannels is not a list (found string)"]],
+      [{ threadChannels: "C0123ABCD" }, ["knowledge.threadChannels is not a list (found string)"]],
       [{ threadChannels: { C0123ABCD: "acme-ads" }, identifierPatterns: 3 },
-        ["threadChannels is not a list (found object)", "identifierPatterns is not a list (found number)"]],
+        ["knowledge.threadChannels is not a list (found object)", "knowledge.identifierPatterns is not a list (found number)"]],
     ];
     for (const [raw, problems] of cases) {
       const cfg = resolveKnowledgeConfig(raw);
       assert.deepEqual(cfg.threadChannels, []);
-      assert.deepEqual(cfg.problems, problems, JSON.stringify(raw));
+      assert.deepEqual(cfg.problems.map((p) => problemText(p, "with-detail")), problems, JSON.stringify(raw));
     }
   });
 

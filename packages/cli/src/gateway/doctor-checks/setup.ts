@@ -1,7 +1,7 @@
 // `setup`: one list of every setting still waiting on the operator, each with
 // the exact action. Read-only, fixes nothing, and never fails the run.
 import type { DoctorCheckResult, DoctorContext } from "../doctor";
-import { resolveKnowledgeConfig, type ThreadChannel } from "../knowledge-threads/config";
+import { problemText, resolveKnowledgeConfig, type ThreadChannel } from "../knowledge-threads/config";
 import { operatorStep } from "../knowledge-threads/slack-api";
 import type { SlackDeadline } from "../doctor-slack";
 
@@ -129,7 +129,7 @@ async function setupItems(ctx: DoctorContext, limits: SetupLimits): Promise<{ it
   const listed = knowledge.threadChannels;
   const ask = budget(limits);
   const items = [
-    ...knowledge.problems.map((p) => `gateway.json knowledge: ${p}: fix or remove the entry`),
+    ...knowledge.problems.map((p) => `gateway.json ${problemText(p, "with-detail")}; fix or remove the entry`),
     ...(listed.length ? await slackItems(ctx, listed, ask) : []),
     ...(listed.length ? await projectItems(ctx, listed, ask) : []),
   ];
