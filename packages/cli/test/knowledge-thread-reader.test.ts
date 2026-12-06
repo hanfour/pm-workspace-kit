@@ -7,12 +7,14 @@ import { fakeSlack, platformError, rateLimited } from "./helpers/fake-slack";
 import { parseSlackMessageLink, parseChannelOrLink } from "../src/gateway/knowledge-threads/slack-link";
 import { extractMentions } from "../src/gateway/knowledge-threads/mentions";
 import { readThread } from "../src/gateway/knowledge-threads/reader";
-import { buildCapture, saveCapture, deleteCapture, threadCaptureFile } from "../src/gateway/knowledge-threads/store";
+import { spawn } from "node:child_process";
+import { buildCapture, saveCapture, forgetCapture, threadCaptureFile } from "../src/gateway/knowledge-threads/store";
 import { resolveKnowledgeConfig } from "../src/gateway/knowledge-threads/config";
 
 const home = useIsolatedHome("pmk-knowledge-reader-");
 const SELF = { userId: "U0PMKBOT1", botId: "B0PMKBOT1" };
 const noSleep = async () => {};
+const READ_START = Date.parse("2026-12-06T00:00:00.000Z");
 
 function thread(replyCount: number) {
   const parent = { ts: "1700000000.000100", thread_ts: "1700000000.000100", reply_count: replyCount, user: "U0ALICE01", text: "report shows 120% completion" };
@@ -187,11 +189,11 @@ describe("readThread completeness", () => {
     const complete = await readThread({ client: full, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     assert.equal(complete.kind === "read" && complete.status.state, "complete");
     if (complete.kind !== "read") return;
-    saveCapture(buildCapture({ ref, read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }));
+    saveCapture(buildCapture({ ref, read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }), READ_START);
     const [parent, ...replies] = thread(4);
     const short = await readThread({ client: scripted([{ messages: [parent, ...replies.slice(0, 1)], has_more: true }]), sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
     if (short.kind !== "read") return assert.fail("expected a read");
-    const result = saveCapture(buildCapture({ ref, read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }));
+    const result = saveCapture(buildCapture({ ref, read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }), READ_START);
     assert.equal(result.outcome, "kept-complete");
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).messages.length, 5);
   });
@@ -210,7 +212,7 @@ describe("capture store", () => {
 
   it("writes the documented fields at threads/<channel>/<thread-ts>.json", async () => {
     const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
-    const saved = saveCapture(capture);
+    const saved = saveCapture(capture, READ_START);
     assert.equal(saved.outcome, "created");
     assert.equal(saved.file, path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", "1700000000.000100.json"));
     const doc = JSON.parse(fs.readFileSync(saved.file, "utf8"));
@@ -222,8 +224,8 @@ describe("capture store", () => {
   });
 
   it("re-capturing the same content keeps capturedAt and only moves checkedAt", async () => {
-    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"));
-    const again = saveCapture(await captureOf(thread(1), "2026-12-06T02:00:00.000Z"));
+    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
+    const again = saveCapture(await captureOf(thread(1), "2026-12-06T02:00:00.000Z"), READ_START);
     assert.equal(again.outcome, "unchanged");
     const doc = JSON.parse(fs.readFileSync(again.file, "utf8"));
     assert.equal(doc.capturedAt, "2026-12-06T01:00:00.000Z");
@@ -231,25 +233,67 @@ describe("capture store", () => {
   });
 
   it("a newer reply makes it an update", async () => {
-    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"));
-    const again = saveCapture(await captureOf(thread(2), "2026-12-06T02:00:00.000Z"));
+    saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
+    const again = saveCapture(await captureOf(thread(2), "2026-12-06T02:00:00.000Z"), READ_START);
     assert.equal(again.outcome, "updated");
     assert.equal(JSON.parse(fs.readFileSync(again.file, "utf8")).messages.length, 3);
   });
 
   it("never replaces a complete capture with a partial read", async () => {
-    saveCapture(await captureOf(thread(2), "2026-12-06T01:00:00.000Z"));
+    saveCapture(await captureOf(thread(2), "2026-12-06T01:00:00.000Z"), READ_START);
     const partial = await captureOf(thread(2), "2026-12-06T02:00:00.000Z");
-    const result = saveCapture({ ...partial, status: { state: "partial", missing: ["page 2"] } });
+    const result = saveCapture({ ...partial, status: { state: "partial", missing: ["page 2"] } }, READ_START);
     assert.equal(result.outcome, "kept-complete");
     assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).status.state, "complete");
   });
 
   it("forget deletes the file and says whether there was one", async () => {
-    const saved = saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"));
-    assert.equal(deleteCapture("C0123ABCD", "1700000000.000100"), saved.file);
+    const saved = saveCapture(await captureOf(thread(1), "2026-12-06T01:00:00.000Z"), READ_START);
+    assert.equal(forgetCapture("C0123ABCD", "1700000000.000100", new Date("2026-12-06T03:00:00.000Z")), saved.file);
     assert.equal(fs.existsSync(saved.file), false);
-    assert.equal(deleteCapture("C0123ABCD", "1700000000.000100"), undefined);
+    assert.equal(forgetCapture("C0123ABCD", "1700000000.000100", new Date("2026-12-06T03:00:01.000Z")), undefined);
+  });
+
+  it("a capture whose read began before a forget is not saved, so the thread stays forgotten", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    saveCapture(capture, READ_START);
+    forgetCapture("C0123ABCD", "1700000000.000100", new Date(READ_START + 1000));
+    const late = saveCapture(capture, READ_START + 500);
+    assert.equal(late.outcome, "forgotten");
+    assert.equal(fs.existsSync(late.file), false);
+    const fresh = saveCapture(capture, READ_START + 2000);
+    assert.equal(fresh.outcome, "created", "a capture started after the forget is a new decision");
+  });
+
+  function holdLock(file: string): Promise<{ stop: () => void }> {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    return new Promise((resolve) => child.once("spawn", () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: child.pid, at: Date.now() }));
+      resolve({ stop: () => child.kill() });
+    }));
+  }
+
+  it("save and forget wait for another process's lock on the thread and refuse when it stays held", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    const holder = await holdLock(file);
+    try {
+      assert.throws(() => saveCapture(capture, READ_START), /busy in another process/);
+      assert.throws(() => forgetCapture("C0123ABCD", "1700000000.000100", new Date()), /busy in another process/);
+      assert.equal(fs.existsSync(file), false);
+    } finally {
+      holder.stop();
+    }
+  });
+
+  it("takes over a lock left by a process that died", async () => {
+    const capture = await captureOf(thread(1), "2026-12-06T01:00:00.000Z");
+    const file = threadCaptureFile("C0123ABCD", "1700000000.000100");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: 2 ** 22 + 7, at: Date.now() }));
+    assert.equal(saveCapture(capture, READ_START).outcome, "created");
+    assert.equal(fs.existsSync(`${file}.lock`), false);
   });
 
   it("refuses a path built from anything but a channel id and a ts", () => {

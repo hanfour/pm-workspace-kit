@@ -5,7 +5,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, deleteCapture, saveCapture, type ThreadCapture } from "./store";
+import { buildCapture, forgetCapture, saveCapture, type ThreadCapture } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -114,6 +114,8 @@ function describeSaved(capture: ThreadCapture, outcome: ReturnType<typeof saveCa
   switch (outcome) {
     case "unchanged":
       return `unchanged ${where}: ${count}, ${status} (read again)`;
+    case "forgotten":
+      return `not saved ${where}: forgotten while it was being read`;
     case "kept-complete":
       return `kept ${where}: the earlier complete capture stays; this read was ${status}`;
     default:
@@ -135,6 +137,8 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     lines.push(added.text);
     entry = { channel: ref.channel, project };
   }
+  const now = deps.now ?? (() => new Date());
+  const readStartedAt = Date.now();
   const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.threadTs ?? ref.ts, me.self);
   if (read.kind === "not_a_thread") return blocked("not a thread (the message has no replies)");
   if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel), me.self.name));
@@ -143,12 +147,12 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     read,
     project: entry.project,
     capturedBy: deps.actor,
-    now: (deps.now ?? (() => new Date()))(),
+    now: now(),
     identifierPatterns: knowledge.identifierPatterns,
   });
-  const saved = saveCapture(capture);
+  const saved = saveCapture(capture, readStartedAt);
   log(deps, "capture", true, `${ref.channel}/${read.threadTs}`, saved.outcome);
-  return { ok: true, lines: [...lines, describeSaved(capture, saved.outcome)] };
+  return { ok: saved.outcome !== "forgotten", lines: [...lines, describeSaved(capture, saved.outcome)] };
 }
 
 /** One line per link (plus a line for each channel added on the way). */
@@ -176,7 +180,7 @@ export function forgetLink(deps: KnowledgeOpsDeps, input: string): OpResult {
   if (!ref) return { ok: false, text: `\`${input}\` is not a Slack message link (${LINK_FORMAT})` };
   const threadTs = ref.threadTs ?? ref.ts;
   const where = `${ref.channel}/${threadTs}`;
-  const removed = deleteCapture(ref.channel, threadTs);
+  const removed = forgetCapture(ref.channel, threadTs, new Date());
   log(deps, "forget", true, where, removed ? undefined : "nothing captured");
   return removed
     ? { ok: true, text: `forgot ${where}: deleted ${removed}` }

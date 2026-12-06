@@ -6,6 +6,7 @@ import { useIsolatedHome } from "./helpers/isolated-home";
 import { fakeSlack, platformError, type FakeSlackOptions } from "./helpers/fake-slack";
 import { gatewayConfigPath } from "../src/gateway/config";
 import { readAdminLog } from "../src/gateway/admin-log";
+import { forgetCapture } from "../src/gateway/knowledge-threads/store";
 import {
   addChannel,
   captureLinks,
@@ -213,6 +214,26 @@ describe("knowledge forget", () => {
     assert.match(out.text, new RegExp(`^forgot C0123ABCD/${PARENT}: deleted .*threads/C0123ABCD/${PARENT}\\.json$`));
     assert.equal(forgetLink(deps().d, LINK).text, `nothing captured for C0123ABCD/${PARENT}`);
     assert.match(forgetLink(deps().d, "nope").text, /not a Slack message link/);
+  });
+});
+
+describe("knowledge capture racing forget", () => {
+  it("a capture still reading when the thread is forgotten does not bring it back", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    await captureLinks(deps().d, [LINK]);
+    let forgotten = false;
+    const { d } = deps({
+      fail: (c) => {
+        if (c.method === "conversations.replies" && !forgotten) {
+          forgotten = true;
+          forgetCapture("C0123ABCD", PARENT, new Date());
+        }
+        return undefined;
+      },
+    });
+    const out = await captureLinks(d, [LINK]);
+    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten while it was being read`]);
+    assert.equal(fs.existsSync(path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`)), false);
   });
 });
 
