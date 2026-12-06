@@ -166,6 +166,21 @@ describe("uncaught-exception guard", () => {
     assert.deepEqual(exits, [1], "a failed audit write must not block the exit");
   });
 
+  it("a throwing logger still records the crash and still hands over to terminate", () => {
+    const events: GatewayEvent[] = [];
+    const exits: number[] = [];
+    const handler = makeUncaughtExceptionHandler(
+      () => {
+        throw new Error("stdout closed");
+      },
+      (e) => events.push(e),
+      (code) => exits.push(code),
+    );
+    assert.doesNotThrow(() => handler(new Error("boom")));
+    assert.equal(events.length, 1);
+    assert.deepEqual(exits, [1]);
+  });
+
   it("registers a listener and the disposer removes it", () => {
     const before = process.listenerCount("uncaughtException");
     const dispose = installUncaughtExceptionGuard(() => {}, () => {});

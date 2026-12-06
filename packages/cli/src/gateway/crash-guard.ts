@@ -63,6 +63,18 @@ export function scrubForAudit(text: string): string {
 }
 
 /**
+ * Log without letting the logger become the failure: a closed stdout makes
+ * console.log throw, and a throw here would skip the record and the exit.
+ */
+function logSafely(log: (msg: string) => void, msg: string): void {
+  try {
+    log(msg);
+  } catch {
+    /* nowhere left to report it */
+  }
+}
+
+/**
  * Record the failure on the event stream, never letting the recording itself
  * become a second failure. The audit write is best-effort by design
  * (see appendJsonl), but a caller-supplied emitter may throw, and neither
@@ -76,7 +88,7 @@ function recordSafely(
   try {
     emit(event);
   } catch (err) {
-    log(`[crash-guard] failed to record ${event.type}: ${describeRejection(err)}`);
+    logSafely(log, `[crash-guard] failed to record ${event.type}: ${describeRejection(err)}`);
   }
 }
 
@@ -94,7 +106,7 @@ export function makeRejectionHandler(
 ): (reason: unknown) => void {
   return (reason: unknown): void => {
     const description = describeRejection(reason);
-    log(`[unhandledRejection] survived (gateway not crashing): ${description}`);
+    logSafely(log, `[unhandledRejection] survived (gateway not crashing): ${description}`);
     recordSafely(
       emit,
       {
@@ -125,7 +137,7 @@ export function makeUncaughtExceptionHandler(
 ): (err: unknown) => void {
   return (err: unknown): void => {
     const description = describeRejection(err);
-    log(`[uncaughtException] FATAL — exiting for supervisor restart: ${description}`);
+    logSafely(log, `[uncaughtException] FATAL — exiting for supervisor restart: ${description}`);
     // Scrub BEFORE truncating: redaction can only shorten, so a scrubbed
     // stack still fits the bound, whereas truncating first could cut a secret
     // mid-token and leave a recognisable prefix behind.
