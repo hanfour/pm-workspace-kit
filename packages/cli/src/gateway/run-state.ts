@@ -106,18 +106,6 @@ export function readGatewayRunStateRaw(): GatewayRunState | undefined {
   return readJsonFile(runStatePath(), isRunState);
 }
 
-/** Raw + liveness-checked via signal 0. undefined if not actually running. */
-export function gatewayLiveRunState(): GatewayRunState | undefined {
-  const raw = readGatewayRunStateRaw();
-  if (!raw) return undefined;
-  try {
-    process.kill(raw.pid, 0);
-    return raw;
-  } catch {
-    return undefined;
-  }
-}
-
 export function serviceLabelValid(label: string): boolean {
   return /^[A-Za-z0-9._-]+$/.test(label);
 }

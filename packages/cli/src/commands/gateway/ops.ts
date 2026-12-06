@@ -10,7 +10,7 @@ import {
   saveGatewayConfig,
 } from "../../gateway/config";
 import { type SecretSource } from "../../gateway/secret-source";
-import { gatewayRunningPid, runGateway } from "../../gateway";
+import { runningGateway, runGateway } from "../../gateway";
 import { userStats } from "../../gateway/session-store";
 import { findMraWorkspace } from "../../adapters/mra";
 import { buildAuditReport } from "../../gateway/audit";
@@ -345,13 +345,13 @@ export async function initCmd(): Promise<void> {
 
 export async function startCmd(rest: string[] = []): Promise<void> {
   const dryRun = rest.includes("--dry-run");
-  const existing = gatewayRunningPid();
-  if (existing) {
-    println(
-      chalk.yellow(
-        `gateway already running (pid ${existing}). Stop it first or run \`pmk gateway status\`.`,
-      ),
-    );
+  const existing = runningGateway();
+  if (existing.kind === "gateway") {
+    println(chalk.yellow(`gateway already running (pid ${existing.pid}). Stop it first or run \`pmk gateway status\`.`));
+    process.exit(1);
+  }
+  if (existing.kind === "unknown") {
+    println(chalk.yellow(`could not confirm whether a gateway runs (${existing.reason}); not starting a second one. Run \`pmk gateway status\`.`));
     process.exit(1);
   }
   try {

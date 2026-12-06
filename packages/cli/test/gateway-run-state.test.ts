@@ -6,7 +6,6 @@ import * as path from "node:path";
 import {
   writeRunState,
   readGatewayRunStateRaw,
-  gatewayLiveRunState,
   installedPlist,
   serviceLabelValid,
   runningRelease,
@@ -39,15 +38,9 @@ describe("gateway run-state", () => {
     assert.equal(raw?.supervised, null);
   });
 
-  it("readRaw returns a STALE entry (dead pid) verbatim; live returns undefined", () => {
+  it("readRaw returns a STALE entry (dead pid) verbatim", () => {
     writeRunState({ pid: 2_000_000_000, startedAt: 1, phase: "ready", supervised: null });
     assert.ok(readGatewayRunStateRaw(), "raw still returns the stale row");
-    assert.equal(gatewayLiveRunState(), undefined, "live rejects a dead pid");
-  });
-
-  it("live returns the row when pid is alive (this process)", () => {
-    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: null });
-    assert.equal(gatewayLiveRunState()?.pid, process.pid);
   });
 
   it("installedPlist undefined when no plist; serviceLabelValid guards the label", () => {
