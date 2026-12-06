@@ -39,17 +39,24 @@ const DEFAULT_LIMITS: SetupLimits = { requestMs: 10_000, totalMs: 30_000 };
 
 type Answer<T> = { ok: true; value: T } | { ok: false; reason: string };
 
-/** Calls that share one deadline; each also stops at `requestMs`. Never rejects. */
+/**
+ * Calls that share one deadline; each also stops at `requestMs`. A call past
+ * its wait is aborted, so it sends no further request. Never rejects.
+ */
 function budget(limits: SetupLimits) {
   const deadline = Date.now() + limits.totalMs;
-  return async <T>(call: () => Promise<T>): Promise<Answer<T>> => {
+  return async <T>(call: (signal: AbortSignal) => Promise<T>): Promise<Answer<T>> => {
     const wait = Math.min(limits.requestMs, deadline - Date.now());
     if (wait <= 0) return { ok: false, reason: "timeout" };
+    const stop = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<Answer<T>>((resolve) => {
-      timer = setTimeout(() => resolve({ ok: false, reason: "timeout" }), wait);
+      timer = setTimeout(() => {
+        stop.abort();
+        resolve({ ok: false, reason: "timeout" });
+      }, wait);
     });
-    const answer = (async (): Promise<Answer<T>> => ({ ok: true, value: await call() }))().catch(
+    const answer = (async (): Promise<Answer<T>> => ({ ok: true, value: await call(stop.signal) }))().catch(
       (err: unknown): Answer<T> => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }),
     );
     try {
@@ -83,7 +90,7 @@ async function slackItems(ctx: DoctorContext, listed: readonly ThreadChannel[], 
   }
   const botName = auth?.user ?? "pmk";
   for (const { channel, project } of listed) {
-    const read = await ask(() => ctx.runners.knowledgeReadCheck(token, channel));
+    const read = await ask((signal) => ctx.runners.knowledgeReadCheck(token, channel, signal));
     if (!read.ok) {
       items.push(`channel ${channel} (project ${project}): not checked: ${read.reason}`);
       continue;

@@ -42,11 +42,14 @@ export interface KnowledgeWebClient {
 
 /**
  * Rate limits come back to the caller instead of being retried inside the
- * client, so the reader can bound the wait and record it per page.
+ * client, so the reader can bound the wait and record it per page. Each
+ * attempt stops after 10 s, so a stalled request cannot keep an admin
+ * command from answering.
  */
 export function createKnowledgeWebClient(botToken: string): KnowledgeWebClient {
   return new WebClient(botToken, {
     rejectRateLimitedCalls: true,
+    timeout: 10_000,
     retryConfig: { retries: 2 },
   }) as unknown as KnowledgeWebClient;
 }

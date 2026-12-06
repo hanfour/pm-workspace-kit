@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { useIsolatedHome } from "./helpers/isolated-home";
-import { buildDoctorContext, formatDoctorReport, runDoctor, type DoctorRunners } from "../src/gateway/doctor";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import { buildDoctorContext, DOCTOR_SLACK_LIMITS, formatDoctorReport, runDoctor, type DoctorRunners } from "../src/gateway/doctor";
+import { checkChannelReadable } from "../src/gateway/knowledge-threads/read-check";
+import type { KnowledgeWebClient } from "../src/gateway/knowledge-threads/slack-api";
 import { DEFAULT_CHECKS, setupCheck } from "../src/gateway/doctor-checks";
 
 const home = useIsolatedHome("pmk-doctor-setup-");
@@ -142,5 +146,61 @@ describe("doctor setup section", () => {
     assert.match(text, /\[WARN\] setup — \d+ settings? waits? on you/);
     assert.match(text, /\n {8}- channel C0999ZZZZ \(project acme-ads\): /);
     assert.match(text, /\n {8}- Slack refused the bot token \(invalid_auth\)/);
+  });
+
+  it("issues no Slack request once the section's budget is spent", { timeout: 5_000 }, async () => {
+    const issued: Array<{ method: string; at: number }> = [];
+    const latest = { ts: "1700000000.000100", thread_ts: "1700000000.000100", reply_count: 1 };
+    const client = {
+      auth: { test: async () => ({ ok: true }) },
+      conversations: {
+        history: async () => {
+          issued.push({ method: "history", at: Date.now() });
+          await new Promise((r) => setTimeout(r, 200));
+          return { ok: true, messages: [latest] };
+        },
+        replies: async () => {
+          issued.push({ method: "replies", at: Date.now() });
+          return { ok: true, messages: [latest] };
+        },
+      },
+    } as unknown as KnowledgeWebClient;
+    const { ctx } = ctxWith(listed, {
+      knowledgeReadCheck: (_t, channel, signal) => checkChannelReadable(client, channel, signal),
+    });
+    const started = Date.now();
+    const r = await setupCheck(ctx, { requestMs: 1_000, totalMs: 50 });
+    const budgetEnd = started + 50;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(r.items, [
+      "channel C0999ZZZZ (project acme-ads): not checked: timeout",
+      "channel C0123ABCD (project acme-ads): not checked: timeout",
+      "mra workspace /work/mra: not checked: timeout",
+    ]);
+    assert.deepEqual(issued.map((c) => c.method), ["history"], "the read check that was cut off sends nothing more");
+    assert.ok(issued.every((c) => c.at <= budgetEnd), JSON.stringify(issued));
+  });
+
+  it("the doctor's Slack client gives up on a server that never answers", { timeout: 20_000 }, async () => {
+    const requests: string[] = [];
+    const server = http.createServer((req) => { requests.push(req.url ?? ""); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const ctx = buildDoctorContext({ home: home.dir(), slackApiUrl: `http://127.0.0.1:${port}/api/` });
+      const started = Date.now();
+      const [auth, read] = await Promise.all([
+        ctx.runners.slackBotAuth("xoxb-test"),
+        ctx.runners.knowledgeReadCheck("xoxb-test", "C0123ABCD"),
+      ]);
+      assert.equal(auth.ok, false);
+      assert.equal(read.ok, false);
+      assert.ok(Date.now() - started < DOCTOR_SLACK_LIMITS.worstMs + 1_000, `took ${Date.now() - started} ms`);
+      assert.ok(DOCTOR_SLACK_LIMITS.worstMs < 10_000, "one call ends before setup's per-request wait");
+      assert.equal(requests.length, 2 * (DOCTOR_SLACK_LIMITS.retries + 1), JSON.stringify(requests));
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
