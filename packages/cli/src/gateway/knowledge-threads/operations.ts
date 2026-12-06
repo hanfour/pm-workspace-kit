@@ -6,7 +6,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, forgetCapture, hasStoredText, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
+import { buildCapture, forgetCapture, hasStoredFiles, hasStoredText, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -291,13 +291,19 @@ export async function captureLinks(
  * The thread a link names. A link with thread_ts names it, and so does a bare
  * link with text stored under its ts, so a thread Slack no longer has can
  * still be forgotten. Only a bare link to a reply needs Slack to name its parent.
+ * A thread_ts that differs from a message ts with files of its own names two
+ * threads, and neither is forgotten.
  */
 async function threadForForget(
   deps: KnowledgeOpsDeps,
   self: BotIdentity,
   ref: ThreadRef,
 ): Promise<{ ok: true; threadTs: string } | { ok: false; step: string }> {
-  if (ref.threadTs) return { ok: true, threadTs: ref.threadTs };
+  if (ref.threadTs) {
+    if (ref.threadTs === ref.ts || !hasStoredFiles(ref.channel, ref.ts)) return { ok: true, threadTs: ref.threadTs };
+    const step = `the link names two threads, ${ref.channel}/${ref.ts} (the linked message) and ${ref.channel}/${ref.threadTs} (its thread_ts); forget each by its own parent link`;
+    return { ok: false, step };
+  }
   if (hasStoredText(ref.channel, ref.ts)) return { ok: true, threadTs: ref.ts };
   const read = await readThread({ client: deps.client, sleep: deps.sleep }, ref.channel, ref.ts, self);
   if (read.kind === "unavailable") return { ok: false, step: operatorStep(read.failure, label(deps, ref.channel), self.name) };

@@ -430,6 +430,43 @@ describe("knowledge links are checked against Slack", () => {
   });
 });
 
+describe("a forget link whose message and thread_ts name different threads", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const threadFile = (ts: string) => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${ts}.json`);
+  const OTHER = "1700000100.000100";
+  const OTHER_LINK = "https://acme.slack.com/archives/C0123ABCD/p1700000100000100";
+  const other = incident.map((m) => ({ ...m, ts: m.ts === PARENT ? OTHER : m.ts.replace("17000000", "17000001"), thread_ts: OTHER }));
+  const both = { threads: { [`C0123ABCD:${PARENT}`]: incident, [`C0123ABCD:${OTHER}`]: other } };
+  const crossed = `${LINK}?thread_ts=${OTHER}&cid=C0123ABCD`;
+  const twoThreads = {
+    ok: false,
+    text: `not forgotten: the link names two threads, C0123ABCD/${PARENT} (the linked message) and C0123ABCD/${OTHER} (its thread_ts); forget each by its own parent link`,
+  };
+
+  it("refuses when both threads are stored, and deletes neither", async () => {
+    writeConfig(listed);
+    await captureLinks(deps(both).d, [LINK, OTHER_LINK]);
+    assert.deepEqual(await forgetLink(deps(both).d, crossed), twoThreads);
+    assert.equal(fs.existsSync(threadFile(PARENT)), true);
+    assert.equal(fs.existsSync(threadFile(OTHER)), true);
+  });
+
+  it("refuses when only the linked message's thread is stored, instead of answering that nothing was captured", async () => {
+    writeConfig(listed);
+    await captureLinks(deps(both).d, [LINK]);
+    assert.deepEqual(await forgetLink(deps(both).d, crossed), twoThreads);
+    assert.equal(fs.existsSync(threadFile(PARENT)), true);
+  });
+
+  it("refuses when the linked message's thread was forgotten before", async () => {
+    writeConfig(listed);
+    await captureLinks(deps(both).d, [LINK, OTHER_LINK]);
+    await forgetLink(deps(both).d, LINK);
+    assert.deepEqual(await forgetLink(deps(both).d, crossed), twoThreads);
+    assert.equal(fs.existsSync(threadFile(OTHER)), true);
+  });
+});
+
 describe("link files", () => {
   it("reads one link per line and skips blanks and # comments", () => {
     assert.deepEqual(parseLinkFile(`# eval set\n${LINK}\n\n  ${REPLY_LINK}   # second\n#${LINK}\n`), [LINK, REPLY_LINK]);

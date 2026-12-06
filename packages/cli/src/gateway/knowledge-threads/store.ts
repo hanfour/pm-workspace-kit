@@ -343,6 +343,12 @@ export function hasStoredText(channel: string, threadTs: string): boolean {
   return copiesOf(threadCaptureFile(channel, threadTs)).length > 0;
 }
 
+/** Whether anything of this thread is on disk: its text in any copy, or the record that it was forgotten. */
+export function hasStoredFiles(channel: string, threadTs: string): boolean {
+  const file = threadCaptureFile(channel, threadTs);
+  return hasStoredText(channel, threadTs) || fs.existsSync(forgottenFile(file)) || fs.existsSync(legacyGenerationFile(file));
+}
+
 /**
  * Record the forget at a new ticket, so no capture that took its ticket
  * earlier writes the thread back, then delete the capture and every copy of
