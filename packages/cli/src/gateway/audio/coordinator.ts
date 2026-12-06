@@ -53,6 +53,11 @@ interface InFlightJob {
   fileId: string;
   channelId: string;
   threadTs: string;
+  /**
+   * Set synchronously right before the final summary post. From then on the
+   * summary may already be on Slack, so a drain must not ask for a retry.
+   */
+  postingSummary: boolean;
 }
 
 export interface AudioCoordinatorDeps {
@@ -123,13 +128,15 @@ export class AudioCoordinator {
       } catch {
         /* best-effort */
       }
-      log(`audio: interrupted ${e.fileId} by shutdown — claim released once the job stops`);
+      log(`audio: interrupted ${e.fileId} by shutdown${e.postingSummary ? " while posting its summary" : ""} — claim released once the job stops`);
       // reply() swallows its own errors, so a notice never rejects.
       notices.push(
         this.reply(
           e.channelId,
           e.threadTs,
-          ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
+          e.postingSummary
+            ? ":warning: 服務重新啟動時，這則音訊的摘要正在貼出，摘要可能已經在本 thread 裡。"
+            : ":warning: 音訊轉錄因服務重新啟動中斷,上線後在本 thread 回 `retry` 重跑。",
         ).then(() => undefined),
       );
     }
@@ -300,6 +307,7 @@ export class AudioCoordinator {
       fileId: file.id,
       channelId: args.channelId,
       threadTs: args.threadTs,
+      postingSummary: false,
     };
     this.inFlight.add(job);
 
@@ -465,6 +473,7 @@ export class AudioCoordinator {
         releaseAudio(file.id);
         return;
       }
+      job.postingSummary = true;
 
       appendGatewayEvent({
         type: "audio.summarized",
