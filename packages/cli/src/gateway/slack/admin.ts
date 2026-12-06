@@ -105,7 +105,7 @@ function failureStep(err: unknown): string {
   if (typeof e.code === "string" && FILE_ERRORS.has(e.code)) {
     return `could not use ${e.path ?? "a file under ~/.pmk"} (${e.code}): check that path, and that ~/.pmk is writable by the gateway's user and has free space, then run it again`;
   }
-  const message = e.message ?? String(err);
+  const message = shareableReason(err);
   return `${message}\n照上面的說明處理後再執行一次；看不出原因時，在主機上執行 \`pmk gateway doctor\`。`;
 }
 

@@ -46,36 +46,82 @@ export interface KnowledgeWebClient {
  * attempt stops after 10 s, so a stalled request cannot keep an admin
  * command from answering.
  */
-export function createKnowledgeWebClient(botToken: string): KnowledgeWebClient {
+export function createKnowledgeWebClient(botToken: string, slackApiUrl?: string): KnowledgeWebClient {
   return new WebClient(botToken, {
     rejectRateLimitedCalls: true,
     timeout: 10_000,
     retryConfig: { retries: 2 },
+    ...(slackApiUrl ? { slackApiUrl } : {}),
   }) as unknown as KnowledgeWebClient;
 }
 
+/**
+ * Every string in a SlackFailure may reach Slack and admin.log: it is a Slack
+ * error code, a scope name, or text written here. The SDK reports a body it
+ * cannot parse as JSON as `data.error`, raw, so it can hold thread text.
+ */
 export type SlackFailure =
   | { kind: "rate_limited"; retryAfterSec: number }
   | { kind: "platform"; error: string; needed?: string }
+  | { kind: "unreadable" }
   | { kind: "other"; error: string };
 
+const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const SCOPES = /^[a-z][a-z0-9_.:,]{0,127}$/;
+const SYSTEM_CODE = /^E[A-Z0-9_]{1,31}$/;
+const UNREADABLE_TEXT = "Slack sent a response that could not be read";
+const LOCAL_DETAIL_LIMIT = 500;
+
+type SdkError = {
+  code?: string;
+  retryAfter?: number;
+  statusCode?: number;
+  original?: { code?: unknown };
+  data?: { error?: unknown; needed?: unknown };
+  message?: string;
+};
+
+export function isSlackSdkError(err: unknown): boolean {
+  const code = (err as SdkError | undefined)?.code;
+  return typeof code === "string" && code.startsWith("slack_webapi_");
+}
+
+function logLocally(what: string, err: unknown): void {
+  const e = err as SdkError | undefined;
+  const raw = typeof e?.data?.error === "string" ? e.data.error : e?.message ?? String(err);
+  console.warn(`[pmk] ${what}: ${raw.slice(0, LOCAL_DETAIL_LIMIT)}`);
+}
+
+function otherFailure(e: SdkError): string {
+  if (e.code === "slack_webapi_http_error" && typeof e.statusCode === "number") return `HTTP ${e.statusCode}`;
+  if (e.code === "slack_webapi_request_error") {
+    const sys = e.original?.code;
+    return typeof sys === "string" && SYSTEM_CODE.test(sys) ? sys : "no answer";
+  }
+  return "unexpected error";
+}
+
 export function classifySlackError(err: unknown): SlackFailure {
-  const e = (err ?? {}) as { code?: string; retryAfter?: number; data?: { error?: string; needed?: string }; message?: string };
+  const e = (err ?? {}) as SdkError;
   if (e.code === "slack_webapi_rate_limited_error") {
     return { kind: "rate_limited", retryAfterSec: typeof e.retryAfter === "number" ? e.retryAfter : 1 };
   }
-  if (e.code === "slack_webapi_platform_error" && typeof e.data?.error === "string") {
-    return {
-      kind: "platform",
-      error: e.data.error,
-      ...(typeof e.data.needed === "string" ? { needed: e.data.needed } : {}),
-    };
+  if (e.code === "slack_webapi_platform_error") {
+    const code = e.data?.error;
+    if (typeof code !== "string" || !ERROR_CODE.test(code)) {
+      logLocally(UNREADABLE_TEXT, err);
+      return { kind: "unreadable" };
+    }
+    const needed = e.data?.needed;
+    return { kind: "platform", error: code, ...(typeof needed === "string" && SCOPES.test(needed) ? { needed } : {}) };
   }
-  return { kind: "other", error: e.message ?? String(err) };
+  logLocally("Slack request failed", err);
+  return { kind: "other", error: otherFailure(e) };
 }
 
 export function describeFailure(f: SlackFailure): string {
   if (f.kind === "rate_limited") return `rate limited (Retry-After ${f.retryAfterSec}s)`;
+  if (f.kind === "unreadable") return UNREADABLE_TEXT;
   return f.error;
 }
 
@@ -88,6 +134,7 @@ const TOKEN_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "to
 export function operatorStep(f: SlackFailure, label: string, botName: string): string {
   if (f.kind === "rate_limited") return "Slack kept rate-limiting the reads; run the command again in a minute";
   if (f.kind === "other") return `the request to Slack failed (${f.error}); check the network and run it again`;
+  if (f.kind === "unreadable") return `${UNREADABLE_TEXT}; run it again; if it repeats, see the \`[pmk]\` warning in the host's console output`;
   switch (f.error) {
     case "not_in_channel":
       return `the bot is not in ${label}: type \`/invite @${botName}\` in that channel`;
