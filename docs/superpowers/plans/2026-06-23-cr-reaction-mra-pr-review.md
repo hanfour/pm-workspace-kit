@@ -15,7 +15,7 @@
 - **Base branch:** `feat/cr-reaction-mra-pr-review` (stacked on `feat/confirmed-problem-to-github-issue`; reuses its real issue-flow infra — `slack/issue.ts`, `issue-candidate.ts`, `adapters/github.ts`, `doctor-checks/github-token.ts`, the `ticket` reaction gate).
 - **Immutability:** never mutate inputs; return new objects (spread). No `console.log` in `src/` — use the injected `onLog`.
 - **No shell:** every subprocess via `spawn`/`execFile` with an **arg array**, never a shell string. `repo`/`project`/`pr` are validated before reaching argv.
-- **Test runner:** `npm run typecheck:test && node --import tsx --test test/*.test.ts`. Single file: `node --import tsx --test test/<name>.test.ts`. Framework: `node:test` (`import { describe, it, beforeEach } from "node:test"`) + `node:assert/strict`.
+- **Test runner:** `npm run typecheck:test && node --import ./test/helpers/safe-home.mjs --import tsx --test test/*.test.ts`. Single file: `npm run test:file -- test/<name>.test.ts`. Framework: `node:test` (`import { describe, it, beforeEach } from "node:test"`) + `node:assert/strict`.
 - **mra `<project>` rule (verified):** must be a plain name (`^[A-Za-z0-9][A-Za-z0-9._-]*$`) inside the workspace, realpath-contained (`project-path.sh:47-66,89-112`). No absolute paths / slashes.
 - **PR-head isolation (ratified "B-便宜版"):** gateway-owned parallel workspace `~/.pmk/review-workspace/`; reviewed repos lazily `git clone --reference <main-clone>`; `.collab/{repos.json,dep-graph.json}` copied from the main workspace; PKB **physically copied** (never symlinked — symlink pollutes source PKB via mra's post-review writeback).
 - **Reviewer safety (ratified):** always force a write-protected strategy (debate/personas — they pass `--disallowedTools`; bare single-pass does not, `review.sh:368-378`); strip secrets/write-tokens from the review subprocess env.
@@ -124,7 +124,7 @@ describe("parsePrRefs", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/pr-ref.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/pr-ref.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/pr-ref'`.
 
 - [ ] **Step 3: Write the implementation**
@@ -175,7 +175,7 @@ export function parsePrRefs(text: string, opts: { cap?: number } = {}): PrRef[] 
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/pr-ref.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/pr-ref.test.ts`
 Expected: PASS (6 tests).
 
 - [ ] **Step 5: Commit**
@@ -222,7 +222,7 @@ describe("review.* events", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: FAIL — TS type error (`"review.posted"` not in union) at `typecheck:test`, or runtime if `appendGatewayEvent` validates type against `VALID_TYPES`.
 
 - [ ] **Step 3: Add the interfaces + union members** (in `events.ts`, near the other event interfaces)
@@ -270,7 +270,7 @@ Then extend the union (the existing `export type GatewayEvent = | MraAskEndEvent
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -319,7 +319,7 @@ describe("resolveReviewConfig", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/review-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-config.test.ts`
 Expected: FAIL — `resolveReviewConfig` not exported.
 
 - [ ] **Step 3: Add the type + resolver to `config.ts`**
@@ -350,7 +350,7 @@ Add the optional field to `GatewayConfig` (beside `github?`): `review?: Partial<
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/review-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-config.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -433,7 +433,7 @@ describe("review-claim", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/review-claim.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-claim.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Write the implementation** (match `issue-candidate.ts`'s `gatewayDir()` base; honor `PMK_HOME` like the rest of the gateway storage — confirm the exact base-dir helper used by `issue-candidate.ts` and reuse it)
@@ -532,7 +532,7 @@ function nowIso(): string {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/review-claim.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-claim.test.ts`
 Expected: PASS (4 tests).
 
 - [ ] **Step 5: Commit**
@@ -600,7 +600,7 @@ describe("resolveProjectByRemote", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/mra-review.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/mra-review.test.ts`
 Expected: FAIL — `resolveProjectByRemote` not exported.
 
 - [ ] **Step 3: Implement in `mra.ts`** (reuse the existing slug-parse style from `github.ts::resolveRepoSlug`; `execFileSync` is already imported)
@@ -657,7 +657,7 @@ function normalizeSlug(s: string): string {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/mra-review.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/mra-review.test.ts`
 Expected: PASS (3 tests).
 
 - [ ] **Step 5: Commit**
@@ -704,7 +704,7 @@ describe("github review helper argv", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/github-review-helpers.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-review-helpers.test.ts`
 Expected: FAIL — builders not exported.
 
 - [ ] **Step 3: Implement in `github.ts`** (export the argv builders for testability, then the async wrappers mirroring `repoVisibility`)
@@ -749,7 +749,7 @@ export async function getPrHead(args: { slug: string; pr: number; token?: string
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/github-review-helpers.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-review-helpers.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -798,7 +798,7 @@ describe("review argv + stdout parse", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/mra-review.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/mra-review.test.ts`
 Expected: FAIL — exports missing.
 
 - [ ] **Step 3: Implement in `mra.ts`** (reuse the `findMraBinary`/spawn/line-buffer machinery already present for `runMraAsk`)
@@ -859,7 +859,7 @@ export async function runMraReview(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/mra-review.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/mra-review.test.ts`
 Expected: PASS. (If the spike's real stdout differs, update `parseReviewStdout` regex + the test sample together.)
 
 - [ ] **Step 5: Commit**
@@ -966,7 +966,7 @@ describe("prepareReviewClone", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/review-workspace.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-workspace.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement** `review-workspace.ts`
@@ -1042,7 +1042,7 @@ export async function prepareReviewClone(args: {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/review-workspace.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-workspace.test.ts`
 Expected: PASS (2 tests).
 
 - [ ] **Step 5: Commit**
@@ -1156,7 +1156,7 @@ describe("ReviewCoordinator.fromReaction", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/review-coordinator.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-coordinator.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement** `slack/review.ts` (orchestration mirrors `issue.ts`: load → guard → claim → act → finalize/release; per-PR loop, fail-soft)
@@ -1320,7 +1320,7 @@ export function reviewWorkspaceDir(): string {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/review-coordinator.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/review-coordinator.test.ts`
 Expected: PASS (4 tests).
 
 - [ ] **Step 5: Commit**
@@ -1366,7 +1366,7 @@ it("cr reaction on a user message routes to ReviewCoordinator", async () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/slack-adapter.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/slack-adapter.test.ts`
 Expected: FAIL — `cr` is dropped by the gate (no post), or `ReviewCoordinator` not wired.
 
 - [ ] **Step 3: Instantiate the coordinator** (in the constructor, mirroring `this.issue = new IssueCoordinator({...})` at ~line 284)
@@ -1423,7 +1423,7 @@ this.review = new ReviewCoordinator({
 
 - [ ] **Step 6: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/slack-adapter.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/slack-adapter.test.ts`
 Expected: PASS.
 
 - [ ] **Step 7: Run the full suite**
@@ -1466,7 +1466,7 @@ it("review doctor: disabled → pass with 'off'", async () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-doctor.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-doctor.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement** `doctor-checks/review.ts` (conform to `DoctorCheck`; mirror `github-token.ts`'s shape)
@@ -1515,7 +1515,7 @@ export const reviewDoctorCheck: DoctorCheck = async (
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-doctor.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-doctor.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**

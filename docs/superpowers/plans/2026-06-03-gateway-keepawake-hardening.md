@@ -28,7 +28,7 @@ Spec: `docs/superpowers/specs/2026-06-03-gateway-keepawake-hardening-design.md`.
 | `packages/cli/test/socket-logger.test.ts` (new) | Unit C tests. |
 | `packages/cli/test/socket-watchdog.test.ts` (new) | Watchdog state-machine tests. |
 
-Test runner: `cd packages/cli && node --import tsx --test test/<file>.test.ts` for a single file; `npm test` for the full suite (typecheck + all).
+Test runner: `cd packages/cli && npm run test:file -- test/<file>.test.ts` for a single file; `npm test` for the full suite (typecheck + all).
 
 Constants live with their unit: window/threshold/unstable in `socket-health.ts`; the watchdog timing constants (`REUNHEALTHY_ATTEMPTS`, `STABLE_CONNECTED_RESET_MS`, `WATCHDOG_RECONNECT_TIMEOUT_MS`, `WATCHDOG_ALERT_TIMEOUT_MS`, `WATCHDOG_INTERVAL_MS`) in `socket-watchdog.ts`; the default caffeinate flags in `keep-awake.ts`.
 
@@ -108,7 +108,7 @@ describe("SocketHealth", () => {
 
 - [ ] **Step 2: Run the test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-health.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-health.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/socket-health'`.
 
 - [ ] **Step 3: Implement `socket-health.ts`**
@@ -205,7 +205,7 @@ export class SocketHealth {
 
 - [ ] **Step 4: Run the test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-health.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-health.test.ts`
 Expected: PASS (5 tests).
 
 - [ ] **Step 5: Commit**
@@ -299,7 +299,7 @@ describe("startKeepAwake", () => {
 
 - [ ] **Step 2: Run the test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/keep-awake.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/keep-awake.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement `keep-awake.ts`**
@@ -381,7 +381,7 @@ export function startKeepAwake(deps: KeepAwakeDeps = {}): KeepAwakeHandle {
 
 - [ ] **Step 4: Run the test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/keep-awake.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/keep-awake.test.ts`
 Expected: PASS (5 tests).
 
 - [ ] **Step 5: Wire into `runGateway`**
@@ -410,7 +410,7 @@ In the start-error `catch` block, after `hb.stop();` (~line 147), add:
 
 - [ ] **Step 6: Verify build + run the keep-awake test again**
 
-Run: `cd packages/cli && npx tsc --noEmit -p tsconfig.json && node --import tsx --test test/keep-awake.test.ts`
+Run: `cd packages/cli && npx tsc --noEmit -p tsconfig.json && npm run test:file -- test/keep-awake.test.ts`
 Expected: tsc exit 0; PASS.
 
 - [ ] **Step 7: Commit**
@@ -485,7 +485,7 @@ describe("createPongTapLogger", () => {
 
 - [ ] **Step 2: Run the test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-logger.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-logger.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement `socket-logger.ts`**
@@ -524,7 +524,7 @@ export function createPongTapLogger(onPongTimeout: () => void, base?: Logger): L
 
 - [ ] **Step 4: Run the test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-logger.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-logger.test.ts`
 Expected: PASS (3 tests).
 
 - [ ] **Step 5: Commit**
@@ -599,7 +599,7 @@ describe("PresenceBroadcaster.watchdogTerminate", () => {
 
 - [ ] **Step 2: Run the test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-watchdog-alert.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-watchdog-alert.test.ts`
 Expected: FAIL — `watchdogTerminate is not a function`.
 
 - [ ] **Step 3: Implement `watchdogTerminate` on `PresenceBroadcaster`**
@@ -649,7 +649,7 @@ In `packages/cli/src/gateway/slack/presence.ts`, add this method to the `Presenc
 
 - [ ] **Step 4: Run the test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-watchdog-alert.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-watchdog-alert.test.ts`
 Expected: PASS (3 tests).
 
 - [ ] **Step 5: Commit**
@@ -778,7 +778,7 @@ describe("SocketWatchdog", () => {
 
 - [ ] **Step 2: Run the test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-watchdog.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-watchdog.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement `socket-watchdog.ts`**
@@ -910,7 +910,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 
 - [ ] **Step 4: Run the test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/socket-watchdog.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/socket-watchdog.test.ts`
 Expected: PASS (6 tests).
 
 - [ ] **Step 5: Commit**

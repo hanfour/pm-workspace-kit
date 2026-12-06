@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Test command (from `packages/cli/`): `npm test` — runs `npm run typecheck:test && node --import tsx --test test/*.test.ts`. Single file: `node --import tsx --test test/<name>.test.ts`. Single test: add `--test-name-pattern "<substring>"`.
+- Test command (from `packages/cli/`): `npm test` — runs `npm run typecheck:test && node --import ./test/helpers/safe-home.mjs --import tsx --test test/*.test.ts`. Single file: `npm run test:file -- test/<name>.test.ts`. Single test: add `--test-name-pattern "<substring>"` before the file.
 - Never mutate: build new objects/arrays (spread, `map`/`filter`), never modify in place.
 - No `console.log` in production code.
 - `approvalProtectionReady` in `packages/cli/src/adapters/github.ts` must not change. Its five existing tests (`test/github-review-helpers.test.ts:35,56,70,84,95`) must stay green and unmodified.
@@ -89,7 +89,7 @@ describe("findProtectionExemption", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run (from `packages/cli/`): `node --import tsx --test test/review-protection-exemption.test.ts`
+Run (from `packages/cli/`): `npm run test:file -- test/review-protection-exemption.test.ts`
 Expected: FAIL — `findProtectionExemption` is not exported from `review-policy.ts`.
 
 - [ ] **Step 3: Add the types to `config.ts`**
@@ -200,7 +200,7 @@ export function findProtectionExemption(
 
 - [ ] **Step 7: Run the test to verify it passes**
 
-Run: `node --import tsx --test test/review-protection-exemption.test.ts`
+Run: `npm run test:file -- test/review-protection-exemption.test.ts`
 Expected: PASS — 4 tests.
 
 - [ ] **Step 8: Write the failing config-validation tests**
@@ -262,7 +262,7 @@ Append to the same file. These pin the fail-safe direction:
 
 - [ ] **Step 10: Run the config tests to verify they pass**
 
-Run: `node --import tsx --test test/review-config.test.ts`
+Run: `npm run test:file -- test/review-config.test.ts`
 Expected: PASS — the four new tests plus every pre-existing test in the file.
 
 - [ ] **Step 11: Typecheck and run the full suite**
@@ -349,7 +349,7 @@ describe("adminReview approval toggle", () => {
 
 - [ ] **Step 3: Run the test to verify it fails**
 
-Run: `node --import tsx --test test/admin-review.test.ts --test-name-pattern "preserves protectionExemptions"`
+Run: `npm run test:file -- --test-name-pattern "preserves protectionExemptions" test/admin-review.test.ts`
 Expected: FAIL — `protectionExemptions` is `undefined` after the cycle, because `:79` replaced the object.
 
 - [ ] **Step 4: Fix the clobber**
@@ -367,7 +367,7 @@ Replace `admin-review.ts:79`:
 
 - [ ] **Step 5: Run the test to verify it passes**
 
-Run: `node --import tsx --test test/admin-review.test.ts --test-name-pattern "preserves protectionExemptions"`
+Run: `npm run test:file -- --test-name-pattern "preserves protectionExemptions" test/admin-review.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Fix the two copy strings that now overstate the guarantee**
@@ -577,7 +577,7 @@ This pins the property the architecture claims for free. Note what is actually b
 
 - [ ] **Step 5: Run the four tests to verify they fail**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts --test-name-pattern "exempt"`
+Run: `npm run test:file -- --test-name-pattern "exempt" test/review-coordinator.test.ts`
 Expected: FAIL — the first throws `repository protection is not approval-ready`; the third finds no `豁免已不再需要`. (The Step 4 lock test may already pass: the lock is field-agnostic and pre-existing. That is the point — it documents the property rather than adding it.)
 
 - [ ] **Step 6: Import the lookup in `review.ts`**
@@ -618,7 +618,7 @@ import { AUTOMATIC_APPROVAL_RELEASE_READY, effectiveMraReviewStrategy, findProte
 
 - [ ] **Step 9: Run the tests to verify they pass**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts`
+Run: `npm run test:file -- test/review-coordinator.test.ts`
 Expected: PASS — the three new tests plus every pre-existing test, including "publishes a real approval end-to-end when policy allows (#90 veto lifted)" (its `gw()` default `approvalProtectionReady: async () => true` and empty exemption list keep it on the unchanged path).
 
 - [ ] **Step 10: Amend the policy comment**
@@ -707,7 +707,7 @@ Append inside `describe("ReviewCoordinator.confirmApproveInThread", …)` in `pa
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts --test-name-pattern "audit log"`
+Run: `npm run test:file -- --test-name-pattern "audit log" test/review-coordinator.test.ts`
 Expected: FAIL — `approvals.length` is `0`.
 
 - [ ] **Step 3: Add the event interface to `events.ts`**
@@ -763,7 +763,7 @@ In `publishApprovalReservation`, insert between the post-POST staleness check an
 
 - [ ] **Step 5: Run the test to verify it passes**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts --test-name-pattern "audit log"`
+Run: `npm run test:file -- --test-name-pattern "audit log" test/review-coordinator.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Run the full suite**
@@ -873,7 +873,7 @@ describe("doctor — review protection exemptions", () => {
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `node --import tsx --test test/gateway-doctor.test.ts --test-name-pattern "exemption"`
+Run: `npm run test:file -- --test-name-pattern "exemption" test/gateway-doctor.test.ts`
 Expected: FAIL — the message has no exemption text.
 
 - [ ] **Step 3: Add the raw drop-count helper to `doctor-checks/review.ts`**
@@ -927,7 +927,7 @@ Then extend `detail` (`review.ts:43`) by appending:
 
 - [ ] **Step 5: Run to verify they pass**
 
-Run: `node --import tsx --test test/gateway-doctor.test.ts --test-name-pattern "exemption"`
+Run: `npm run test:file -- --test-name-pattern "exemption" test/gateway-doctor.test.ts`
 Expected: PASS — 3 tests.
 
 - [ ] **Step 6: Run the full suite**
@@ -991,7 +991,7 @@ Append inside the existing `describe("review/approve result text (pure)", …)` 
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts --test-name-pattern "reviewResultText"`
+Run: `npm run test:file -- --test-name-pattern "reviewResultText" test/review-coordinator.test.ts`
 Expected: FAIL — no `已列入 protection 豁免清單` in the output.
 
 - [ ] **Step 3: Add the parameter in `review-messages.ts`**
@@ -1043,7 +1043,7 @@ Replace `review.ts:1004-1006`:
 
 - [ ] **Step 5: Run to verify they pass**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts`
+Run: `npm run test:file -- test/review-coordinator.test.ts`
 Expected: PASS — the two new tests plus every pre-existing `reviewResultText` test (the new parameter defaults to `false`, so the old three- and four-argument calls are unaffected).
 
 - [ ] **Step 6: Run the full suite**

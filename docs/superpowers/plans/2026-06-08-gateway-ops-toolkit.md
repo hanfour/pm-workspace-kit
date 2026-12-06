@@ -9,7 +9,7 @@
 **Tech Stack:** TypeScript, Node `node:test` + `node:assert/strict`, `node:child_process` (`execFile`/`spawn`), launchd (`launchctl`).
 
 **Spec:** `docs/superpowers/specs/2026-06-08-gateway-ops-toolkit-design.md`.
-**Run tests:** `cd packages/cli && npm test` (typecheck:test then suite). Single file: `node --import tsx --test test/<f>.test.ts`.
+**Run tests:** `cd packages/cli && npm test` (typecheck:test then suite). Single file: `npm run test:file -- test/<f>.test.ts`.
 
 ---
 
@@ -95,7 +95,7 @@ describe("gateway run-state", () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-run-state.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-run-state.test.ts`
 Expected: FAIL — cannot find module `../src/gateway/run-state`.
 
 - [ ] **Step 3: Implement `run-state.ts`**
@@ -199,7 +199,7 @@ export function loadedService(label = SERVICE_LABEL): boolean {
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-run-state.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-run-state.test.ts`
 Expected: PASS (4 tests). (`loadedService` is not unit-tested here — it shells to launchctl; covered behaviorally in T6 with a mock.)
 
 - [ ] **Step 5: Wire phase into `runGateway`** — in `src/gateway/index.ts`:
@@ -297,7 +297,7 @@ describe("verdict", () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-health-verdict.test.ts` → FAIL (module missing).
+Run: `cd packages/cli && npm run test:file -- test/gateway-health-verdict.test.ts` → FAIL (module missing).
 
 - [ ] **Step 3: Implement**
 
@@ -351,7 +351,7 @@ export function verdict(input: VerdictInput): Verdict {
 }
 ```
 
-- [ ] **Step 4: Run to verify it passes** → `node --import tsx --test test/gateway-health-verdict.test.ts` PASS.
+- [ ] **Step 4: Run to verify it passes** → `npm run test:file -- test/gateway-health-verdict.test.ts` PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -389,7 +389,7 @@ describe("SocketHealth.snapshot", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails** → `node --import tsx --test test/gateway-socket-snapshot.test.ts` FAIL (`snapshot` not a function).
+- [ ] **Step 2: Run to verify it fails** → `npm run test:file -- test/gateway-socket-snapshot.test.ts` FAIL (`snapshot` not a function).
 
 - [ ] **Step 3: Implement**
 
@@ -442,7 +442,7 @@ Add a public read after the constructor:
 
 (Read `socket-watchdog.ts` first to place the `flaps++/reconnects++` at the exact reconnect-start site — search for `this.deps.reconnect(`.)
 
-- [ ] **Step 4: Run to verify it passes** → `node --import tsx --test test/gateway-socket-snapshot.test.ts` PASS; `npm test` green (existing watchdog tests unaffected — counters are additive).
+- [ ] **Step 4: Run to verify it passes** → `npm run test:file -- test/gateway-socket-snapshot.test.ts` PASS; `npm test` green (existing watchdog tests unaffected — counters are additive).
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -560,7 +560,7 @@ function isPidAlive(pid: number): boolean {
 
   Rewrite `statusCmd()` body to: `const r = buildStatusReport(Date.now()); println(chalk.bold("\npmk gateway status")); println(r.text);` (drop the old `loadGatewayConfig()` / `hasValidSlackTokens` lines — auth belongs in `doctor`).
 
-- [ ] **Step 4: Run to verify it passes** → `node --import tsx --test test/gateway-ops.test.ts` PASS; `npm test` green.
+- [ ] **Step 4: Run to verify it passes** → `npm run test:file -- test/gateway-ops.test.ts` PASS; `npm test` green.
 - [ ] **Step 5: Commit**
 
 ```bash
@@ -675,7 +675,7 @@ export async function stopCmd(): Promise<void> { println(await stopCmdImpl()); }
 
   Add to `commands/gateway/index.ts`: import `stopCmd`; `case "stop": return await stopCmd();`.
 
-- [ ] **Step 4: Run to verify it passes** → `node --import tsx --test test/gateway-ops.test.ts` PASS; `npm test` green.
+- [ ] **Step 4: Run to verify it passes** → `npm run test:file -- test/gateway-ops.test.ts` PASS; `npm test` green.
 - [ ] **Step 5: Commit**
 
 ```bash

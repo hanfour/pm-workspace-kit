@@ -57,7 +57,7 @@ describe("ACME_ADS_DEMO_SCRIPT", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/demo/acme-ads-script'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -117,7 +117,7 @@ export function isFinalAnswerText(text: string): boolean {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS (2 tests); tsc 0.
 
 - [ ] **Step 5: Commit**
@@ -213,7 +213,7 @@ describe("runDemo", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/demo/demo-runner'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -295,7 +295,7 @@ export async function runDemo(deps: RunDemoDeps): Promise<DemoTranscript> {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS (predicate + script + matchTurnEvent + 4 runDemo cases); tsc 0.
 
 - [ ] **Step 5: Commit**
@@ -339,7 +339,7 @@ describe("renderTranscript", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts`
 Expected: FAIL — `renderTranscript` not exported from `../src/commands/demo`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -512,7 +512,7 @@ program
 
 - [ ] **Step 4: Run tests + typecheck + manual dry-run smoke**
 
-Run: `cd packages/cli && node --import tsx --test test/demo-runner.test.ts && npm run typecheck:test && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/demo-runner.test.ts && npm run typecheck:test && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS; both tsc 0.
 Manual (no token needed for these): `npx tsx src/index.ts demo seed` then `npx tsx src/index.ts demo unseed` print the seed/unseed lines and exit 0. `npx tsx src/index.ts demo run` (no env) exits 1 with a clear preflight message (gateway / channel / token). Do NOT attempt a real posting run here (needs a real xoxp token + a demo channel).
 

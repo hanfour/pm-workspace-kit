@@ -30,7 +30,7 @@
 - `packages/cli/src/gateway/doctor.ts` — `github-token` check + stale-claim + public-repo warnings.
 - `packages/cli/test/harness/slack-fakes.ts` — add `chat.getPermalink` to `FakeWebClient`; allow injecting fake github deps.
 
-**Conventions (apply everywhere):** import from src with NO `.js` extension; tests use `import { describe, it, beforeEach, afterEach } from "node:test"` + `import * as assert from "node:assert/strict"`; redirect `~/.pmk` by setting `process.env.HOME` to a `fs.mkdtempSync` dir; run a single test file with `node --import tsx --test test/<name>.test.ts`.
+**Conventions (apply everywhere):** import from src with NO `.js` extension; tests use `import { describe, it, beforeEach, afterEach } from "node:test"` + `import * as assert from "node:assert/strict"`; redirect `~/.pmk` by setting `process.env.HOME` to a `fs.mkdtempSync` dir; run a single test file with `npm run test:file -- test/<name>.test.ts`.
 
 ---
 
@@ -116,7 +116,7 @@ describe("resolveRepoSlug", () => {
 
 - [ ] **Step 2: Run tests, verify they fail**
 
-Run: `cd packages/cli && node --import tsx --test test/github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github.test.ts`
 Expected: FAIL — `Cannot find module '../src/adapters/github'`.
 
 - [ ] **Step 3: Implement `github.ts` (validation + slug + exec seam)**
@@ -238,7 +238,7 @@ export async function resolveRepoSlug(
 
 - [ ] **Step 4: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github.test.ts`
 Expected: PASS (path validation + slug parsing suites green).
 
 - [ ] **Step 5: Write failing tests for `repoVisibility` + `createIssue` (no-leak)**
@@ -299,7 +299,7 @@ describe("createIssue", () => {
 
 - [ ] **Step 6: Run tests, verify they fail**
 
-Run: `cd packages/cli && node --import tsx --test test/github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github.test.ts`
 Expected: FAIL — `repoVisibility`/`createIssue` are not exported yet.
 
 - [ ] **Step 7: Implement `repoVisibility`, `createIssue`, `githubDoctor`**
@@ -375,7 +375,7 @@ export async function githubDoctor(
 
 - [ ] **Step 8: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github.test.ts`
 Expected: PASS (all github suites). Then `npm run typecheck:test` from `packages/cli` — expect no errors.
 
 - [ ] **Step 9: Commit**
@@ -427,7 +427,7 @@ describe("github config", () => {
 
 - [ ] **Step 2: Run test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/github-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-config.test.ts`
 Expected: FAIL — `resolveGithubToken` is not exported / `c.github` undefined.
 
 - [ ] **Step 3: Add the `github` field to `GatewayConfig`**
@@ -495,7 +495,7 @@ Also update `RawGatewayConfig` if needed — since `RawGatewayConfig extends Omi
 
 - [ ] **Step 6: Run test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/github-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-config.test.ts`
 Expected: PASS. Then `npm run typecheck:test` — no errors.
 
 - [ ] **Step 7: Commit**
@@ -561,7 +561,7 @@ describe("github issue events", () => {
 
 - [ ] **Step 2: Run test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/github-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-events.test.ts`
 Expected: FAIL — TS error: `"github.issue.created"` not assignable to a `GatewayEvent` type (or reader drops them because not in `VALID_TYPES`).
 
 - [ ] **Step 3: Add the two event interfaces**
@@ -609,7 +609,7 @@ In the `VALID_TYPES` set (~line 199), add:
 
 - [ ] **Step 5: Run test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/github-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/github-events.test.ts`
 Expected: PASS. Then `npm run typecheck:test` — no errors.
 
 - [ ] **Step 6: Commit**
@@ -662,7 +662,7 @@ describe("parseEscalate repo hint", () => {
 
 - [ ] **Step 2: Run test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/escalate-parser.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/escalate-parser.test.ts`
 Expected: FAIL — nested test gets `"erporder"`, not `"erp/order"`.
 
 - [ ] **Step 3: Update `safeRepoHint`**
@@ -692,8 +692,8 @@ This drops disallowed chars, collapses `//`, removes a leading `/`, then filters
 
 - [ ] **Step 4: Run test, verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/escalate-parser.test.ts`
-Expected: PASS. Run the existing escalate test too: `node --import tsx --test test/escalate.test.ts` (if present) — expect still green.
+Run: `cd packages/cli && npm run test:file -- test/escalate-parser.test.ts`
+Expected: PASS. Run the existing escalate test too: `npm run test:file -- test/escalate.test.ts` (if present) — expect still green.
 
 - [ ] **Step 5: Commit**
 
@@ -819,7 +819,7 @@ describe("issue-candidate store", () => {
 
 - [ ] **Step 2: Run tests, verify they fail**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-candidate.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-candidate.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/issue-candidate'`.
 
 - [ ] **Step 3: Implement `issue-candidate.ts`**
@@ -999,7 +999,7 @@ export function recoverIssueClaims(
 
 - [ ] **Step 4: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-candidate.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-candidate.test.ts`
 Expected: PASS (all 7 cases). Then `npm run typecheck:test` — no errors.
 
 Note: if `assertSafeSegment` is not exported from `session-store.ts`, it is (recon confirmed `export function assertSafeSegment`). If a future refactor moves it, import from wherever it lives.
@@ -1147,7 +1147,7 @@ describe("escalate writes an issue-candidate", () => {
 
 - [ ] **Step 2: Run test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-escalation.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-escalation.test.ts`
 Expected: FAIL — `escalate()` has no `diagnosis` param (TS error) and writes no candidate.
 
 - [ ] **Step 3: Add `diagnosis` to `escalate()` and capture the anchor ts**
@@ -1263,9 +1263,9 @@ In `packages/cli/src/gateway/slack/free-chat-turn.ts`, move the `const visible =
 
 - [ ] **Step 6: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-escalation.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-escalation.test.ts`
 Expected: PASS (3 cases). Then run the existing escalation suite to confirm no regression:
-`node --import tsx --test test/escalation.test.ts` — expect green. Then `npm run typecheck:test`.
+`npm run test:file -- test/escalation.test.ts` — expect green. Then `npm run typecheck:test`.
 
 - [ ] **Step 7: Commit**
 
@@ -1453,7 +1453,7 @@ describe("🎫 issue flow", () => {
 
 - [ ] **Step 3: Run tests, verify they fail**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-flow.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-flow.test.ts`
 Expected: FAIL — `ticket` reactions are dropped by the gate; no `IssueCoordinator`.
 
 - [ ] **Step 4: Implement `IssueCoordinator`**
@@ -1722,9 +1722,9 @@ Then, after the field reads (`channelId`/`messageTs`/`reactorUserId`, ~line 788)
 
 - [ ] **Step 7: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/issue-flow.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/issue-flow.test.ts`
 Expected: PASS (8 cases). Then run the existing reaction suite to confirm the gate change didn't break approvals:
-`node --import tsx --test test/slack-adapter.test.ts` — expect green. Then `npm run typecheck:test`.
+`npm run test:file -- test/slack-adapter.test.ts` — expect green. Then `npm run typecheck:test`.
 
 - [ ] **Step 8: Commit**
 
@@ -1801,7 +1801,7 @@ describe("github-token doctor check", () => {
 
 - [ ] **Step 2: Run test, verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/doctor-github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/doctor-github.test.ts`
 Expected: FAIL — `Cannot find module '.../github-token'`.
 
 - [ ] **Step 3: Implement `github-token.ts`**
@@ -1879,7 +1879,7 @@ In `packages/cli/src/gateway/doctor-checks/index.ts`: add `import { githubTokenC
 
 - [ ] **Step 5: Run tests, verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/doctor-github.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/doctor-github.test.ts`
 Expected: PASS. Then run the existing doctor suite (if any, e.g. `test/doctor.test.ts`) — expect green. Then `npm run typecheck:test`.
 
 - [ ] **Step 6: Commit**

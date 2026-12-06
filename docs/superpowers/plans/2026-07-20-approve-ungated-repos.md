@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Test command (from `packages/cli/`): `npm test` — runs `npm run typecheck:test && node --import tsx --test test/*.test.ts`. Single file: `node --import tsx --test test/<name>.test.ts`. Filter: add `--test-name-pattern "<substring>"`. Output uses `ℹ pass N` / `ℹ fail N`. Full suite takes >120s; if a tool backgrounds it, wait rather than assume failure.
+- Test command (from `packages/cli/`): `npm test` — runs `npm run typecheck:test && node --import ./test/helpers/safe-home.mjs --import tsx --test test/*.test.ts`. Single file: `npm run test:file -- test/<name>.test.ts`. Filter: add `--test-name-pattern "<substring>"` before the file. Output uses `ℹ pass N` / `ℹ fail N`. Full suite takes >120s; if a tool backgrounds it, wait rather than assume failure.
 - Baseline before this plan: **1048/1048** cli tests passing.
 - Never mutate: build new objects/arrays (spread), never modify in place.
 - No `console.log` in production code.
@@ -54,7 +54,7 @@ Append inside the existing top-level `describe` in `packages/cli/test/review-con
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `node --import tsx --test test/review-config.test.ts --test-name-pattern "allowWhenNoReviewGate"`
+Run: `npm run test:file -- --test-name-pattern "allowWhenNoReviewGate" test/review-config.test.ts`
 Expected: FAIL — `allowWhenNoReviewGate` is `undefined`, not `false`.
 
 - [ ] **Step 3: Add the field to `ApprovalConfig`**
@@ -132,7 +132,7 @@ In `resolveReviewConfig`, the approval block currently ends with the `protection
 
 - [ ] **Step 6: Run to verify it passes**
 
-Run: `node --import tsx --test test/review-config.test.ts`
+Run: `npm run test:file -- test/review-config.test.ts`
 Expected: PASS — the two new tests plus every pre-existing test in the file.
 
 - [ ] **Step 7: Typecheck + commit**
@@ -206,7 +206,7 @@ describe("reviewGateStatus (three-state review-gate probe)", () => {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `node --import tsx --test test/github-review-helpers.test.ts --test-name-pattern "reviewGateStatus"`
+Run: `npm run test:file -- --test-name-pattern "reviewGateStatus" test/github-review-helpers.test.ts`
 Expected: FAIL — `reviewGateStatus`/`buildGhArgs_getReviewGate` are not exported.
 
 - [ ] **Step 3: Add the builder + probe to `github.ts`**
@@ -286,7 +286,7 @@ In `review-coordinator.test.ts`, the `gw()` helper defaults include `approvalPro
 
 - [ ] **Step 6: Run to verify it passes**
 
-Run: `node --import tsx --test test/github-review-helpers.test.ts`
+Run: `npm run test:file -- test/github-review-helpers.test.ts`
 Expected: PASS — the 6 new tests plus the pre-existing ones (the 5 `approvalProtectionReady` tests unchanged).
 
 - [ ] **Step 7: Typecheck + commit**
@@ -447,7 +447,7 @@ The existing test "records every real approval in the audit log, flagging the ac
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts --test-name-pattern "ungated|approvalBasis|audit log"`
+Run: `npm run test:file -- --test-name-pattern "ungated|approvalBasis|audit log" test/review-coordinator.test.ts`
 Expected: FAIL — `allowWhenNoReviewGate` has no effect yet; `approvalBasis` is not on the event.
 
 - [ ] **Step 4: Replace `protectionExempt` with `approvalBasis` in `events.ts`**
@@ -528,7 +528,7 @@ Replace the disclosure block (`const approvedLine` through `await this.reply(...
 
 - [ ] **Step 6: Run the tests to verify they pass**
 
-Run: `node --import tsx --test test/review-coordinator.test.ts`
+Run: `npm run test:file -- test/review-coordinator.test.ts`
 Expected: PASS — the 5 new tests, the migrated audit test, and every pre-existing test (the v0.33.0 exempt/obsolete/scoping tests still pass; `gw()`'s `approvalProtectionReady: async () => true` keeps them on the protected path where the probe never runs).
 
 - [ ] **Step 7: Full suite + commit**
@@ -589,7 +589,7 @@ describe("doctor — allowWhenNoReviewGate", () => {
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `node --import tsx --test test/gateway-doctor.test.ts --test-name-pattern "allowWhenNoReviewGate"`
+Run: `npm run test:file -- --test-name-pattern "allowWhenNoReviewGate" test/gateway-doctor.test.ts`
 Expected: FAIL — the message has no `allowWhenNoReviewGate=` text.
 
 - [ ] **Step 3: Report the flag in `doctor-checks/review.ts`**
@@ -612,7 +612,7 @@ Add a warning where the exemption warnings are pushed (after the `dropped` warni
 
 - [ ] **Step 4: Run to verify they pass**
 
-Run: `node --import tsx --test test/gateway-doctor.test.ts --test-name-pattern "allowWhenNoReviewGate"`
+Run: `npm run test:file -- --test-name-pattern "allowWhenNoReviewGate" test/gateway-doctor.test.ts`
 Expected: PASS — 2 tests.
 
 - [ ] **Step 5: Full suite + commit**

@@ -107,7 +107,7 @@ describe("acme-ads-seed", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/acme-ads-seed.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/acme-ads-seed.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/acme-ads-seed'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -289,7 +289,7 @@ export function unseedAcmeAdsAtoms(): AcmeAdsUnseedResult {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/acme-ads-seed.test.ts && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/acme-ads-seed.test.ts && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS (4 tests); tsc exit 0.
 
 - [ ] **Step 5: Commit**

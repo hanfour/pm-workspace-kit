@@ -61,7 +61,7 @@ describe("categoryFor audio", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-registry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-registry.test.ts`
 Expected: FAIL（categoryFor 回 "unsupported"）。
 
 - [ ] **Step 3: 加常數到 types.ts**（接在 `IMAGE_MIMETYPES` 之後）
@@ -100,7 +100,7 @@ export type Category = "text" | "pdf" | "image" | "audio" | "unsupported";
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-registry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-registry.test.ts`
 Expected: PASS
 
 ```bash
@@ -156,7 +156,7 @@ describe("audio.* events round-trip", () => {
 
 - [ ] **Step 3: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-events.test.ts`
 Expected: FAIL（readGatewayEvents 因 VALID_TYPES 不含 audio.* 而丟棄這些行）。
 
 - [ ] **Step 4: 加三個事件**
@@ -173,7 +173,7 @@ Expected: FAIL（readGatewayEvents 因 VALID_TYPES 不含 audio.* 而丟棄這�
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-events.test.ts`
 Expected: PASS
 
 ```bash
@@ -240,7 +240,7 @@ describe("resolveOpenAiKey", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-config.test.ts`
 Expected: FAIL（export 不存在）。
 
 - [ ] **Step 3: 實作（config.ts）**
@@ -287,7 +287,7 @@ export function resolveOpenAiKey(raw?: AudioConfig): string | undefined {
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-config.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-config.test.ts`
 Expected: PASS
 
 ```bash
@@ -334,7 +334,7 @@ describe("probeAudio", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-probe.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-probe.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 spawn.ts**
@@ -402,7 +402,7 @@ export async function probeAudio(
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-probe.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-probe.test.ts`
 Expected: PASS
 
 ```bash
@@ -467,7 +467,7 @@ describe("prepareChunks", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-chunk.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-chunk.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 chunk.ts**
@@ -523,7 +523,7 @@ export async function prepareChunks(inputPath: string, outDir: string, deps: Chu
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-chunk.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-chunk.test.ts`
 Expected: PASS
 
 ```bash
@@ -579,7 +579,7 @@ describe("transcribeFile", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-transcribe-client.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-transcribe-client.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 redact.ts**
@@ -640,7 +640,7 @@ export async function transcribeFile(
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-transcribe-client.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-transcribe-client.test.ts`
 Expected: PASS
 
 ```bash
@@ -703,7 +703,7 @@ describe("transcribeAudio", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-transcribe.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-transcribe.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 transcribe.ts**
@@ -773,7 +773,7 @@ export async function transcribeAudio(inputPath: string, cfg: { apiKey: string; 
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-transcribe.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-transcribe.test.ts`
 Expected: PASS
 
 ```bash
@@ -835,7 +835,7 @@ describe("streamSlackFileToTemp", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-download-stream.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-download-stream.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 確保 isAllowedSlackHost 可 import**
@@ -891,7 +891,7 @@ export async function streamSlackFileToTemp(
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-download-stream.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-download-stream.test.ts`
 Expected: PASS
 
 ```bash
@@ -946,7 +946,7 @@ describe("summarizeMeeting", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-summarize.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-summarize.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 summarize.ts**
@@ -982,7 +982,7 @@ export async function summarizeMeeting(args: {
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-summarize.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-summarize.test.ts`
 Expected: PASS
 
 ```bash
@@ -1036,7 +1036,7 @@ describe("reserveAudioQuota", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-quota.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-quota.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 quota.ts**
@@ -1077,7 +1077,7 @@ export function reserveAudioQuota(args: {
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-quota.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-quota.test.ts`
 Expected: PASS
 
 ```bash
@@ -1141,7 +1141,7 @@ describe("audio temp + claim", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-temp-claim.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-temp-claim.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 temp.ts**
@@ -1203,7 +1203,7 @@ export function finalizeAudio(fileId: string): void { /* keep the claim so redel
 
 - [ ] **Step 5: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-temp-claim.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-temp-claim.test.ts`
 Expected: PASS
 
 ```bash
@@ -1310,7 +1310,7 @@ describe("AudioCoordinator", () => {
 
 - [ ] **Step 2: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-coordinator.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-coordinator.test.ts`
 Expected: FAIL（module 不存在）。
 
 - [ ] **Step 3: 實作 coordinator.ts**
@@ -1470,7 +1470,7 @@ export class AudioCoordinator {
 
 - [ ] **Step 4: 跑測試確認通過 + commit**
 
-Run: `cd packages/cli && npx tsx --test test/audio-coordinator.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-coordinator.test.ts`
 Expected: PASS
 
 ```bash
@@ -1526,7 +1526,7 @@ describe("audio routing helpers", () => {
 
 - [ ] **Step 3: 跑測試確認失敗**
 
-Run: `cd packages/cli && npx tsx --test test/audio-routing.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/audio-routing.test.ts`
 Expected: FAIL（consent module 不存在）。
 
 - [ ] **Step 4: 實作 consent.ts**
@@ -1660,7 +1660,7 @@ describe("audio e2e (real ffmpeg, mocked OpenAI/Slack)", { skip: !hasFfmpeg }, (
 
 - [ ] **Step 11: 全測試 + typecheck + commit**
 
-Run: `cd packages/cli && npx tsc --noEmit && npx tsx --test test/audio-*.test.ts`
+Run: `cd packages/cli && npx tsc --noEmit && npm run test:file -- test/audio-*.test.ts`
 Expected: typecheck PASS;所有 audio 測試 PASS（無 ffmpeg 環境會 skip e2e）。
 
 ```bash

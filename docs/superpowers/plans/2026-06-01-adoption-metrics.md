@@ -99,7 +99,7 @@ describe("run-markers", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts`
 Expected: FAIL — `Cannot find module '../src/run-markers'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -194,7 +194,7 @@ export function recordFirstPrd(at: string = new Date().toISOString()): void {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts`
 Expected: PASS (5 tests).
 
 - [ ] **Step 5: Commit**
@@ -301,7 +301,7 @@ describe("buildAdoptionReport", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts`
 Expected: FAIL — `Cannot find module '../src/adoption'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -408,7 +408,7 @@ export function buildAdoptionReport(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS (8 tests); tsc exit 0.
 
 > If `AuditReport` has required fields beyond those in `fakeAudit` (e.g. `contextSafety` / `tokenUsage` shapes), the `as` casts in the test fixture satisfy the type; `buildAdoptionReport` only reads `conversations`, `mraAsk`, and `escalate`, so unused fields don't matter.
@@ -462,7 +462,7 @@ describe("propose records first-prd on success", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts`
 Expected: PASS for the marker assertion (it reuses Task 1's function) — but the WIRING in index.ts / propose.ts is not yet present. Proceed to add it (Step 3); the contract test guards regressions.
 
 - [ ] **Step 3: Write the implementation**
@@ -499,7 +499,7 @@ In `maybeSavePrd`, after the PRD is written and before `return true` (the lines 
 
 - [ ] **Step 4: Run tests + typecheck**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS; tsc exit 0. Also confirm `recordFirstRun` is called exactly once at entry and `recordFirstPrd` only on the success path of `maybeSavePrd`.
 
 - [ ] **Step 5: Commit**
@@ -549,7 +549,7 @@ describe("renderAdoptionText", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts`
 Expected: FAIL — `renderAdoptionText` is not exported from `../src/commands/adoption`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -631,7 +631,7 @@ program
 
 - [ ] **Step 4: Run tests + typecheck + manual smoke**
 
-Run: `cd packages/cli && node --import tsx --test test/adoption.test.ts && npm run typecheck:test && npx tsc -p tsconfig.json --noEmit`
+Run: `cd packages/cli && npm run test:file -- test/adoption.test.ts && npm run typecheck:test && npx tsc -p tsconfig.json --noEmit`
 Expected: PASS; both tsc exit 0.
 Manual: `npx tsx src/index.ts adoption` prints the report and exits 0; `npx tsx src/index.ts adoption --json` prints a JSON object; `npx tsx src/index.ts adoption --days 30` widens the window.
 
