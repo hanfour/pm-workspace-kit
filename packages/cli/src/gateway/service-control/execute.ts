@@ -40,12 +40,14 @@ export interface Result<O extends string> {
   lines: string[];
 }
 
+/** The job was no longer what the decision assumed when its launchd call was due; nothing was changed. */
+export type Changed = "changed";
 export type StopOutcome =
-  | "stopped" | "stopping" | "failed" | "standalone-running" | "still-running" | "not-running" | Refusal;
+  | "stopped" | "stopping" | "failed" | "standalone-running" | "still-running" | "not-running" | Changed | Refusal;
 export type RestartOutcome =
-  | "restarted" | "not-ready" | "failed" | "still-running" | "stopping" | "standalone-running" | Refusal;
-export type InstallLoadOutcome = "loaded" | "written";
-export type UninstallOutcome = "uninstalled" | "stopping" | "standalone-running" | "failed" | "unknown";
+  | "restarted" | "not-ready" | "failed" | "still-running" | "stopping" | "standalone-running" | Changed | Refusal;
+export type InstallLoadOutcome = "loaded" | "written" | Changed;
+export type UninstallOutcome = "uninstalled" | "stopping" | "standalone-running" | "failed" | "unknown" | Changed;
 
 export interface RestartResult extends Result<RestartOutcome> {
   /** The process that reported ready, for `restarted`. */
@@ -70,6 +72,28 @@ function change(d: ServiceDeps, args: readonly string[]): string | undefined {
   } catch (error) {
     return errorText(error);
   }
+}
+
+function describeJob(job: Job): string {
+  switch (job.kind) {
+    case "absent": return "not loaded";
+    case "unknown": return `unreadable (${job.reason})`;
+    case "loaded": return `loaded from ${job.path}${job.pid === undefined ? " with no process" : ` (pid ${job.pid})`}`;
+  }
+}
+
+/**
+ * Re-reads the job right before a launchd change. Returns the lines for
+ * `changed` when it is no longer what the decision assumed (our job loaded,
+ * or no job), and undefined when the change may go ahead.
+ */
+function jobChanged(d: ServiceDeps, expect: "ours" | "absent", call: string, done = "nothing was changed"): string[] | undefined {
+  const job = observeJob(d);
+  if (expect === "absent" ? job.kind === "absent" : job.kind === "loaded" && job.owner === "ours") return undefined;
+  return [
+    `launchd's ${d.label} changed before \`launchctl ${call}\`: it is now ${describeJob(job)}; ${done}.`,
+    "Something else changed the service meanwhile. Check `pmk gateway status`, then run the command again.",
+  ];
 }
 
 /** Polls `check` on d.now() until it returns a value or the deadline passes. */
@@ -123,7 +147,7 @@ function readyAs(o: Observation, pid: number, since: number): GatewayProc | unde
   return p.startedAt > since ? p : undefined;
 }
 
-type Unloaded = "stopped" | "stopping" | "failed" | "standalone-running";
+type Unloaded = "stopped" | "stopping" | "failed" | "standalone-running" | Changed;
 
 /**
  * bootout once, then wait until launchd no longer lists the job, the gateway
@@ -133,6 +157,8 @@ type Unloaded = "stopped" | "stopping" | "failed" | "standalone-running";
 async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ outcome: Unloaded; lines: string[] }> {
   const p0 = before.proc.kind === "gateway" ? before.proc : undefined;
   const jobPid = before.job.kind === "loaded" ? before.job.pid : undefined;
+  const changed = jobChanged(d, "ours", "bootout");
+  if (changed) return { outcome: "changed", lines: changed };
   const failed = change(d, ["bootout", target(d)]);
   if (failed !== undefined) {
     const job = observeJob(d);
@@ -276,12 +302,16 @@ export async function restartService(d: ServiceDeps): Promise<RestartResult> {
       }
       return result(a.outcome, refusalLines(d, o, a.outcome));
     case "kickstart": {
+      const changed = jobChanged(d, "ours", "kickstart");
+      if (changed) return result("changed", changed);
       const since = d.now();
       const failed = change(d, ["kickstart", "-k", target(d)]);
       const prefix = failed === undefined ? [] : [`launchctl kickstart reported an error (${failed}); waiting for the gateway anyway.`];
       return awaitLaunchdReady(d, since, old, prefix);
     }
     case "bootstrap": {
+      const changed = jobChanged(d, "absent", "bootstrap");
+      if (changed) return result("changed", changed);
       const since = d.now();
       const failed = change(d, ["bootstrap", `gui/${d.uid}`, d.plistPath]);
       if (failed !== undefined && observeJob(d).kind === "absent") {
@@ -339,6 +369,8 @@ export async function loadService(d: ServiceDeps): Promise<Result<InstallLoadOut
   const lines: string[] = [];
   const enableFailed = change(d, ["enable", target(d)]);
   if (enableFailed !== undefined) lines.push(`launchctl enable failed (${enableFailed}).`);
+  const changed = jobChanged(d, "absent", "bootstrap", "it was not bootstrapped (enable, which starts nothing, had run)");
+  if (changed) return result("changed", [...lines, ...changed]);
   const failed = change(d, ["bootstrap", `gui/${d.uid}`, d.plistPath]);
   if (failed !== undefined) lines.push(`launchctl bootstrap reported an error (${failed}).`);
   const job: Job = observeJob(d);
@@ -366,7 +398,7 @@ export async function uninstallService(d: ServiceDeps): Promise<Result<Uninstall
       ]);
     case "bootout-then-delete": {
       const r = await bootoutAndWait(d, o);
-      if (r.outcome === "failed") return result("failed", [...r.lines, `${d.plistPath} was kept.`]);
+      if (r.outcome === "failed" || r.outcome === "changed") return result(r.outcome, [...r.lines, `${d.plistPath} was kept.`]);
       d.removePlist();
       const removed = `removed ${d.plistPath}.`;
       return r.outcome === "stopped"

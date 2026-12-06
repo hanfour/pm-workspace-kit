@@ -10,9 +10,22 @@ import {
   stopService,
   uninstallService,
 } from "../src/gateway/service-control/execute";
-import { FakeLaunchd, OTHER_PLIST } from "./helpers/fake-launchd";
+import { FakeLaunchd, OTHER_PLIST, PLIST } from "./helpers/fake-launchd";
 
 const text = (r: { lines: string[] }) => r.lines.join("\n");
+
+/** Deps whose second `launchctl print` (the re-read right before a launchd change) first runs `meanwhile`. */
+function changesBeforeTheCall(w: FakeLaunchd, meanwhile: () => void) {
+  const deps = w.deps();
+  const print = deps.print;
+  let n = 0;
+  deps.print = () => {
+    n += 1;
+    if (n === 2) meanwhile();
+    return print();
+  };
+  return deps;
+}
 
 describe("stop", () => {
   it("Job loaded, ours: one bootout, waits until the job is gone and the process exited: stopped (0)", async () => {
@@ -430,6 +443,53 @@ describe("install-service --load (after the plist is written)", () => {
       if (name.includes("foreign")) assert.doesNotMatch(text(r), /bootout/);
     });
   }
+});
+
+describe("the job changed between the decision and the launchd call: changed (1), launchd untouched", () => {
+  it("stop: the job is now loaded from another plist", async () => {
+    const w = new FakeLaunchd();
+    w.launchdRunning();
+    const r = await stopService(changesBeforeTheCall(w, () => { w.job = { state: "loaded", path: OTHER_PLIST, args: ["node", "e"] }; }));
+    assert.equal(r.outcome, "changed");
+    assert.equal(r.exitCode, 1);
+    assert.deepEqual(w.calls, []);
+    assert.match(text(r), new RegExp(`loaded from ${OTHER_PLIST.replace(/\//g, "\\/")}`));
+    assert.match(text(r), /nothing was changed/);
+  });
+
+  it("restart, kickstart: the job is no longer loaded", async () => {
+    const w = new FakeLaunchd();
+    w.launchdRunning();
+    const r = await restartService(changesBeforeTheCall(w, () => { w.job = { state: "absent" }; }));
+    assert.equal(r.outcome, "changed");
+    assert.deepEqual(w.calls, []);
+    assert.match(text(r), /not loaded/);
+  });
+
+  it("restart, bootstrap: the job is now loaded", async () => {
+    const w = new FakeLaunchd();
+    const r = await restartService(changesBeforeTheCall(w, () => { w.job = { state: "loaded", path: PLIST, args: ["node", "e"], pid: 999 }; }));
+    assert.equal(r.outcome, "changed");
+    assert.deepEqual(w.calls, []);
+    assert.match(text(r), /pid 999/);
+  });
+
+  it("install --load: the job was loaded after enable, before bootstrap", async () => {
+    const w = new FakeLaunchd();
+    const r = await loadService(changesBeforeTheCall(w, () => { w.job = { state: "loaded", path: PLIST, args: ["node", "e"] }; }));
+    assert.equal(r.outcome, "changed");
+    assert.equal(r.exitCode, 1);
+    assert.deepEqual(w.calls.map((c) => c[0]), ["enable"]);
+  });
+
+  it("uninstall: the job's print can no longer be read; the plist is kept", async () => {
+    const w = new FakeLaunchd();
+    w.launchdRunning();
+    const r = await uninstallService(changesBeforeTheCall(w, () => { w.o.printFails = true; }));
+    assert.equal(r.outcome, "changed");
+    assert.deepEqual(w.calls, []);
+    assert.equal(w.plist, true);
+  });
 });
 
 describe("install-service --uninstall", () => {

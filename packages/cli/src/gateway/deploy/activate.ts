@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { RestartResult } from "../service-control/execute";
+import type { RestartOutcome, RestartResult } from "../service-control/execute";
 import type { Observation } from "../service-control/observe";
 import { RELEASE_INFO_FILE, currentEntry, pointLink, readLink, releaseDir, removeLink } from "./paths";
 
@@ -22,7 +22,7 @@ export interface ActivateResult {
 }
 
 /** restart outcomes that changed nothing. */
-const REFUSALS: ReadonlySet<string> = new Set(["unknown", "foreign-job", "stopping", "standalone-running"]);
+const REFUSALS: ReadonlySet<RestartOutcome> = new Set(["unknown", "foreign-job", "stopping", "standalone-running", "changed"]);
 
 type Runs = "current" | "other" | "undetermined";
 

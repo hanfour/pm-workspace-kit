@@ -114,7 +114,7 @@ describe("activateRelease", () => {
   });
 
   describe("restart refused: links restored, nothing restarted", () => {
-    for (const step of ["unknown", "foreign-job", "stopping", "standalone-running"] as const) {
+    for (const step of ["unknown", "foreign-job", "stopping", "standalone-running", "changed"] as const) {
       it(step, async () => {
         const root = setup(OLD);
         const svc = fakeService(root, [step], { running: OLD });

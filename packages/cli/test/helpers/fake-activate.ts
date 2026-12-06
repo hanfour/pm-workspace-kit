@@ -6,7 +6,7 @@ import type { GatewayProc, Job, Observation } from "../../src/gateway/service-co
 const PLIST = "/home/x/Library/LaunchAgents/com.pmk.gateway.plist";
 
 /** What one restart does: start the release `current` names, fail and keep or lose the old process, or refuse. */
-export type Step = "ready" | "ready-other-release" | "not-ready-old-kept" | "not-ready-down" | "unknown" | "foreign-job" | "stopping" | "standalone-running";
+export type Step = "ready" | "ready-other-release" | "not-ready-old-kept" | "not-ready-down" | "throws" | "unknown" | "foreign-job" | "stopping" | "standalone-running" | "changed";
 
 export type Where = "loaded-current" | "loaded-other" | "loaded-foreign" | "job-unknown" | "plist-current" | "plist-other" | "no-plist";
 
@@ -44,6 +44,10 @@ export function fakeService(root: string, steps: Step[], o: { where?: Where; run
         return { outcome: "restarted", exitCode: 0, lines: ["restarted"], ready: running };
       }
       if (step === "not-ready-old-kept") return { outcome: "not-ready", exitCode: 1, lines: ["kickstart failed; old process still running and ready"] };
+      if (step === "throws") {
+        running = undefined;
+        throw new Error("launchctl kickstart: spawnSync EAGAIN");
+      }
       if (step === "not-ready-down") {
         running = undefined;
         return { outcome: "not-ready", exitCode: 1, lines: ["no new gateway reported ready"] };
