@@ -22,6 +22,8 @@ interface FakeProc {
   command: string;
   supervised: "launchd" | null;
   release?: string;
+  /** The startedAt it writes; later than startMs for a build that stamps late. */
+  stampedAt: number;
   /** When it writes runtime.json ("starting"); Infinity: never. */
   writesAt: number;
   readyAt: number;
@@ -68,6 +70,12 @@ export interface FakeOptions {
   removesRecordEarly: boolean;
   /** The release new processes report. */
   release?: string;
+  /**
+   * New processes stamp startedAt this long after their start, as builds
+   * before the service-control commands did; they write runtime.json and
+   * become ready no earlier than that.
+   */
+  stampLateMs: number;
   faults: Partial<Record<string, CallFault>>;
   /** print answers "failed" (timeout) at these times or always. */
   printFails: boolean;
@@ -79,7 +87,7 @@ export interface FakeOptions {
 
 const DEFAULTS: FakeOptions = {
   exitMs: 3_000, unloadMs: 1_000, readyMs: 2_000, writeMs: 200,
-  jobStartsProcess: true, reusePid: false, leavesRecord: false,
+  jobStartsProcess: true, reusePid: false, leavesRecord: false, stampLateMs: 0,
   faults: {}, printFails: false, psFails: false, bootstrapRefusedMs: 0, spawnFails: false, removesRecordEarly: false, unloadsBeforeExit: false,
 };
 
@@ -94,6 +102,8 @@ export class FakeLaunchd {
   readonly kills: number[] = [];
   readonly spawns: number[] = [];
   readonly said: string[] = [];
+  /** The next process started takes this pid (a pid the OS reused). */
+  pidNext?: number;
   private nextPid = 400;
   private absentSince = -Infinity;
 
@@ -104,16 +114,22 @@ export class FakeLaunchd {
   // ---- setup -------------------------------------------------------------
 
   private newPid(replacing?: number): number {
+    if (this.pidNext !== undefined) {
+      const pid = this.pidNext;
+      this.pidNext = undefined;
+      return pid;
+    }
     if (this.o.reusePid && replacing !== undefined) return replacing;
     this.nextPid += 7;
     return this.nextPid;
   }
 
   private startProc(supervised: "launchd" | null, at: number, replacing?: number): FakeProc {
+    const stampedAt = at + this.o.stampLateMs;
     const p: FakeProc = {
-      pid: this.newPid(replacing), startMs: at, supervised, release: this.o.release,
+      pid: this.newPid(replacing), startMs: at, stampedAt, supervised, release: this.o.release,
       command: `${NODE} ${CURRENT_ENTRY} gateway start`,
-      writesAt: at + this.o.writeMs, readyAt: at + this.o.readyMs, exitAt: Infinity,
+      writesAt: Math.max(at + this.o.writeMs, stampedAt), readyAt: Math.max(at + this.o.readyMs, stampedAt), exitAt: Infinity,
     };
     this.procs.set(p.pid, p);
     return p;
@@ -125,6 +141,20 @@ export class FakeLaunchd {
     p.release = o.release ?? this.o.release;
     this.job = { state: "loaded", path: o.path ?? PLIST, args: o.args ?? [NODE, CURRENT_ENTRY, "gateway", "start"], pid: p.pid };
     this.record(p, "ready");
+    return p;
+  }
+
+  /**
+   * launchd's process for our job started `agoMs` ago and has not written
+   * runtime.json yet; it stamps startedAt `stampLateMs` after its start and
+   * is ready 1 s after that.
+   */
+  launchdStarting(o: { agoMs: number; stampLateMs: number }): FakeProc {
+    const p = this.startProc("launchd", this.t - o.agoMs);
+    p.stampedAt = p.startMs + o.stampLateMs;
+    p.writesAt = p.stampedAt;
+    p.readyAt = p.stampedAt + 1_000;
+    this.job = { state: "loaded", path: PLIST, args: [NODE, CURRENT_ENTRY, "gateway", "start"], pid: p.pid };
     return p;
   }
 
@@ -151,7 +181,7 @@ export class FakeLaunchd {
 
   record(p: FakeProc, phase: GatewayRunState["phase"]): void {
     p.writesAt = Infinity;
-    this.runtime = { pid: p.pid, startedAt: p.startMs, phase, supervised: p.supervised, ...(p.release ? { release: p.release } : {}) };
+    this.runtime = { pid: p.pid, startedAt: p.stampedAt, phase, supervised: p.supervised, ...(p.release ? { release: p.release } : {}) };
   }
 
   // ---- the world advancing -------------------------------------------------
@@ -180,7 +210,7 @@ export class FakeLaunchd {
       }
     }
     for (const p of this.procs.values()) {
-      const named = this.runtime !== "bad" && this.runtime?.pid === p.pid && this.runtime.startedAt === p.startMs;
+      const named = this.runtime !== "bad" && this.runtime?.pid === p.pid && this.runtime.startedAt === p.stampedAt;
       if (p.writesAt <= this.t && !named) {
         this.record(p, p.readyAt <= this.t ? "ready" : "starting");
       } else if (named && p.readyAt <= this.t) {

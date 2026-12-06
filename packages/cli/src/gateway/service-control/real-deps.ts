@@ -115,7 +115,7 @@ export function selfStartMs(): number {
 }
 
 export function realLockDeps(): LockDeps {
-  return { file: path.join(gatewayDir(), "control.lock"), self: { pid: process.pid, startMs: selfStartMs() }, ps: realPs, say: println };
+  return { file: path.join(gatewayDir(), "control.lock"), self: { pid: process.pid, startMs: selfStartMs() }, ps: realPs };
 }
 
 export function withRealControlLock<T>(fn: () => Promise<T>): Promise<Locked<T>> {

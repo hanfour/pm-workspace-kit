@@ -82,19 +82,26 @@ function describeJob(job: Job): string {
   }
 }
 
+type Recheck = { kind: "go"; job: Job } | { kind: "changed"; lines: string[] };
+
 /**
- * Re-reads the job right before a launchd change. Returns the lines for
- * `changed` when it is no longer what the decision assumed (our job loaded,
- * or no job), and undefined when the change may go ahead.
+ * Re-reads the job right before a launchd change. `changed` when it is no
+ * longer what the decision assumed (our job loaded, or no job); otherwise the
+ * job read, whose pid is the one launchd lists right before the change.
  */
-function jobChanged(d: ServiceDeps, expect: "ours" | "absent", call: string, done = "nothing was changed"): string[] | undefined {
+function recheck(d: ServiceDeps, expect: "ours" | "absent", call: string, done = "nothing was changed"): Recheck {
   const job = observeJob(d);
-  if (expect === "absent" ? job.kind === "absent" : job.kind === "loaded" && job.owner === "ours") return undefined;
-  return [
-    `launchd's ${d.label} changed before \`launchctl ${call}\`: it is now ${describeJob(job)}; ${done}.`,
-    "Something else changed the service meanwhile. Check `pmk gateway status`, then run the command again.",
-  ];
+  if (expect === "absent" ? job.kind === "absent" : job.kind === "loaded" && job.owner === "ours") return { kind: "go", job };
+  return {
+    kind: "changed",
+    lines: [
+      `launchd's ${d.label} changed before \`launchctl ${call}\`: it is now ${describeJob(job)}; ${done}.`,
+      "Something else changed the service meanwhile. Check `pmk gateway status`, then run the command again.",
+    ],
+  };
 }
+
+const jobPid = (job: Job) => (job.kind === "loaded" ? job.pid : undefined);
 
 /** Polls `check` on d.now() until it returns a value or the deadline passes. */
 async function waitFor<T>(d: ServiceDeps, deadline: number, check: () => T | undefined): Promise<T | undefined> {
@@ -131,37 +138,47 @@ function refusalLines(d: ServiceDeps, o: Observation, outcome: Refusal): string[
   ];
 }
 
-/** The process that reports ready for a launchd start begun at `since`, if any. */
-function launchdReady(o: Observation, since: number): GatewayProc | undefined {
-  if (o.job.kind !== "loaded" || o.job.owner !== "ours" || o.job.pid === undefined) return undefined;
-  return readyAs(o, o.job.pid, since);
+/**
+ * The process that reports ready because of a launchd action: launchd lists
+ * a pid other than `before`, the one it listed right before the action (any
+ * pid when it listed none). startedAt cannot tell before from after: builds
+ * before the service-control commands stamp it 20 s and more late.
+ */
+function launchdReady(o: Observation, before: number | undefined): GatewayProc | undefined {
+  const pid = jobPid(o.job);
+  if (o.job.kind !== "loaded" || o.job.owner !== "ours" || pid === undefined || pid === before) return undefined;
+  return readyAs(o, pid);
 }
 
-/**
- * runtime.json's startedAt (the process's own start, in ms) decides "after the
- * action"; ps, whole seconds only, has already confirmed it is that process.
- */
-function readyAs(o: Observation, pid: number, since: number): GatewayProc | undefined {
+/** Proc.gateway already means runtime.json was written by the process now running its pid. */
+function readyAs(o: Observation, pid: number): GatewayProc | undefined {
   const p = o.proc;
-  if (p.kind !== "gateway" || p.pid !== pid || p.phase !== "ready") return undefined;
-  return p.startedAt > since ? p : undefined;
+  return p.kind === "gateway" && p.pid === pid && p.phase === "ready" ? p : undefined;
 }
 
 type Unloaded = "stopped" | "stopping" | "failed" | "standalone-running" | Changed;
 
 /**
  * bootout once, then wait until launchd no longer lists the job, the gateway
- * observed before the bootout has exited, and the pid launchd listed no
- * longer runs a gateway (runtime.json may be missing while it drains).
+ * observed before the bootout has exited, and no pid launchd listed for the
+ * job in any observation of this command still runs a gateway (launchd may
+ * restart the job meanwhile, and runtime.json may be missing while it drains).
  */
 async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ outcome: Unloaded; lines: string[] }> {
   const p0 = before.proc.kind === "gateway" ? before.proc : undefined;
-  const jobPid = before.job.kind === "loaded" ? before.job.pid : undefined;
-  const changed = jobChanged(d, "ours", "bootout");
-  if (changed) return { outcome: "changed", lines: changed };
+  const listed = new Set<number>();
+  const note = (job: Job) => {
+    const pid = jobPid(job);
+    if (pid !== undefined) listed.add(pid);
+  };
+  note(before.job);
+  const checked = recheck(d, "ours", "bootout");
+  if (checked.kind === "changed") return { outcome: "changed", lines: checked.lines };
+  note(checked.job);
   const failed = change(d, ["bootout", target(d)]);
   if (failed !== undefined) {
     const job = observeJob(d);
+    note(job);
     if (job.kind === "loaded") {
       return {
         outcome: "failed",
@@ -171,15 +188,17 @@ async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ ou
   }
   const deadline = d.now() + UNLOAD_WAIT_MS;
   let last = before;
+  let draining: number[] = [];
   const done = await waitFor<Unloaded>(d, deadline, () => {
     const o = observe(d);
     last = o;
+    note(o.job);
     if (o.job.kind !== "absent") return undefined;
     if (o.proc.kind === "gateway" && o.proc.supervised === null) return "standalone-running";
     if (o.proc.kind === "gateway" || o.proc.kind === "unknown") return undefined;
     if (p0 && stillRuns(d, p0)) return undefined;
-    if (jobPid !== undefined && jobPid !== p0?.pid && mayRunGateway(d, jobPid)) return undefined;
-    return "stopped";
+    draining = [...listed].filter((pid) => mayRunGateway(d, pid));
+    return draining.length > 0 ? undefined : "stopped";
   });
   if (done === "stopped") return { outcome: done, lines: [`stopped: launchd no longer lists ${d.label} and no gateway runs.`] };
   if (done === "standalone-running" && last.proc.kind === "gateway") {
@@ -193,7 +212,7 @@ async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ ou
   }
   const waiting = last.job.kind !== "absent"
     ? `launchd still lists ${d.label}`
-    : `the gateway (${p0 ? pidOf(p0) : jobPid !== undefined ? `pid ${jobPid}` : "unknown pid"}) has not exited`;
+    : `the gateway (${p0 ? pidOf(p0) : draining.length > 0 ? `pid ${draining.join(", ")}` : "unknown pid"}) has not exited`;
   return {
     outcome: "stopping",
     lines: [
@@ -257,8 +276,11 @@ function notReadyLines(d: ServiceDeps, waited: number, old: GatewayProc | undefi
   return [first, state, "See ~/.pmk/logs/gateway.err.log and `pmk gateway status`."];
 }
 
-async function awaitLaunchdReady(d: ServiceDeps, since: number, old: GatewayProc | undefined, prefix: string[]): Promise<RestartResult> {
-  const ready = await waitFor(d, since + LAUNCHD_READY_WAIT_MS, () => launchdReady(observe(d), since));
+/** `since`: when the action began; `before`: the pid launchd listed right before it. */
+async function awaitLaunchdReady(
+  d: ServiceDeps, since: number, before: number | undefined, old: GatewayProc | undefined, prefix: string[],
+): Promise<RestartResult> {
+  const ready = await waitFor(d, since + LAUNCHD_READY_WAIT_MS, () => launchdReady(observe(d), before));
   if (ready) {
     return { ...result("restarted", [...prefix, `restarted: launchd runs the gateway (${pidOf(ready)}), ready.`]), ready };
   }
@@ -273,7 +295,7 @@ async function spawnAndAwait(d: ServiceDeps, prefix: string[]): Promise<RestartR
   } catch (error) {
     return result("not-ready", [...prefix, `could not start the gateway: ${errorText(error)}`]);
   }
-  const ready = await waitFor(d, since + SPAWN_READY_WAIT_MS, () => readyAs(observe(d), child, since));
+  const ready = await waitFor(d, since + SPAWN_READY_WAIT_MS, () => readyAs(observe(d), child));
   if (ready) return { ...result("restarted", [...prefix, `restarted: standalone gateway (${pidOf(ready)}), ready.`]), ready };
   return result("not-ready", [
     ...prefix,
@@ -302,16 +324,16 @@ export async function restartService(d: ServiceDeps): Promise<RestartResult> {
       }
       return result(a.outcome, refusalLines(d, o, a.outcome));
     case "kickstart": {
-      const changed = jobChanged(d, "ours", "kickstart");
-      if (changed) return result("changed", changed);
+      const checked = recheck(d, "ours", "kickstart");
+      if (checked.kind === "changed") return result("changed", checked.lines);
       const since = d.now();
       const failed = change(d, ["kickstart", "-k", target(d)]);
       const prefix = failed === undefined ? [] : [`launchctl kickstart reported an error (${failed}); waiting for the gateway anyway.`];
-      return awaitLaunchdReady(d, since, old, prefix);
+      return awaitLaunchdReady(d, since, jobPid(checked.job), old, prefix);
     }
     case "bootstrap": {
-      const changed = jobChanged(d, "absent", "bootstrap");
-      if (changed) return result("changed", changed);
+      const checked = recheck(d, "absent", "bootstrap");
+      if (checked.kind === "changed") return result("changed", checked.lines);
       const since = d.now();
       const failed = change(d, ["bootstrap", `gui/${d.uid}`, d.plistPath]);
       if (failed !== undefined && observeJob(d).kind === "absent") {
@@ -321,7 +343,7 @@ export async function restartService(d: ServiceDeps): Promise<RestartResult> {
         ]);
       }
       const prefix = failed === undefined ? [] : [`launchctl bootstrap reported an error (${failed}), but launchd lists the job; waiting for it.`];
-      return awaitLaunchdReady(d, since, undefined, prefix);
+      return awaitLaunchdReady(d, since, undefined, undefined, prefix);
     }
     case "replace": {
       d.say("stopping the standalone gateway; if this is interrupted, start it with `pmk gateway start`.");
@@ -369,8 +391,8 @@ export async function loadService(d: ServiceDeps): Promise<Result<InstallLoadOut
   const lines: string[] = [];
   const enableFailed = change(d, ["enable", target(d)]);
   if (enableFailed !== undefined) lines.push(`launchctl enable failed (${enableFailed}).`);
-  const changed = jobChanged(d, "absent", "bootstrap", "it was not bootstrapped (enable, which starts nothing, had run)");
-  if (changed) return result("changed", [...lines, ...changed]);
+  const checked = recheck(d, "absent", "bootstrap", "it was not bootstrapped (enable, which starts nothing, had run)");
+  if (checked.kind === "changed") return result("changed", [...lines, ...checked.lines]);
   const failed = change(d, ["bootstrap", `gui/${d.uid}`, d.plistPath]);
   if (failed !== undefined) lines.push(`launchctl bootstrap reported an error (${failed}).`);
   const job: Job = observeJob(d);

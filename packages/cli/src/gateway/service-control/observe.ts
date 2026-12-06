@@ -57,16 +57,17 @@ export interface ObserveDeps {
 
 /** ps reports a start floored to the second; a clock may round the other way by up to this much. */
 const EARLY_MS = 1_000;
-/**
- * Earlier builds stamped startedAt after loading config, later than the
- * process start. Accepting that lateness means a gateway that reuses the pid
- * within 15 s of the recorded start is not told apart: not guarded.
- */
-const LATE_STAMP_MS = 15_000;
 
-/** A start recorded in milliseconds is the start `ps` shows (whole seconds) of the same process. */
-export function sameStart(psStartMs: number, recordedMs: number): boolean {
-  return recordedMs >= psStartMs - EARLY_MS && recordedMs <= psStartMs + 1_000 + LATE_STAMP_MS;
+/**
+ * A start a process recorded about itself (ms) was recorded by the process
+ * `ps` now shows at that pid. Any earlier process with the same pid exited
+ * before this one started, so it recorded a start earlier than this one's
+ * (less ps's 1 s floor). A late stamp (builds before the service-control
+ * commands stamp after loading config and secrets, 20 s and more) only makes
+ * the recorded start larger, so there is no upper bound.
+ */
+export function recordedBy(psStartMs: number, recordedMs: number): boolean {
+  return recordedMs >= psStartMs - EARLY_MS;
 }
 
 export function jobFrom(print: PrintResult, plistPath: string): Job {
@@ -93,12 +94,12 @@ export function procFrom(read: RunStateRead, ps: (pid: number) => PsResult): Pro
   if (seen.kind === "gone") return { kind: "none" };
   if (seen.kind === "failed") return { kind: "unknown", reason: `ps could not check pid ${s.pid}: ${seen.reason}` };
   if (!GATEWAY_START.test(seen.command)) return { kind: "foreign", pid: s.pid };
-  if (!sameStart(seen.startMs, s.startedAt)) {
-    // A gateway, but not provably the one runtime.json recorded (pid reuse by
-    // another gateway). Not signalled, and nothing starts beside it.
+  if (!recordedBy(seen.startMs, s.startedAt)) {
+    // A gateway that started after the process that wrote runtime.json (pid
+    // reuse by another gateway). Not signalled, and nothing starts beside it.
     return {
       kind: "unknown",
-      reason: `pid ${s.pid} runs a gateway that started at ${new Date(seen.startMs).toISOString()}, not at runtime.json's ${new Date(s.startedAt).toISOString()}`,
+      reason: `pid ${s.pid} runs a gateway that started at ${new Date(seen.startMs).toISOString()}, after runtime.json's ${new Date(s.startedAt).toISOString()}`,
     };
   }
   return {

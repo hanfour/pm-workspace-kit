@@ -71,6 +71,23 @@ describe("stop", () => {
     assert.match(text(r), new RegExp(`pid ${p.pid}`));
   });
 
+  it("launchd restarted the job between the first look and the re-read, runtime.json missing: waits for the restarted pid too", async () => {
+    const w = new FakeLaunchd({ exitMs: 20_000, unloadsBeforeExit: true, writeMs: Infinity });
+    const first = w.launchdRunning();
+    w.runtime = undefined;
+    let second: number | undefined;
+    const deps = changesBeforeTheCall(w, () => {
+      w.procs.delete(first.pid);
+      second = w.launchdStarting({ agoMs: 0, stampLateMs: Infinity }).pid;
+    });
+    const start = w.t;
+    const r = await stopService(deps);
+    assert.notEqual(second, undefined);
+    assert.equal(r.outcome, "stopped");
+    assert.equal(w.procs.has(second ?? -1), false, "stopped only after the restarted process exited");
+    assert.ok(w.t - start >= 20_000);
+  });
+
   it("a job loaded with no pid (throttled) unloads: stopped", async () => {
     const w = new FakeLaunchd({ jobStartsProcess: false });
     w.launchdRunning();
@@ -253,11 +270,42 @@ describe("restart", () => {
     const w = new FakeLaunchd({ faults: { kickstart: "error" } });
     w.t += 500;
     const old = w.launchdRunning();
-    old.startMs = w.t - 300;
+    old.startMs = old.stampedAt = w.t - 300;
     w.record(old, "ready");
     const r = await restartService(w.deps());
     assert.equal(r.outcome, "not-ready");
     assert.match(text(r), new RegExp(`old process \\(pid ${old.pid}\\) is still running and ready`));
+  });
+
+  it("a kickstart that did nothing, while launchd's process (started 5 s before) stamps startedAt 12 s late and then reports ready: not-ready", async () => {
+    const w = new FakeLaunchd({ faults: { kickstart: "error" } });
+    const old = w.launchdStarting({ agoMs: 5_000, stampLateMs: 12_000 });
+    const r = await restartService(w.deps());
+    assert.equal(w.runtime !== "bad" && w.runtime?.phase, "ready");
+    assert.equal(w.runtime !== "bad" && w.runtime?.pid, old.pid);
+    assert.equal(r.outcome, "not-ready");
+  });
+
+  it("the new process is a build that stamps startedAt 20 s late: restarted once it reports ready", async () => {
+    const w = new FakeLaunchd({ stampLateMs: 20_000, readyMs: 22_000 });
+    const old = w.launchdRunning();
+    const r = await restartService(w.deps());
+    assert.equal(r.outcome, "restarted");
+    assert.notEqual(r.ready?.pid, old.pid);
+  });
+
+  it("a ready record left by a dead process whose pid the new process reuses is not readiness until the new process writes its own", async () => {
+    const w = new FakeLaunchd({ stampLateMs: 20_000, readyMs: 25_000 });
+    const dead = w.launchdRunning();
+    w.procs.delete(dead.pid);
+    w.job = { state: "loaded", path: PLIST, args: ["node", "e"] };
+    w.pidNext = dead.pid;
+    const start = w.t;
+    const r = await restartService(w.deps());
+    assert.equal(r.outcome, "restarted");
+    assert.equal(r.ready?.pid, dead.pid);
+    assert.ok((r.ready?.startedAt ?? 0) > dead.startMs, "the record is the new process's");
+    assert.ok(w.t - start >= 25_000, "not before the new process wrote its own record");
   });
 
   it("Job absent, launchd still unloading the gateway: stopping (1), nothing changed", async () => {

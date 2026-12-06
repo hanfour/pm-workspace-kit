@@ -4,8 +4,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { useIsolatedHome } from "./helpers/isolated-home";
 import { activateRelease, rollbackRelease } from "../src/gateway/deploy/activate";
-import { pointLink, readLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
+import { currentEntry, pointLink, readLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
+import { restartService } from "../src/gateway/service-control/execute";
+import { observe } from "../src/gateway/service-control/observe";
 import { fakeService } from "./helpers/fake-activate";
+import { FakeLaunchd } from "./helpers/fake-launchd";
 
 const OLD = "0.44.0-2fa1497";
 const NEW = "0.45.0-abcdef0";
@@ -268,6 +271,28 @@ describe("rollbackRelease", () => {
     assert.equal(r.outcome, "activated");
     assert.equal(readLink(root, "current"), OLD);
     assert.equal(readLink(root, "previous"), NEW);
+  });
+
+  it("to an older build that stamps startedAt 20 s late, through launchd: activated once it reports ready", async () => {
+    const root = releasesRoot(home.dir());
+    makeRelease(root, OLD);
+    makeRelease(root, NEW);
+    pointLink(root, "current", NEW);
+    pointLink(root, "previous", OLD);
+    const w = new FakeLaunchd({ readyMs: 22_000 });
+    w.launchdRunning({ release: NEW, args: ["/usr/bin/node", currentEntry(root), "gateway", "start"] });
+    const sd = w.deps();
+    const r = await rollbackRelease(root, {
+      observe: () => observe(sd),
+      plistEntry: () => currentEntry(root),
+      restart: () => {
+        w.o.release = readLink(root, "current");
+        w.o.stampLateMs = w.o.release === OLD ? 20_000 : 0;
+        return restartService(sd);
+      },
+    });
+    assert.equal(r.outcome, "activated", r.message);
+    assert.equal(readLink(root, "current"), OLD);
   });
 
   it("throws when there is no previous release", async () => {
