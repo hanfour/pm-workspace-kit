@@ -442,6 +442,63 @@ describe("knowledge thread lock left by a stopped command", () => {
   });
 });
 
+/** `d` with its client running `during` once, just before Slack answers its first auth.test. */
+function pauseFirstAuth(d: KnowledgeOpsDeps, during: () => Promise<unknown>): KnowledgeOpsDeps {
+  let ran = false;
+  const test = d.client.auth.test;
+  const client = {
+    ...d.client,
+    auth: {
+      test: async () => {
+        if (!ran) {
+          ran = true;
+          await during();
+        }
+        return test();
+      },
+    },
+  };
+  return { ...d, client };
+}
+
+describe("one capture command takes its place in the order before its first Slack call", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const threadFile = (ts: string) => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${ts}.json`);
+  const OTHER = "1700000100.000100";
+  const OTHER_LINK = "https://acme.slack.com/archives/C0123ABCD/p1700000100000100";
+  const other = incident.map((m) => ({ ...m, ts: m.ts === PARENT ? OTHER : m.ts.replace("17000000", "17000001"), thread_ts: OTHER }));
+  const both = { threads: { [`C0123ABCD:${PARENT}`]: incident, [`C0123ABCD:${OTHER}`]: other } };
+
+  it("a forget that finishes while auth.test is answered keeps the thread forgotten", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    let forgot: Awaited<ReturnType<typeof forgetLink>> | undefined;
+    const d = pauseFirstAuth(deps().d, async () => {
+      forgot = await forgetLink(deps().d, LINK);
+    });
+    const out = await captureLinks(d, [LINK]);
+    assert.match(forgot?.text ?? "", /^forgot /);
+    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten after this capture started`]);
+    assert.equal(fs.existsSync(threadFile(PARENT)), false);
+  });
+
+  it("in a batch, a forget of the second thread while the first is read keeps the second forgotten", async () => {
+    writeConfig(listed);
+    await captureLinks(deps(both).d, [OTHER_LINK]);
+    let forgot: Awaited<ReturnType<typeof forgetLink>> | undefined;
+    const d = pauseFirstRead(async () => {
+      forgot = await forgetLink(deps(both).d, OTHER_LINK);
+    }, both);
+    const out = await captureLinks(d, [LINK, OTHER_LINK]);
+    assert.match(forgot?.text ?? "", /^forgot /);
+    assert.deepEqual(out.lines, [
+      `captured C0123ABCD/${PARENT}: 3 messages, complete`,
+      `not saved C0123ABCD/${OTHER}: forgotten after this capture started`,
+    ]);
+    assert.equal(fs.existsSync(threadFile(OTHER)), false);
+  });
+});
+
 describe("a capture written before tickets existed", () => {
   const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
   const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);

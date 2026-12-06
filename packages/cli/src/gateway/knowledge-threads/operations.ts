@@ -5,7 +5,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, forgetCapture, loadCapture, saveCapture, takeTicket, type SaveResult, type ThreadCapture } from "./store";
+import { buildCapture, forgetCapture, loadCapture, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -187,12 +187,15 @@ async function readLinkedThread(deps: KnowledgeOpsDeps, self: BotIdentity, chann
   return parent;
 }
 
-async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, project: string | undefined): Promise<{ ok: boolean; lines: string[] }> {
+async function captureOne(
+  deps: KnowledgeOpsDeps,
+  me: Identity,
+  ticket: Ticket,
+  ref: ThreadRef,
+  project: string | undefined,
+): Promise<{ ok: boolean; lines: string[] }> {
   const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
   const blocked = (step: string) => ({ ok: false, lines: [`blocked ${where}: ${step}`] });
-  // Before any Slack read: a forget or capture that takes a ticket later is newer than this read.
-  const ticket = takeTicket();
-  if (ticket.kind === "held") return blocked(ticket.message);
   if (!me.ok) return blocked(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
   const workspace = linkWorkspace(me.self, ref);
   if (!workspace.ok) return blocked(workspace.step);
@@ -218,7 +221,7 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     read,
     project: entry.project,
     capturedBy: deps.actor,
-    ticket: ticket.value,
+    ticket,
     now: now(),
     identifierPatterns: knowledge.identifierPatterns,
   });
@@ -232,27 +235,43 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
   return { ok: outcome !== "forgotten" && outcome !== "superseded", lines: [...lines, describeSaved(capture, saved.value)] };
 }
 
-/** One line per link (plus a line for each channel added on the way). */
+function couldNotSave(deps: KnowledgeOpsDeps, where: string, err: unknown): { ok: false; lines: string[] } {
+  const reason = (err as Error).message ?? String(err);
+  log(deps, "capture", false, where, reason);
+  const step = typeof (err as NodeJS.ErrnoException).code === "string"
+    ? "; check that path, and that ~/.pmk/knowledge is writable by this user and has free space, then run it again"
+    : "";
+  return { ok: false, lines: [`failed ${where}: could not save: ${reason}${step}`] };
+}
+
+/**
+ * One line per link (plus a line for each channel added on the way). The
+ * command takes one ticket before its first Slack call and every link uses
+ * it, so a forget that lands anywhere after the command started wins.
+ */
 export async function captureLinks(
   deps: KnowledgeOpsDeps,
   inputs: readonly string[],
   project?: string,
 ): Promise<{ lines: string[]; failed: number }> {
+  let ticket: Locked<Ticket>;
+  try {
+    ticket = takeTicket();
+  } catch (err) {
+    return { lines: inputs.flatMap((input) => couldNotSave(deps, input, err).lines), failed: inputs.length };
+  }
+  if (ticket.kind === "held") {
+    const { message } = ticket;
+    return { lines: inputs.map((input) => `blocked ${input}: ${message}`), failed: inputs.length };
+  }
   const me: Identity = await whoAmI(deps.client);
   const lines: string[] = [];
   let failed = 0;
   for (const input of inputs) {
     const ref = parseSlackMessageLink(input);
     const result = ref
-      ? await captureOne(deps, me, ref, project?.trim() || undefined).catch((err: unknown) => {
-        const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
-        const reason = (err as Error).message ?? String(err);
-        log(deps, "capture", false, where, reason);
-        const step = typeof (err as NodeJS.ErrnoException).code === "string"
-          ? "; check that path, and that ~/.pmk/knowledge is writable by this user and has free space, then run it again"
-          : "";
-        return { ok: false, lines: [`failed ${where}: could not save: ${reason}${step}`] };
-      })
+      ? await captureOne(deps, me, ticket.value, ref, project?.trim() || undefined)
+        .catch((err: unknown) => couldNotSave(deps, `${ref.channel}/${ref.threadTs ?? ref.ts}`, err))
       : { ok: false, lines: [`blocked ${input}: not a Slack message link (${LINK_FORMAT})`] };
     if (!result.ok) failed++;
     lines.push(...result.lines);
