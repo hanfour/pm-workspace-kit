@@ -12,6 +12,7 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ### Fixed
 
+- **An approval POST is bounded like a review POST.** It runs under the leash with a 30 s deadline, so a gateway killed mid-POST cannot leave a `gh` behind that lands a second approval after the reconcile window.
 - **A review POST cannot land after its claim was released.** The `gh api` call that posts the review ran as a plain child of the gateway with a 30 s timer held by the gateway. A gateway killed outright took the timer with it, gh has no overall HTTP deadline, and a stalled POST could land after the 10-minute settle window had released the claim and a rerun had posted again. The POST now runs under the leash: it stops with the gateway, and the leash itself stops it 30 s after it started (SIGTERM, SIGKILL 5 s later), even when the gateway is alive but stuck. A failed POST still reports its exit code, `timed out` and the HTTP status.
 - **The startup sweep no longer mistakes a claim for an archive.** Archives left by `rerun` were recognised by `.history.` anywhere in the file name, so an unreadable claim for a repo whose name contains `.history.` was deleted by age. Only the exact archive suffix `.history.<ms>.<pid>.json` matches now.
 - **A review GitHub refused can be retried at once.** When the POST got a 4xx answer (other than 408), nothing was posted and nothing can land later, so the claim is released immediately; a timeout, a 408 or a 5xx still waits out the settle window.

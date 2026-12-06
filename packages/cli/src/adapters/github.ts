@@ -680,7 +680,7 @@ export async function createPullRequestApproval(
   args: { slug: string; pr: number; commitId: string; body: string; token?: string },
   deps: GithubDeps = {},
 ): Promise<PullRequestApprovalResult> {
-  const exec = deps.exec ?? defaultExec;
+  const exec = deps.exec ?? leashedExec;
   const gh = (deps.findBinary ?? findGhBinary)();
   if (!gh) throw new Error("gh is unavailable");
   try {

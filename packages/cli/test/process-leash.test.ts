@@ -122,12 +122,12 @@ describe("process groups outlive nothing they belong to", () => {
 
   // A POST gh could still deliver after the claim's settle window has let a
   // rerun post again, so it must not outlive a gateway killed outright.
-  it("a gateway killed outright mid review POST takes the blocked gh with it", { timeout: PROCESS_GROUP_KILL_GRACE_MS + 15_000 }, async () => {
+  for (const kind of ["review", "approve"] as const) it(`a gateway killed outright mid ${kind} POST takes the blocked gh with it`, { timeout: PROCESS_GROUP_KILL_GRACE_MS + 15_000 }, async () => {
     const gh = path.join(tmp, "gh");
     fs.writeFileSync(gh, `#!/bin/sh\ntrap "" TERM\necho $$ > "$PMK_TEST_GH_PID"\nwhile :; do sleep 1; done\n`, { mode: 0o755 });
     const parent = spawn(
       process.execPath,
-      ["--import", "tsx", path.join(__dirname, "fixtures", "gh-review-parent.ts"), gh],
+      ["--import", "tsx", path.join(__dirname, "fixtures", "gh-review-parent.ts"), gh, kind],
       { cwd: path.join(__dirname, ".."), stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, PMK_TEST_GH_PID: pidFile } },
     );
     spawned.push(parent.pid!);
