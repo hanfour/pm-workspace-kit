@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { buildStatusReport, statusCmd } from "../src/commands/gateway/ops";
 import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
 import { writeRunState } from "../src/gateway/run-state";
+import { appendGatewayEvent, type GatewayEvent } from "../src/gateway/events";
 import type { PsResult } from "../src/gateway/service-control/observe";
 
 // Never point HOME back at the operator's home. Test files run in separate
@@ -20,6 +21,20 @@ describe("gateway status (persisted)", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-ops-")); process.env.HOME = tmp; });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG_HOME; });
+
+  it("an unreadable gateway.json is reported, not thrown", () => {
+    fs.mkdirSync(path.join(tmp, ".pmk"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".pmk", "gateway.json"), "{ not json");
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /mra workspace: \(config unreadable/);
+    assert.equal(r.data.mraWorkspace, null);
+  });
+
+  it("an offline event whose reason is not a string is skipped, not thrown", () => {
+    appendGatewayEvent({ type: "gateway.offline", reason: { toString: null } } as unknown as GatewayEvent);
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /last offline reason: —/);
+  });
 
   it("dead pid → 🔴 down; never executes a {cmd} secret", () => {
     const sentinel = path.join(tmp, "RAN");

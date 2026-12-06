@@ -442,12 +442,20 @@ export function buildStatusReport(
   const heartbeatAge = hbAt === undefined ? undefined : now - hbAt;
   const v = statusVerdict(proc, heartbeatAge);
   // NOTE: loadRawGatewayConfig — MUST NEVER resolve a {cmd}/{env} secret here.
-  const cfg = loadRawGatewayConfig();
+  // status always exits 0: a config it cannot read is reported on its line.
+  let mraWorkspace: string | null = null;
+  let configError: string | undefined;
+  try {
+    const raw = loadRawGatewayConfig().mraWorkspace;
+    mraWorkspace = typeof raw === "string" ? raw : null;
+  } catch (error) {
+    configError = error instanceof Error ? error.message : String(error);
+  }
   const events = readGatewayEvents({ sinceMs: now - RECENT_ACTIVITY_WINDOW_MS });
   const turns = events.filter((e) => e.type === "turn.processed").length;
   const lastOffline = [...events].reverse().find(
     (e): e is typeof e & { type: "gateway.offline"; reason: string } =>
-      e.type === "gateway.offline",
+      e.type === "gateway.offline" && typeof (e as { reason?: unknown }).reason === "string",
   );
   const running = runningRelease(live);
   const current = currentReleaseOrNull();
@@ -465,7 +473,7 @@ export function buildStatusReport(
     },
     turnsLast30m: turns,
     lastOfflineReason: lastOffline?.reason ?? null,
-    mraWorkspace: cfg.mraWorkspace ?? null,
+    mraWorkspace,
   };
   const headline = v.level === "running" ? `${v.emoji} running (${v.note})` : `${v.emoji} ${v.level} — ${v.note}`;
   const lines = [
@@ -478,7 +486,7 @@ export function buildStatusReport(
     ...runningReleaseLines(running, current),
     `  turns/30m: ${turns}`,
     `  last offline reason: ${lastOffline?.reason ?? "—"}`,
-    `  mra workspace: ${cfg.mraWorkspace ?? "(not configured)"}`,
+    `  mra workspace: ${configError !== undefined ? `(config unreadable: ${configError})` : mraWorkspace ?? "(not configured)"}`,
     `  live socket: use \`/pmk admin doctor\` in Slack`,
   ];
   return { level: v.level, text: lines.join("\n"), data };
