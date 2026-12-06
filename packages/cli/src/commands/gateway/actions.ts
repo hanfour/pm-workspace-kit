@@ -237,35 +237,42 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
   },
 ];
 
-const COMMAND = "pmk gateway";
+const GATEWAY_COMMAND = "pmk gateway";
 
 function findAction(name: string, table: readonly GatewayAction[]): GatewayAction | undefined {
   return table.find((a) => a.name === name);
 }
 
-function renderUsage(action: GatewayAction): string {
+function renderUsage(action: GatewayAction, command: string): string {
   const body =
     action.usage.length === 1
-      ? `usage: ${COMMAND} ${action.usage[0]}`
-      : ["usage:", ...action.usage.map((line) => `  ${COMMAND} ${line}`)].join("\n");
+      ? `usage: ${command} ${action.usage[0]}`
+      : ["usage:", ...action.usage.map((line) => `  ${command} ${line}`)].join("\n");
   return action.note ? `${body}\n${action.note}` : body;
 }
 
 /** The usage message of one action, as its handler prints it on a usage error. */
-export function usageText(name: string, table: readonly GatewayAction[] = GATEWAY_ACTIONS): string {
+export function usageText(
+  name: string,
+  table: readonly GatewayAction[] = GATEWAY_ACTIONS,
+  command = GATEWAY_COMMAND,
+): string {
   const action = findAction(name, table);
-  if (!action) throw new Error(`no gateway action named '${name}'`);
-  return renderUsage(action);
+  if (!action) throw new Error(`no ${command} action named '${name}'`);
+  return renderUsage(action, command);
 }
 
 /** Every action with its summary, one per line, for `pmk gateway --help`. */
-export function gatewayActionList(table: readonly GatewayAction[] = GATEWAY_ACTIONS): string {
+export function gatewayActionList(
+  table: readonly GatewayAction[] = GATEWAY_ACTIONS,
+  command = GATEWAY_COMMAND,
+): string {
   const width = Math.max(...table.map((a) => a.name.length));
   return [
     "Actions:",
     ...table.map((a) => `  ${a.name.padEnd(width)}  ${a.summary}`),
     "",
-    `Run \`${COMMAND} <action> --help\` for an action's usage.`,
+    `Run \`${command} <action> --help\` for an action's usage.`,
   ].join("\n");
 }
 
@@ -317,20 +324,21 @@ export function resolveInvocation(
   name: string,
   rest: readonly string[],
   table: readonly GatewayAction[] = GATEWAY_ACTIONS,
+  command = GATEWAY_COMMAND,
 ): Invocation {
   const action = findAction(name, table);
   if (!action) {
     return {
       kind: "error",
-      message: `${COMMAND}: unknown action '${name}'. Actions: ${table.map((a) => a.name).join(", ")}.`,
+      message: `${command}: unknown action '${name}'. Actions: ${table.map((a) => a.name).join(", ")}.`,
     };
   }
-  if (wantsHelp(rest)) return { kind: "help", text: `${action.summary}\n\n${renderUsage(action)}` };
+  if (wantsHelp(rest)) return { kind: "help", text: `${action.summary}\n\n${renderUsage(action, command)}` };
   const rejected = firstRejected(action.args, rest, name);
   if (rejected) {
     return {
       kind: "error",
-      message: `${COMMAND} ${rejected.path}: ${rejected.reason}. Run \`${COMMAND} ${name} --help\` for usage.`,
+      message: `${command} ${rejected.path}: ${rejected.reason}. Run \`${command} ${name} --help\` for usage.`,
     };
   }
   return { kind: "run", action };

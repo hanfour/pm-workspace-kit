@@ -7,6 +7,8 @@ export { buildAtomTelemetryReport } from "./atoms";
 export interface GatewayDispatchDeps {
   table: readonly GatewayAction[];
   print: (line: string) => void;
+  /** The command the table belongs to, as messages name it. */
+  command?: string;
 }
 
 /**
@@ -19,7 +21,8 @@ export async function dispatchGateway(
   rest: string[],
   deps: GatewayDispatchDeps = { table: GATEWAY_ACTIONS, print: println },
 ): Promise<number | undefined> {
-  const invocation = resolveInvocation(action, rest, deps.table);
+  const command = deps.command ?? "pmk gateway";
+  const invocation = resolveInvocation(action, rest, deps.table, command);
   switch (invocation.kind) {
     case "help":
       deps.print(invocation.text);
@@ -33,7 +36,7 @@ export async function dispatchGateway(
         return undefined;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        deps.print(chalk.red(`pmk gateway ${action}: ${reason.split("\n")[0]}`));
+        deps.print(chalk.red(`${command} ${action}: ${reason.split("\n")[0]}`));
         return 1;
       }
   }

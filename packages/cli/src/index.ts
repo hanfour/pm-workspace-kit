@@ -4,6 +4,7 @@ import * as dotenv from "dotenv";
 import pkg from "../package.json";
 import { recordFirstRun } from "./run-markers";
 import { gatewayActionList } from "./commands/gateway/actions";
+import { KNOWLEDGE_ACTIONS, KNOWLEDGE_COMMAND } from "./commands/knowledge/actions";
 // Each command's module is loaded when that command runs, not at startup:
 // importing all of them (the Claude Agent SDK among them) made every `pmk`
 // invocation, `--help` included, pay for code it would never execute.
@@ -81,6 +82,16 @@ program
   .passThroughOptions()
   .action(async (action: string, rest: string[]) => {
     await (await import("./commands/gateway")).gatewayCommand(action, rest);
+  });
+
+program
+  .command("knowledge <action> [args...]")
+  .description("Incident threads as evidence: which channels to read, capture threads by link, forget them.")
+  .addHelpText("after", `\n${gatewayActionList(KNOWLEDGE_ACTIONS, KNOWLEDGE_COMMAND)}`)
+  .allowUnknownOption()
+  .passThroughOptions()
+  .action(async (action: string, rest: string[]) => {
+    await (await import("./commands/knowledge")).knowledgeCommand(action, rest);
   });
 
 program
