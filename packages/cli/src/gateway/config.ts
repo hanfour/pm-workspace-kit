@@ -735,6 +735,27 @@ export function isAdmin(cfg: GatewayConfig, userId: string): boolean {
   return Array.isArray(cfg.admins) && cfg.admins.includes(userId);
 }
 
+export type AdminCheck = { ok: true; admin: boolean } | { ok: false; reason: string };
+
+/**
+ * Whether `userId` is an admin in gateway.json as it is now, so removing an
+ * admin takes effect on their next command without a restart. A file that
+ * cannot be read or parsed admits no one, and says why.
+ */
+export function isAdminNow(userId: string): AdminCheck {
+  const file = gatewayConfigPath();
+  if (!fs.existsSync(file)) return { ok: false, reason: `${file} does not exist; run \`pmk gateway init\` on the host` };
+  try {
+    return { ok: true, admin: loadRawGatewayConfig().admins.includes(userId) };
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      return { ok: false, reason: `${file} is not valid JSON (${err.message}): fix it on the host, then run \`pmk gateway doctor\`` };
+    }
+    const code = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+    return { ok: false, reason: `could not read ${file} (${code}): check that file on the host, then run \`pmk gateway doctor\`` };
+  }
+}
+
 /**
  * Raised when a save would overwrite a config that changed after the snapshot
  * being saved was read. Distinct from AuthorizationLockBusyError: the lock says

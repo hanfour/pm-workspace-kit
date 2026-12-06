@@ -97,6 +97,40 @@ describe("/pmk admin knowledge", () => {
   });
 });
 
+describe("/pmk admin reads the admin list from gateway.json on every command", () => {
+  function setAdmins(admins: string[]): void {
+    const cfg = JSON.parse(fs.readFileSync(gatewayConfigPath(), "utf8"));
+    fs.writeFileSync(gatewayConfigPath(), JSON.stringify({ ...cfg, admins }, null, 2));
+  }
+
+  it("an admin removed from the file while the gateway runs is refused at once; one added is accepted", async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const { run, posts, calls } = handler();
+    setAdmins(["U0NEWADM1"]);
+    await run("D0ADMINDM", "U0ADMIN01", "admin knowledge channels");
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge capture ${LINK}`);
+    await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
+    await run("D0ADMINDM", "U0ADMIN01", "admin status");
+    assert.equal(posts.length, 4);
+    for (const p of posts) assert.match(p.text, /限管理員/, p.text);
+    assert.deepEqual(calls, [], "a refused admin reaches no Slack read");
+    await run("D0NEWDM01", "U0NEWADM1", "admin knowledge channels");
+    assert.equal(posts[4].text, "knowledge thread channels (1):\n  <#C0123ABCD>  project acme-ads");
+  });
+
+  it("a gateway.json that cannot be read refuses every admin command with the reason", async () => {
+    writeConfig();
+    const { run, posts } = handler();
+    fs.rmSync(gatewayConfigPath());
+    await run("D0ADMINDM", "U0ADMIN01", "admin status");
+    fs.mkdirSync(gatewayConfigPath());
+    await run("D0ADMINDM", "U0ADMIN01", "admin knowledge channels");
+    assert.equal(posts.length, 2);
+    assert.match(posts[0].text, /^:x: .*gateway\.json does not exist; run `pmk gateway init`/);
+    assert.match(posts[1].text, /^:x: .*could not read .*gateway\.json \(EISDIR\)/);
+  });
+});
+
 describe("/pmk admin knowledge answers every failure", () => {
   const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
   const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);

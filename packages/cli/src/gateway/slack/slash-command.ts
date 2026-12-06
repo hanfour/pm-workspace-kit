@@ -1,6 +1,6 @@
 import { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
-import { isAdmin } from "../config";
+import { isAdminNow } from "../config";
 import { handleAdminSlash } from "./admin";
 import { isInChannelKnowledgeCommand } from "./admin-knowledge";
 import { createKnowledgeWebClient, type KnowledgeWebClient } from "../knowledge-threads/slack-api";
@@ -264,7 +264,12 @@ export class SlashCommandHandler {
         const answer = inChannel
           ? (text: string) => this.web.chat.postMessage({ channel: userId, text })
           : reply;
-        if (!isAdmin(this.config, userId)) {
+        const admin = isAdminNow(userId);
+        if (!admin.ok) {
+          await answer(`:x: 無法確認管理員名單，所以沒有執行：${admin.reason}`);
+          return;
+        }
+        if (!admin.admin) {
           await answer(":lock: 此命令限管理員使用。");
           return;
         }
