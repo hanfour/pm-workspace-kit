@@ -8,11 +8,20 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
-## [Unreleased]
+## [Unreleased] — Gateway operations output tells the truth
 
 ### Fixed
 
 - **Tests can no longer change the live launchd service.** launchd ignores `$HOME`, so a test with an isolated home still reaches the operator's real `com.pmk.gateway` when it ends up with the real dependencies. On 2026-12-06 a test written against a newer `stop` signature ran against the old one, its injected fakes were dropped, and `launchctl bootout` took the production gateway down. Inside a `node --test` process, PMK now refuses every launchctl subcommand but `print`, any signal but the signal-0 probe from `stop` and `restart`, and starting a detached gateway. A test fails if a new file names launchctl as a command.
+- **No hint says `bootout && bootstrap` any more.** Run back to back, `bootout` returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down. `install-service` now checks with `launchctl print` (read-only) whether the service is loaded after writing the plist. When it is, or when `print` does not answer, it says `kickstart` will not pick up the change and prints the steps: `bootout`, wait until `launchctl print` reports the service is not found, then `bootstrap` (retry on `Input/output error`). `activate`'s links-only note, the onboarding guide and the release-dir spec and plan say the same.
+- **The plist sets `ExitTimeOut` 95 s**, so launchd no longer kills the gateway 20 s into its 90 s drain. `activate` waits up to 125 s for `ready`, so a normal drain is not judged a failed start and rolled back. An installed service picks up the new plist only after `install-service --force` and one reload of the LaunchAgent.
+- **`gateway status` no longer says degraded for a healthy-looking process.** With the pid alive and a fresh heartbeat, the CLI cannot see the socket, so it reports `running (socket state not visible from here)`. An aging heartbeat is still degraded.
+
+### Added
+
+- **The gateway records which release it runs** in `runtime.json` (`release`).
+- **`gateway status` shows the phase and the running release** next to the release `current` names, with one warning line and the `pmk gateway activate <current>` command when they differ. `status --json` prints `level`, `pid`, `phase`, `supervised`, `serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release` (`running`, `current`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`. `status` still always exits 0.
+- **`gateway doctor` `service-definition` check** warns when the definition launchd loaded differs from the plist on disk (program arguments, environment variable names, exit timeout), and when the plist or the `launchctl print` output cannot be read. It only runs `launchctl print`.
 
 ## [v0.46.3] — 2026-12-03 — Honest states for cases, escalations and reviews
 
