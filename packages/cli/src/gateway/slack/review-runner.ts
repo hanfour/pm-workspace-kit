@@ -7,7 +7,8 @@
  * creates and removes. A run never works in a directory another run made. Its
  * correctness protocol is that every early exit passes through the `finally`,
  * which reads `posted` to decide whether the claim survives as an idempotency
- * record or is released for retry. That is why the bracket is NOT split — it
+ * record or is released for retry (for a stopped run, after asking GitHub;
+ * see settleUnpostedClaim). That is why the bracket is NOT split — it
  * moved whole, and the state it owns (`inFlight`) moved with it.
  */
 import { markPriorReviewComments } from "../../adapters/github";
@@ -110,10 +111,12 @@ export class ReviewRunner {
    * in-flight review, which stops its mra child's process group so nothing it
    * started runs on as an orphan. The claim is NOT released here: until the
    * group is gone a descendant can still post, and a released claim would
-   * let the next gateway start a second review of the same commit. The run's own finally releases it after
-   * the child has closed; if the process exits first, the claim stays
-   * interrupted and the 20-minute takeover rule protects it. Returns one
-   * thread notice per drained review, still posting, so an exit can wait.
+   * let the next gateway start a second review of the same commit. The run's
+   * own finally settles it after the child has closed, releasing it only when
+   * GitHub holds no review of the commit from this identity; if the process
+   * exits first, the claim stays interrupted and the 20-minute takeover rule
+   * protects it. Returns one thread notice per drained review, still posting,
+   * so an exit can wait.
    */
   drainOnShutdown(log: (msg: string) => void): Promise<void>[] {
     this.closeAdmission();
@@ -162,6 +165,46 @@ export class ReviewRunner {
       void this.deps.reply(w.channelId, w.threadTs, `:white_check_mark: 現在可以開始 review ${w.label} 了，請再發送一次原本的指令：${w.url}`);
     }
     this.waiting = stillWaiting;
+  }
+
+  /**
+   * Release the claim of a run that did not see its review posted, unless its
+   * review child may have posted anyway. A run stopped by a shutdown hears
+   * nothing back from its child, which can post before the stop reaches it.
+   * By the time this runs the child's process group has closed, so GitHub's
+   * answer is final: only a definite "none" releases. A review found there
+   * finalizes the claim, so a retry is told it was reviewed; no answer keeps
+   * the claim held for the interrupted-takeover rule to decide.
+   */
+  private async settleUnpostedClaim(run: {
+    claimRef: ReviewRef;
+    slug: string;
+    pr: number;
+    url: string;
+    actor: string | undefined;
+    token: string | undefined;
+    childMayHavePosted: boolean;
+  }): Promise<void> {
+    if (!run.childMayHavePosted) {
+      releaseReview(run.claimRef);
+      return;
+    }
+    const found = run.actor
+      ? await Promise.resolve()
+          .then(() => this.deps.gateway.findOwnReviewOnCommit({
+            slug: run.slug, pr: run.pr, commitId: run.claimRef.headSha, actor: run.actor!, token: run.token,
+          }))
+          .catch(() => undefined)
+      : undefined;
+    const label = `${run.slug}#${run.pr}@${run.claimRef.headSha.slice(0, 8)}`;
+    if (found === null) {
+      releaseReview(run.claimRef);
+    } else if (found) {
+      this.deps.onLog(`review: ${label} was posted before the stop reached it — claim kept as reviewed`);
+      finalizeReview(run.claimRef, { status: found.state, reviewUrl: run.url });
+    } else {
+      this.deps.onLog(`review: could not tell whether ${label} was posted before the stop — claim kept`);
+    }
   }
 
   /** Wait before a single retry, unless the run was aborted (shutdown drain). */
@@ -400,6 +443,10 @@ export class ReviewRunner {
       : undefined;
 
     let posted = false;
+    // Who the review posts as, once known, and whether a review child ever
+    // ran: a run stopped after that cannot know whether its child posted.
+    let actor: string | undefined;
+    let childStarted = false;
     // This run's private workspace. Only a path until the metadata is copied
     // in below; the finally removes whatever exists there by then.
     const reviewWorkspace = newReviewRunDir();
@@ -450,7 +497,7 @@ export class ReviewRunner {
       // token's identity. Without a pin, ctx.token is undefined → getAuthUser
       // checks the HOST AMBIENT gh identity (what mra falls back to). Either
       // way this checks "who the review will be posted as".
-      const actor = await gateway.getAuthUser({ token: ctx.token });
+      actor = await gateway.getAuthUser({ token: ctx.token });
       if (ctx.review.expectedGhUser && actor !== ctx.review.expectedGhUser) {
         await skip(
           "gh-actor",
@@ -491,6 +538,7 @@ export class ReviewRunner {
       };
       // Invoke the backend with the transient-failure / REVIEW_INCOMPLETE retry
       // policy; res.status may be reassigned below on the protocol-v1 path.
+      childStarted = true;
       const { res, retried } = await runMraReviewWithRetry(gateway, mraArgs, {
         onProgress,
         onLog,
@@ -616,7 +664,17 @@ export class ReviewRunner {
     } finally {
       progress?.dispose();
       this.inFlight.delete(inflight);
-      if (!posted) releaseReview(claimRef);
+      if (!posted) {
+        try {
+          await this.settleUnpostedClaim({
+            claimRef, slug, pr: ref.number, url: ref.url, actor, token: ctx.token,
+            childMayHavePosted: childStarted && controller.signal.aborted,
+          });
+        } catch (err) {
+          // The claim stays held; a run must still settle so an exit is not kept waiting.
+          onLog(`review: could not settle the claim of ${slug}#${ref.number}: ${(err as Error).message}`);
+        }
+      }
       this.runs.delete(run);
       settleRun();
       try {

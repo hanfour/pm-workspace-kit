@@ -47,6 +47,7 @@ import {
   hasPullRequestApproval as hasPullRequestApprovalImpl,
   createPullRequestReview as createPullRequestReviewImpl,
   findPostedReview as findPostedReviewImpl,
+  findOwnReviewOnCommit as findOwnReviewOnCommitImpl,
   getPrDiffHunks as getPrDiffHunksImpl,
 } from "../../adapters/github";
 import {
@@ -102,6 +103,7 @@ export interface ReviewGateway {
   hasPullRequestApproval: typeof hasPullRequestApprovalImpl;
   createPullRequestReview: typeof createPullRequestReviewImpl;
   findPostedReview: typeof findPostedReviewImpl;
+  findOwnReviewOnCommit: typeof findOwnReviewOnCommitImpl;
   getPrDiffHunks: typeof getPrDiffHunksImpl;
   prepareReviewClone: typeof prepareReviewCloneImpl;
   ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
@@ -123,6 +125,7 @@ export const realReviewGateway: ReviewGateway = {
   hasPullRequestApproval: hasPullRequestApprovalImpl,
   createPullRequestReview: createPullRequestReviewImpl,
   findPostedReview: findPostedReviewImpl,
+  findOwnReviewOnCommit: findOwnReviewOnCommitImpl,
   getPrDiffHunks: getPrDiffHunksImpl,
   prepareReviewClone: prepareReviewCloneImpl,
   ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,

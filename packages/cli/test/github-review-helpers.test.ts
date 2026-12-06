@@ -303,4 +303,23 @@ describe("jq filters compile and select what they claim (real jq)", () => {
       { reviewId: 4, state: "CHANGES_REQUESTED" },
     );
   });
+
+  it("findOwnReviewOnCommit", { skip: !jqAvailable }, async () => {
+    const { findOwnReviewOnCommit } = await import("../src/adapters/github");
+    const a = "a".repeat(40);
+    const args = { slug: "o/r", pr: 1, commitId: a, actor: "pmk-bot" };
+    const lookup = (reviews: unknown[]) => findOwnReviewOnCommit(args, { findBinary: () => "gh", exec: viaJq(reviews) as never });
+    const notOurs = [
+      { id: 1, state: "APPROVED", commit_id: a, user: { login: "pmk-bot" }, body: "approval" },
+      { id: 2, state: "COMMENTED", commit_id: a, user: { login: "someone" }, body: "x" },
+      { id: 3, state: "COMMENTED", commit_id: "c".repeat(40), user: { login: "pmk-bot" }, body: "x" },
+      { id: 4, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: "⚠️ REVIEW_INCOMPLETE — re-run" },
+    ];
+    assert.equal(await lookup(notOurs), null);
+    assert.deepEqual(
+      await lookup([...notOurs, { id: 5, state: "COMMENTED", commit_id: a, user: { login: "pmk-bot" }, body: null }]),
+      { reviewId: 5, state: "COMMENTED" },
+    );
+    assert.equal(await findOwnReviewOnCommit(args, { findBinary: () => "gh", exec: async () => { throw new Error("gh down"); } }), undefined);
+  });
 });

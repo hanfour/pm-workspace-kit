@@ -397,6 +397,39 @@ export async function findPostedReview(
   }
 }
 
+export function buildGhArgs_findOwnReviewOnCommit(args: { slug: string; pr: number; commitId: string; actor: string }): string[] {
+  // A REVIEW_INCOMPLETE placeholder evaluated nothing; a retry must stay possible after one.
+  return ["api", "--paginate", `repos/${args.slug}/pulls/${args.pr}/reviews`, "--jq",
+    `.[] | select((.state == \"COMMENTED\" or .state == \"CHANGES_REQUESTED\") and .commit_id == \"${args.commitId}\" and .user.login == \"${args.actor}\" and ((.body // \"\") | contains(\"REVIEW_INCOMPLETE\") | not)) | \"\\(.id) \\(.state)\"`];
+}
+
+/**
+ * Whether this identity has a review on this commit, whatever posted it. A
+ * review run that was stopped before it reported back asks this before it
+ * gives up its claim: the review child may have posted first. `null` means
+ * GitHub answered and has none; `undefined` means the question could not be
+ * answered, which callers must not read as "none".
+ */
+export async function findOwnReviewOnCommit(
+  args: { slug: string; pr: number; commitId: string; actor: string; token?: string },
+  deps: GithubDeps = {},
+): Promise<{ reviewId: number; state: string } | null | undefined> {
+  const exec = deps.exec ?? defaultExec;
+  const gh = (deps.findBinary ?? findGhBinary)();
+  if (!gh || !isSafeRepoPath(args.slug) || !/^[0-9a-f]{40}$/i.test(args.commitId) || !/^[A-Za-z0-9-]+$/.test(args.actor)) return undefined;
+  try {
+    const env = args.token ? { ...process.env, GH_TOKEN: args.token } : process.env;
+    const { stdout } = await exec(gh, buildGhArgs_findOwnReviewOnCommit(args), { env, timeoutMs: 15_000 });
+    const last = stdout.trim().split("\n").filter(Boolean).at(-1);
+    if (!last) return null;
+    const [id, state] = last.trim().split(/\s+/);
+    const reviewId = Number(id);
+    return Number.isInteger(reviewId) && state ? { reviewId, state } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function approvalProtectionReady(
   args: { slug: string; branch: string; token?: string },
   deps: GithubDeps = {},
