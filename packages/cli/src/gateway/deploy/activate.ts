@@ -58,14 +58,31 @@ interface Flip {
   oldPrevious: string | undefined;
 }
 
-/** Restores the links only if they still name what this activate wrote. */
+/**
+ * Restores the links only if they still name what this activate wrote. With
+ * no current before, that is removing the current link it created.
+ */
 function restoreLinks(f: Flip): boolean {
-  if (f.oldCurrent === undefined) return false;
-  if (readLink(f.root, "current") !== f.name || readLink(f.root, "previous") !== f.oldCurrent) return false;
+  if (readLink(f.root, "current") !== f.name) return false;
+  if (f.oldCurrent === undefined) {
+    removeLink(f.root, "current");
+    return true;
+  }
+  if (readLink(f.root, "previous") !== f.oldCurrent) return false;
   pointLink(f.root, "current", f.oldCurrent);
   if (f.oldPrevious) pointLink(f.root, "previous", f.oldPrevious);
   else removeLink(f.root, "previous");
   return true;
+}
+
+/** A restart that threw may have changed the service before it did: it is a failed restart, not a refusal. */
+async function restartOrFailed(d: ActivateDeps): Promise<RestartResult> {
+  try {
+    return await d.restart();
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    return { outcome: "failed", exitCode: 1, lines: [`the restart stopped with an error (${text}) and may have changed the service.`] };
+  }
 }
 
 export async function activateRelease(
@@ -99,7 +116,7 @@ export async function activateRelease(
     };
   }
 
-  const attempt = await d.restart();
+  const attempt = await restartOrFailed(d);
   const f: Flip = { root: a.root, name: a.name, oldCurrent, oldPrevious };
   if (REFUSALS.has(attempt.outcome)) {
     const restored = flipped && restoreLinks(f);
@@ -107,7 +124,7 @@ export async function activateRelease(
       outcome: "refused",
       release: a.name,
       previous,
-      message: `${a.name} was not activated: ${restartLines(attempt)} ${restored ? `current → ${oldCurrent} again; ` : ""}the service was not changed.`,
+      message: `${a.name} was not activated: ${restartLines(attempt)} ${restored ? (oldCurrent ? `current → ${oldCurrent} again; ` : "removed the current link it created; ") : ""}the service was not changed.`,
     };
   }
   if (attempt.outcome === "restarted" && attempt.ready?.release === a.name) {
@@ -144,7 +161,7 @@ async function recoverRelease(f: Flip, d: ActivateDeps, failure: string): Promis
       message: `${f.name}: ${failure} ${links} ${f.oldCurrent} is still running and ready; not restarted.`,
     };
   }
-  const recovered = await d.restart();
+  const recovered = await restartOrFailed(d);
   if (recovered.outcome === "restarted" && recovered.ready?.release === f.oldCurrent) {
     return { outcome: "rolled-back", release: f.name, previous: f.oldCurrent, message: `${f.name}: ${failure} ${links} rolled back to ${f.oldCurrent}.` };
   }

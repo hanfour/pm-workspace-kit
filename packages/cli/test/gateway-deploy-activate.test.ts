@@ -194,6 +194,58 @@ describe("activateRelease", () => {
     assert.match(r.message, /left as they are/);
   });
 
+  it("the restart throws after the links flipped: links restored, observed, one recovery restart: rolled-back", async () => {
+    const root = setup(OLD);
+    const svc = fakeService(root, ["throws", "ready"], { running: OLD });
+    const r = await activateRelease({ root, name: NEW }, svc.deps);
+    assert.equal(r.outcome, "rolled-back");
+    assert.equal(readLink(root, "current"), OLD);
+    assert.deepEqual(svc.restarts, [NEW, OLD]);
+    assert.match(r.message, /EAGAIN/);
+  });
+
+  it("the restart throws and so does the recovery: failed, with both errors, links restored", async () => {
+    const root = setup(OLD);
+    const svc = fakeService(root, ["throws", "throws"], { running: OLD });
+    const r = await activateRelease({ root, name: NEW }, svc.deps);
+    assert.equal(r.outcome, "failed");
+    assert.equal(r.message.match(/EAGAIN/g)?.length, 2);
+    assert.equal(readLink(root, "current"), OLD);
+    assert.equal(svc.restarts.length, 2);
+  });
+
+  it("current already names it and the restart throws: failed, links untouched", async () => {
+    const root = setup(NEW, OLD);
+    const svc = fakeService(root, ["throws"], { running: OLD });
+    const r = await activateRelease({ root, name: NEW }, svc.deps);
+    assert.equal(r.outcome, "failed");
+    assert.equal(readLink(root, "current"), NEW);
+    assert.match(r.message, /EAGAIN/);
+  });
+
+  it("first-ever deploy, restart refused: the current link it created is removed", async () => {
+    const root = setup();
+    const svc = fakeService(root, ["unknown"], { where: "plist-current" });
+    const r = await activateRelease({ root, name: NEW }, svc.deps);
+    assert.equal(r.outcome, "refused");
+    assert.equal(readLink(root, "current"), undefined);
+    assert.equal(readLink(root, "previous"), undefined);
+    assert.match(r.message, /removed the current link/);
+  });
+
+  it("first-ever deploy, restart refused, current repointed meanwhile: left as it is", async () => {
+    const root = setup();
+    const svc = fakeService(root, ["unknown"], { where: "plist-current" });
+    const restart = svc.deps.restart;
+    svc.deps.restart = async () => {
+      pointLink(root, "current", OLD);
+      return restart();
+    };
+    const r = await activateRelease({ root, name: NEW }, svc.deps);
+    assert.equal(r.outcome, "refused");
+    assert.equal(readLink(root, "current"), OLD);
+  });
+
   it("first-ever deploy that never becomes ready: failed, nothing to roll back to", async () => {
     const root = setup();
     const svc = fakeService(root, ["not-ready-down"]);
