@@ -107,10 +107,10 @@ export class ReviewRunner {
 
   /**
    * A (graceful drain): on gateway shutdown, close admission and abort every
-   * in-flight review, which SIGTERMs its mra child so it doesn't run on as an
-   * orphan. The claim is NOT released here: a child that outlives SIGTERM can
-   * still post, and a released claim would let the next gateway start a
-   * second review of the same commit. The run's own finally releases it after
+   * in-flight review, which stops its mra child's process group so nothing it
+   * started runs on as an orphan. The claim is NOT released here: until the
+   * group is gone a descendant can still post, and a released claim would
+   * let the next gateway start a second review of the same commit. The run's own finally releases it after
    * the child has closed; if the process exits first, the claim stays
    * interrupted and the 20-minute takeover rule protects it. Returns one
    * thread notice per drained review, still posting, so an exit can wait.
@@ -370,8 +370,8 @@ export class ReviewRunner {
       return;
     }
 
-    // A: register this review so a shutdown can abort it (SIGTERM the mra
-    // child) and release its claim, instead of orphaning it.
+    // A: register this review so a shutdown can abort it (stop the mra
+    // child's process group) and release its claim, instead of orphaning it.
     const inflight: InFlightReview = {
       claimRef,
       controller,

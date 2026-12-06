@@ -17,6 +17,7 @@
 
 import type { PrDiscussionItem } from "./github";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { stopProcessGroup } from "./process-group";
 import { promisify } from "node:util";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -662,8 +663,10 @@ function runMraAskOnce(
  * can customise both without duplicating the machinery.
  *
  * Behaviour is identical to `runMraAskOnce` (chunks, overflow guard,
- * SIGTERM on timeout, settle-once). On success, `parseResult` is called
- * on the accumulated stdout and merged into the returned value.
+ * timeout, settle-once). A review or analyze child runs in its own process
+ * group and is stopped as a group (see stopProcessGroup). On success,
+ * `parseResult` is called on the accumulated stdout and merged into the
+ * returned value.
  */
 function spawnMraCommand(
   binary: string,
@@ -672,7 +675,7 @@ function spawnMraCommand(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   onProgress: ((line: string) => void) | undefined,
-  /** When aborted (gateway shutdown / drain), SIGTERM the child and settle. */
+  /** When aborted (gateway shutdown / drain), stop the child's process group and settle. */
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; stdout: string; stderr: string; reason?: string }> {
   return new Promise((resolve) => {
@@ -694,7 +697,8 @@ function spawnMraCommand(
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(binary, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env });
+      // Its own process group, so a stop reaches everything mra started.
+      child = spawn(binary, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env, detached: true });
     } catch (err) {
       settle({ ok: false, stdout: "", stderr: "", reason: (err as Error).message });
       return;
@@ -708,16 +712,13 @@ function spawnMraCommand(
     let aborted = false;
     let stdoutOverflowed = false;
 
-    // A: on gateway shutdown, kill the in-flight review child so it can't run
-    // on as an orphan (wasting compute, possibly posting after the claim is
-    // released). The close handler reports an "aborted" reason.
+    // A: on gateway shutdown, stop the in-flight review child and its
+    // descendants so none runs on as an orphan (wasting compute, possibly
+    // posting after the claim is released). The close handler reports an
+    // "aborted" reason.
     onAbort = () => {
       aborted = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
+      stopProcessGroup(child);
     };
     if (signal) {
       if (signal.aborted) onAbort();
@@ -726,11 +727,7 @@ function spawnMraCommand(
 
     timeoutHandle = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
+      stopProcessGroup(child);
     }, timeoutMs);
 
     child.stdout?.setEncoding("utf8");
@@ -740,11 +737,7 @@ function spawnMraCommand(
         stdoutBytes += Buffer.byteLength(chunk, "utf8");
         if (stdoutBytes > MAX_MRA_STDOUT_BYTES) {
           stdoutOverflowed = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            /* already gone */
-          }
+          stopProcessGroup(child);
         }
       }
       lineBuf += chunk;
@@ -816,7 +809,7 @@ export async function runMraReview(
     strategy: ReviewStrategy;
     cwd: string;
     timeoutMs?: number;
-    /** Abort to SIGTERM the review child (gateway shutdown / drain). */
+    /** Abort to stop the review child and its descendants (gateway shutdown / drain). */
     signal?: AbortSignal;
     providerMode?: ReviewProviderMode;
     expectedHeadSha?: string;

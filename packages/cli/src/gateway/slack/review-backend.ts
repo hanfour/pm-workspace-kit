@@ -66,7 +66,7 @@ export function buildReviewMraArgs(params: {
       updatedAt: params.head.updatedAt,
       ...(params.discussion && params.discussion.length > 0 ? { discussion: params.discussion } : {}),
     },
-    signal: params.signal, // shutdown aborts → SIGTERM the review child
+    signal: params.signal, // shutdown aborts → stop the review child's process group
   };
 }
 
