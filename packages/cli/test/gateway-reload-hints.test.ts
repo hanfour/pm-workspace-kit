@@ -37,7 +37,7 @@ function units(text: string): string[] {
       current.push(line);
     } else if (fence !== null) {
       current.push(line);
-      if (marker !== undefined && marker[0] === fence.char && marker.length >= fence.length && /^\s*[`~]+\s*$/.test(line)) {
+      if (marker !== undefined && marker[0] === fence.char && marker.length >= fence.length && /^\s*(`+|~+)\s*$/.test(line)) {
         flush();
         fence = null;
       }
@@ -102,6 +102,7 @@ describe("the raw-sequence detector", () => {
     "a blank line between, in a ~~~ block": "~~~sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n~~~",
     "an indented fence": "  ```sh\n  launchctl bootout gui/501/x\n\n  launchctl bootstrap gui/501 /p\n  ```",
     "a shorter fence inside a longer one": "````sh\nlaunchctl bootout gui/501/x\n```\n\nlaunchctl bootstrap gui/501 /p\n````",
+    "a mixed line that does not close the fence": "```sh\nlaunchctl bootout X\n```~~~\n\nlaunchctl bootstrap Y\n```",
     "print only mentioned": "launchctl bootout X && echo 'launchctl print' && launchctl bootstrap Y",
   };
   for (const [name, text] of Object.entries(caught)) {
