@@ -7,6 +7,7 @@ import { loadRawGatewayConfig } from "../../gateway/config";
 import type { RawGatewayConfig } from "../../gateway/config";
 import { SERVICE_EXIT_TIMEOUT_S, SERVICE_LABEL, installedPlist } from "../../gateway/run-state";
 import { currentEntry, insideGitTree, releasesRoot } from "../../gateway/deploy/paths";
+import { printService, reloadSteps, type PrintResult } from "../../gateway/launchctl";
 
 const LAUNCH_AGENTS_DIR = path.join("Library", "LaunchAgents");
 const COLLAB_SENTINEL = path.join(".collab", "repos.json");
@@ -121,6 +122,27 @@ export function resolveServiceEntry(o: {
   return { entry: actual };
 }
 
+/**
+ * How to make launchd run a plist just written, judged from `launchctl print`
+ * (read-only). An unloaded label takes a plain bootstrap. A loaded one keeps
+ * its old definition, and `kickstart` (restart, activate) will not change
+ * that, so it needs the reload steps.
+ */
+export function loadHintLines(uid: number, plistPath: string, printed: PrintResult): string[] {
+  if (printed.kind === "not-listed") {
+    return [`Next: launchctl bootstrap gui/${uid} ${plistPath} && launchctl enable gui/${uid}/${SERVICE_LABEL}`];
+  }
+  const state = printed.kind === "printed"
+    ? `${SERVICE_LABEL} is loaded, and launchd keeps running the definition it loaded before this plist was written.`
+    : `Could not tell whether ${SERVICE_LABEL} is loaded (${printed.reason}). If it is, launchd keeps running the definition it loaded before.`;
+  return [
+    state,
+    "restart and activate use kickstart, which will NOT pick up this plist.",
+    "Next: reload the LaunchAgent (this stops, then starts the gateway):",
+    ...reloadSteps(uid, plistPath).map((l) => `  ${l}`),
+  ];
+}
+
 export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; force?: boolean } = {}): void {
   if (process.platform !== "darwin") { println("install-service is macOS-only (launchd)."); return; }
   const plistPath = path.join(os.homedir(), LAUNCH_AGENTS_DIR, `${SERVICE_LABEL}.plist`);
@@ -160,9 +182,9 @@ export function installServiceCmd(opts: { load?: boolean; uninstall?: boolean; f
       println("loaded.");
     } catch (e) {
       println(`plist was written to ${plistPath} but could not be loaded: ${(e as Error).message}`);
-      println(`Re-run with --force or load manually: launchctl bootstrap gui/${uid} ${plistPath} && launchctl enable gui/${uid}/${SERVICE_LABEL}`);
+      for (const line of loadHintLines(uid, plistPath, printService(SERVICE_LABEL, uid))) println(line);
     }
   } else {
-    println(`Next: launchctl bootstrap gui/${uid} ${plistPath} && launchctl enable gui/${uid}/${SERVICE_LABEL}`);
+    for (const line of loadHintLines(uid, plistPath, printService(SERVICE_LABEL, uid))) println(line);
   }
 }

@@ -144,9 +144,14 @@ runs from source:
 ```
 npx tsx packages/cli/src/index.ts gateway deploy HEAD      # builds, flips links, does not restart
 node ~/.pmk/releases/current/packages/cli/dist/index.js gateway install-service --force
-launchctl bootout   gui/$UID/com.pmk.gateway
-launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.pmk.gateway.plist
+launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
 ```
+
+Never run `bootout` and `bootstrap` back to back: bootout returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down.
 
 `kickstart -k` restarts the loaded job definition, which still names the old entry point, so
 the agent has to be unloaded and loaded again. Done by hand, once, with the operator watching;

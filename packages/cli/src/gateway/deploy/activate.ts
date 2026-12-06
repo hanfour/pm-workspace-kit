@@ -79,7 +79,7 @@ export async function activateRelease(
       previous: oldCurrent,
       message:
         `current → ${a.name}. The LaunchAgent does not run releases/current, so the service was NOT restarted.\n` +
-        `Migrate once: ${path.join(a.root, "current", "packages", "cli", "dist", "index.js")} gateway install-service --force, then restart.`,
+        `Migrate once: ${path.join(a.root, "current", "packages", "cli", "dist", "index.js")} gateway install-service --force, then reload the LaunchAgent as it prints (restart and activate keep the definition launchd loaded).`,
     };
   }
 

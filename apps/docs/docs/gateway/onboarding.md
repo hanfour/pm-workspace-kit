@@ -343,6 +343,38 @@ pmk gateway install-service --force
 pmk gateway install-service --uninstall
 ```
 
+**Applying a plist change.** launchd keeps the definition it loaded.
+Rewriting the plist changes only the file, and `restart`, `activate`
+and `deploy` use `kickstart -k`, which restarts the loaded definition.
+When `install-service` writes a plist while the service is loaded, it
+says so and prints these steps. They stop, then start the gateway:
+
+```bash
+launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
+```
+
+Never run `bootout` and `bootstrap` back to back: bootout returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down. `install-service` asks launchd with `launchctl print`
+(read-only, 5 s timeout) whether the service is loaded; when it is not,
+it prints the plain `launchctl bootstrap` and `launchctl enable`
+commands instead. If `print` does not answer, it says so and prints the
+reload steps.
+
+`pmk gateway doctor`'s `service-definition` check compares what
+`launchctl print` shows with the plist on disk (program arguments,
+environment variable names, exit timeout) and warns on any difference,
+with the same steps as its hint. It names variables, never their values.
+Variables launchd adds itself (`XPC_SERVICE_NAME`, `XPC_FLAGS`,
+`OSLogRateLimit`, any other `XPC_*`) are not differences. It also warns
+when the plist exists but cannot be read, when it cannot read a piece of
+the `print` output (arguments, environment, exit timeout), when the
+service is installed but not loaded, and when the plist sets no
+`ExitTimeOut`. It only reads: it never runs `bootout`, `bootstrap` or
+`kickstart`.
+
 **What it generates:**
 
 - `~/Library/LaunchAgents/com.pmk.gateway.plist` with `KeepAlive: true`
@@ -439,7 +471,8 @@ link is missing.
    running it from a shell with a different node silently changes the
    service's runtime. Diff the new plist against the backup; only
    `ProgramArguments[1]` (and possibly `PATH`) should change.
-4. Reload with `launchctl bootout` then `launchctl bootstrap`.
+4. Reload the LaunchAgent as in *Applying a plist change* (bootout,
+   wait until launchd no longer lists the job, then bootstrap).
    `kickstart -k` restarts the definition launchd already loaded, which
    still names the old entry point. Do not run `deploy`, `activate`,
    `rollback` or `restart` between steps 3 and 4.
