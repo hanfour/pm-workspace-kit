@@ -38,6 +38,26 @@ describe("stop", () => {
     assert.ok(w.t - start >= 30_000);
   });
 
+  it("runtime.json missing while launchd lists a pid: waits until that pid no longer runs the gateway", async () => {
+    const w = new FakeLaunchd({ exitMs: 20_000, unloadsBeforeExit: true });
+    const p = w.launchdRunning();
+    w.runtime = undefined;
+    const start = w.t;
+    const r = await stopService(w.deps());
+    assert.equal(r.outcome, "stopped");
+    assert.equal(w.procs.has(p.pid), false);
+    assert.ok(w.t - start >= 20_000);
+  });
+
+  it("runtime.json missing and launchd's process never exits: stopping (1), naming its pid", async () => {
+    const w = new FakeLaunchd({ exitMs: 200_000, unloadsBeforeExit: true });
+    const p = w.launchdRunning();
+    w.runtime = undefined;
+    const r = await stopService(w.deps());
+    assert.equal(r.outcome, "stopping");
+    assert.match(text(r), new RegExp(`pid ${p.pid}`));
+  });
+
   it("a job loaded with no pid (throttled) unloads: stopped", async () => {
     const w = new FakeLaunchd({ jobStartsProcess: false });
     w.launchdRunning();
@@ -214,6 +234,17 @@ describe("restart", () => {
     assert.equal(w.job.state === "loaded" ? w.job.pid : undefined, old.pid, "the new process has the old pid");
     assert.equal(w.runtime !== "bad" && w.runtime?.phase, "ready");
     assert.equal(r.outcome, "not-ready");
+  });
+
+  it("a ready process that started earlier in the same second as the kickstart, which did nothing, is not readiness", async () => {
+    const w = new FakeLaunchd({ faults: { kickstart: "error" } });
+    w.t += 500;
+    const old = w.launchdRunning();
+    old.startMs = w.t - 300;
+    w.record(old, "ready");
+    const r = await restartService(w.deps());
+    assert.equal(r.outcome, "not-ready");
+    assert.match(text(r), new RegExp(`old process \\(pid ${old.pid}\\) is still running and ready`));
   });
 
   it("Job absent, launchd still unloading the gateway: stopping (1), nothing changed", async () => {
@@ -430,6 +461,15 @@ describe("install-service --uninstall", () => {
     assert.deepEqual(w.changes(), ["bootout"]);
     assert.equal(w.plist, false);
     assert.equal(w.procs.size, 0);
+  });
+
+  it("runtime.json missing while launchd lists a pid: uninstalled only after that process exited", async () => {
+    const w = new FakeLaunchd({ exitMs: 20_000, unloadsBeforeExit: true });
+    const p = w.launchdRunning();
+    w.runtime = undefined;
+    const r = await uninstallService(w.deps());
+    assert.equal(r.outcome, "uninstalled");
+    assert.equal(w.procs.has(p.pid), false);
   });
 
   it("not both at the deadline: plist deleted, stopping (1)", async () => {

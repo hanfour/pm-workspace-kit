@@ -7,7 +7,7 @@ import {
   decideUninstall,
   type Refusal,
 } from "./decide";
-import { observe, observeJob, stillRuns, type GatewayProc, type Job, type Observation, type ObserveDeps } from "./observe";
+import { mayRunGateway, observe, observeJob, stillRuns, type GatewayProc, type Job, type Observation, type ObserveDeps } from "./observe";
 
 export interface ServiceDeps extends ObserveDeps {
   uid: number;
@@ -113,21 +113,26 @@ function launchdReady(o: Observation, since: number): GatewayProc | undefined {
   return readyAs(o, o.job.pid, since);
 }
 
-/** ps reports whole seconds: a process started at or after `since` shows a start later than since - 1 s. */
+/**
+ * runtime.json's startedAt (the process's own start, in ms) decides "after the
+ * action"; ps, whole seconds only, has already confirmed it is that process.
+ */
 function readyAs(o: Observation, pid: number, since: number): GatewayProc | undefined {
   const p = o.proc;
   if (p.kind !== "gateway" || p.pid !== pid || p.phase !== "ready") return undefined;
-  return p.psStartMs + S > since ? p : undefined;
+  return p.startedAt > since ? p : undefined;
 }
 
 type Unloaded = "stopped" | "stopping" | "failed" | "standalone-running";
 
 /**
- * bootout once, then wait until launchd no longer lists the job and the
- * gateway observed before the bootout has exited.
+ * bootout once, then wait until launchd no longer lists the job, the gateway
+ * observed before the bootout has exited, and the pid launchd listed no
+ * longer runs a gateway (runtime.json may be missing while it drains).
  */
 async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ outcome: Unloaded; lines: string[] }> {
   const p0 = before.proc.kind === "gateway" ? before.proc : undefined;
+  const jobPid = before.job.kind === "loaded" ? before.job.pid : undefined;
   const failed = change(d, ["bootout", target(d)]);
   if (failed !== undefined) {
     const job = observeJob(d);
@@ -147,6 +152,7 @@ async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ ou
     if (o.proc.kind === "gateway" && o.proc.supervised === null) return "standalone-running";
     if (o.proc.kind === "gateway" || o.proc.kind === "unknown") return undefined;
     if (p0 && stillRuns(d, p0)) return undefined;
+    if (jobPid !== undefined && jobPid !== p0?.pid && mayRunGateway(d, jobPid)) return undefined;
     return "stopped";
   });
   if (done === "stopped") return { outcome: done, lines: [`stopped: launchd no longer lists ${d.label} and no gateway runs.`] };
@@ -161,7 +167,7 @@ async function bootoutAndWait(d: ServiceDeps, before: Observation): Promise<{ ou
   }
   const waiting = last.job.kind !== "absent"
     ? `launchd still lists ${d.label}`
-    : `the gateway${p0 ? ` (${pidOf(p0)})` : ""} has not exited`;
+    : `the gateway (${p0 ? pidOf(p0) : jobPid !== undefined ? `pid ${jobPid}` : "unknown pid"}) has not exited`;
   return {
     outcome: "stopping",
     lines: [

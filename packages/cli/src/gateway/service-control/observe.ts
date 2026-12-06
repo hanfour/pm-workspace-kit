@@ -55,8 +55,19 @@ export interface ObserveDeps {
   plistExists: () => boolean;
 }
 
-/** runtime.json's startedAt and the start `ps` shows may differ by this much and still be one process. */
-export const SAME_START_MS = 2_000;
+/** ps reports a start floored to the second; a clock may round the other way by up to this much. */
+const EARLY_MS = 1_000;
+/**
+ * Earlier builds stamped startedAt after loading config, later than the
+ * process start. Accepting that lateness means a gateway that reuses the pid
+ * within 15 s of the recorded start is not told apart: not guarded.
+ */
+const LATE_STAMP_MS = 15_000;
+
+/** A start recorded in milliseconds is the start `ps` shows (whole seconds) of the same process. */
+export function sameStart(psStartMs: number, recordedMs: number): boolean {
+  return recordedMs >= psStartMs - EARLY_MS && recordedMs <= psStartMs + 1_000 + LATE_STAMP_MS;
+}
 
 export function jobFrom(print: PrintResult, plistPath: string): Job {
   if (print.kind === "not-listed") return { kind: "absent" };
@@ -82,10 +93,9 @@ export function procFrom(read: RunStateRead, ps: (pid: number) => PsResult): Pro
   if (seen.kind === "gone") return { kind: "none" };
   if (seen.kind === "failed") return { kind: "unknown", reason: `ps could not check pid ${s.pid}: ${seen.reason}` };
   if (!GATEWAY_START.test(seen.command)) return { kind: "foreign", pid: s.pid };
-  if (Math.abs(seen.startMs - s.startedAt) > SAME_START_MS) {
+  if (!sameStart(seen.startMs, s.startedAt)) {
     // A gateway, but not provably the one runtime.json recorded (pid reuse by
-    // another gateway, or a record from a build that stamped startedAt late).
-    // Not signalled, and nothing starts beside it.
+    // another gateway). Not signalled, and nothing starts beside it.
     return {
       kind: "unknown",
       reason: `pid ${s.pid} runs a gateway that started at ${new Date(seen.startMs).toISOString()}, not at runtime.json's ${new Date(s.startedAt).toISOString()}`,
@@ -117,6 +127,14 @@ export function stillRuns(d: Pick<ObserveDeps, "ps">, p: GatewayProc): boolean {
   // ps could not answer: the process is not confirmed gone.
   if (seen.kind === "failed") return true;
   return seen.startMs === p.psStartMs && GATEWAY_START.test(seen.command);
+}
+
+/** `pid` may still run a gateway: ps shows `gateway start` there, or cannot answer. */
+export function mayRunGateway(d: Pick<ObserveDeps, "ps">, pid: number): boolean {
+  const seen = d.ps(pid);
+  if (seen.kind === "gone") return false;
+  if (seen.kind === "failed") return true;
+  return GATEWAY_START.test(seen.command);
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

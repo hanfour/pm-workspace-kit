@@ -69,6 +69,20 @@ describe("Proc from runtime.json and ps", () => {
     assert.match(p.kind === "unknown" ? p.reason : "", /runs a gateway that started at/);
   });
 
+  it("startedAt stamped up to 16 s after the second ps shows (an older build stamps late): still that gateway", () => {
+    for (const late of [0, 999, 10_000, 16_000]) {
+      const p = procFrom({ kind: "ok", state: { ...state, startedAt: 1_000_000 + late } }, ps({ kind: "running", startMs: 1_000_000, command: "/n /e gateway start" }));
+      assert.equal(p.kind, "gateway", `startedAt ${late} ms after the ps second`);
+    }
+  });
+
+  it("startedAt more than 1 s before ps's second, or more than 16 s after it: unknown", () => {
+    for (const off of [-1_001, 16_001]) {
+      const p = procFrom({ kind: "ok", state: { ...state, startedAt: 1_000_000 + off } }, ps({ kind: "running", startMs: 1_000_000, command: "/n /e gateway start" }));
+      assert.equal(p.kind, "unknown", `startedAt ${off} ms from the ps second`);
+    }
+  });
+
   it("ps cannot answer: unknown", () => {
     assert.equal(procFrom({ kind: "ok", state }, ps({ kind: "failed", reason: "timeout" })).kind, "unknown");
   });

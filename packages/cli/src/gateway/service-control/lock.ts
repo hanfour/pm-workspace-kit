@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { PsResult } from "./observe";
-import { SAME_START_MS } from "./observe";
+import { sameStart } from "./observe";
 
 /** Who holds the control lock: a pid and its start time, so a reused pid is not mistaken for the holder. */
 interface Holder {
@@ -49,7 +49,7 @@ function stale(d: LockDeps, h: Holder): boolean {
   const seen = d.ps(h.pid);
   if (seen.kind === "gone") return true;
   if (seen.kind === "failed") return false;
-  return Math.abs(seen.startMs - h.startMs) > SAME_START_MS;
+  return !sameStart(seen.startMs, h.startMs);
 }
 
 /**

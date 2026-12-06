@@ -13,6 +13,8 @@ export const PLIST = "/home/x/Library/LaunchAgents/com.pmk.gateway.plist";
 export const OTHER_PLIST = "/home/other/Library/LaunchAgents/com.pmk.gateway.plist";
 export const CURRENT_ENTRY = "/home/x/.pmk/releases/current/packages/cli/dist/index.js";
 const NODE = "/usr/local/bin/node";
+/** A process starts this long after the call that started it. */
+const LAUNCH_MS = 7;
 
 interface FakeProc {
   pid: number;
@@ -163,7 +165,7 @@ export class FakeLaunchd {
       if (job.state === "loaded" && job.pid === p.pid) {
         job.pid = undefined;
         if (job.unloading) job.unloadAt ??= p.exitAt + this.o.unloadMs;
-        else if (job.restartAfter === p.pid) job.startAt = p.exitAt;
+        else if (job.restartAfter === p.pid) job.startAt = p.exitAt + LAUNCH_MS;
       }
     }
     if (job.state === "loaded") {
@@ -221,7 +223,7 @@ export class FakeLaunchd {
           throw new Error(job.unloading ? "Bootstrap failed: 5: Input/output error" : "Bootstrap failed: 37: Operation already in progress");
         }
         if (this.t < this.absentSince + this.o.bootstrapRefusedMs) throw new Error("Bootstrap failed: 5: Input/output error");
-        this.job = { state: "loaded", path: args[2], args: [NODE, CURRENT_ENTRY, "gateway", "start"], startAt: this.t };
+        this.job = { state: "loaded", path: args[2], args: [NODE, CURRENT_ENTRY, "gateway", "start"], startAt: this.t + LAUNCH_MS };
         return;
       case "kickstart":
         if (job.state === "absent" || job.unloading) throw new Error("Could not find service");
@@ -229,7 +231,7 @@ export class FakeLaunchd {
           job.restartAfter = job.pid;
           this.term(job.pid);
         } else {
-          job.startAt = this.t;
+          job.startAt = this.t + LAUNCH_MS;
         }
         return;
       default:
@@ -279,7 +281,7 @@ export class FakeLaunchd {
       spawn: () => {
         this.advance();
         if (this.o.spawnFails) throw new Error("spawn EACCES");
-        const p = this.startProc(null, this.t);
+        const p = this.startProc(null, this.t + LAUNCH_MS);
         this.spawns.push(p.pid);
         return p.pid;
       },
