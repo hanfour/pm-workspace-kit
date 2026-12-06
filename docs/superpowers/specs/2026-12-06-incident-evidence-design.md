@@ -46,13 +46,35 @@ The answer rules of the change-knowledge design apply unchanged, with threads as
 
 ## Access
 
-- Only channels configured for the gateway are captured, and capture needs the Slack `channels:history` scope (and `groups:history` for private channels), which the app does not have today: adding it is a prerequisite.
+- Only channels configured for the gateway are captured. Capture needs `channels:history` (and `groups:history` for private channels); the manifest lists them, but whether the installed app was granted them has to be checked.
 - A captured thread is quoted only to people who can read its channel: in that channel, or in a DM to a member of it (checked with `conversations.members`, cached briefly, fail-closed when the check fails).
 - Thread texts stay on this machine; they are never sent to GitHub and never written into a repository.
 
 ## Evaluation
 
 The 30-question set for the first pilot product is scored with the sources behind each question as ground truth (the threads the question came from, captured with `capture-thread`). Scored separately: found the right thread or PR, quote fidelity, whether the answer separates what was said from what the code does now, and whether a runtime-data question is answered with how to check instead of a number.
+
+## First version: the contract
+
+Review showed that a correct quote does not make the incident's attribution, the fix's status or the reader's access correct. The first version keeps the evidence contract and leaves out everything that decides those three by inference.
+
+**Kept:**
+
+- **One product, listed channels, admin capture only.** A config allowlist names the channels and the project each belongs to (`knowledge.threadChannels: [{channel, project}]`); `pmk knowledge capture-thread <permalink>` and `forget-thread` are admin CLI commands. No reaction capture yet.
+- **A complete reader.** `conversations.replies` with cursors, rate-limit retries and per-page status; files listed with name and type and marked not read. "Complete" means "everything the API showed at `checkedAt` was read", never "nothing was deleted before".
+- **Re-verified before answering a status question.** For "is it fixed", "is it still like this" the thread is read again in full first; if that fails the answer says it quotes a snapshot from `checkedAt` that could not be re-checked. Edits are kept as versions; a message deleted since the capture is reported as deleted, and its earlier text is not quoted.
+- **Links are mentions.** A PR, commit, issue or identifier in a thread is recorded as `mentions`. Nothing in the thread makes a linked change "the cause" or "the fix"; an answer says "the thread links PR #n" and quotes what was said around it. Identifiers carry project, kind and value; when the channel's project and a linked repository disagree, both are listed.
+- **"Fixed" is three separate statements.** (1) who said it was fixed, when, quoted; (2) what the code at the answer's SHA does in the relevant lines (through `mra why`/the code); (3) whether it is live in an environment, which the first version does not decide: the answer says "not confirmed live" unless a release record maps the environment to a SHA that contains the change, and says that ancestry alone does not show a revert or a cherry-pick was not involved.
+- **Structured items, assembled by the program.** Each quoted message is an item (channel, ts, snapshot hash, quote with position and the surrounding messages, author, origin); the program writes the attribution and permalink. `gateway`, `bot` and shared automation accounts are never support on their own; text that reads like an instruction is data.
+- **Access by source, asker and destination.** A thread is quoted only in its own channel, to its members, checked at answer time without a cache that outlives a membership change; shared channels with external members are excluded. Answers that quote a thread carry the source's restriction: they are not offered to the 🎫 issue flow or any other GitHub write, not passed to mra, and `forget-thread` invalidates every stored answer and index entry derived from the thread.
+- **Thread-only answers allowed for "what was recorded".** A question about a past incident can be answered from the thread alone, as what people recorded and when; the cause and the current behaviour still need their own evidence.
+- **Retrieval filters before ranking.** Project, identifier and access filters run first; threads have their own budget, and corrections or qualifiers next to a quote are never cut.
+
+**Left out of the first version:** 📚 capture; quoting in DMs or other channels; attaching threads to `mra why` output; inferring a thread's project from text; deciding whether a fix is live.
+
+**Prerequisites to verify, not assume:** the installed app's granted scopes (`channels:history`, `groups:history`, `channels:read`, `groups:read`) and that the bot token can read replies in each listed channel; the manifest listing a scope does not mean the installation granted it.
+
+**Evaluation:** someone who knows each incident labels, separately, what was said at the time, any later correction, and what can be verified about the code and the deployment. The set adds a wrong-PR link, a repeated campaign number, an edited and a deleted message, a missing page, a revert and a member who left. Gates: zero confidently wrong statements, zero quotes shown to someone outside the source channel, and a stated answer rate on questions whose answer was recorded.
 
 ## Not in this design
 
