@@ -8,6 +8,21 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
+## [Unreleased] — Gateway service commands decide from what they observe
+
+### Fixed
+
+- **`restart` no longer starts a second gateway beside one that has not exited.** A standalone restart sent SIGTERM, waited, and spawned a new process whether or not the old one was gone. It now says how to start the gateway if interrupted, sends SIGTERM, waits up to 95 s, and spawns only once the old process is confirmed gone; otherwise it reports `still-running` and starts nothing. `restart` also refuses to bootstrap the LaunchAgent while a standalone gateway runs (`standalone-running`) or while launchd is still unloading the old one (`stopping`).
+- **`stop`, `restart`, `activate`/`rollback`/`deploy` and `install-service --load`/`--uninstall` decide from observation and change launchd at most once.** Each command reads the job (`launchctl print`), the process (`runtime.json` checked against `ps`, so a reused pid is not mistaken for the gateway and is never signalled) and the plist, then acts by a fixed table. No command runs `bootout` and `bootstrap` together, so an interrupted command leaves a state `status` and `doctor` show, never a half-done sequence. A job loaded from another plist, or a state that cannot be read, is refused with a message naming what was seen and what to run.
+- **No success that did not happen.** `stopped`, `restarted`, `loaded` and `uninstalled` are reported only after they are observed: `stop` waits until launchd no longer lists the job and the gateway has exited; `restart` waits until a process that started after the restart reports ready under the pid launchd lists, so a ready record left by an earlier process does not count. Every other outcome exits 1. Waits run on the clock (70 s unload, 90 s launchd start, 95 s standalone exit, 30 s spawn), and a launchctl change that errors or times out is followed by one observation that decides.
+- **`launchctl print` exit 113 alone means "not loaded".** 112 (no such domain), 64 (bad argument) and other exits were taken as "not loaded"; they are now "could not tell".
+- **`activate` reports `activated` only when the new process reports the new release**, and judges whether launchd runs `releases/current` from the loaded job's arguments, not the plist on disk. When `current` already names the release but the gateway runs another one, it restarts instead of returning `already-current`. When `restart` refuses, it puts the links back and reports `refused`. After a failed start it rolls back without a restart when the previous release is still ready.
+- **The gateway records its own process start time as `startedAt`**, which `ps` also reports, so commands can tell it from a later process with the same pid.
+
+### Added
+
+- **One command at a time.** The commands above hold `~/.pmk/gateway/control.lock` (pid and start time) for their whole run, including `activate`'s restarts and recovery. A second command refuses with the holder's pid; a lock whose holder no longer runs is replaced, and the command says so.
+
 ## [Unreleased] — Gateway operations output tells the truth
 
 ### Fixed
