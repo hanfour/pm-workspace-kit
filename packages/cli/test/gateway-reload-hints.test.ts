@@ -26,7 +26,7 @@ const WAIT = /\b(?:while|until)\b[^\n]*launchctl\s+print\b/;
  */
 function units(text: string): string[] {
   const out: string[] = [];
-  const parts = text.replace(/\\\r?\n/g, " ").split(/^(```[^\n]*\n[\s\S]*?^```)/m);
+  const parts = text.replace(/\\\r?\n/g, " ").split(/^((?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~))/m);
   parts.forEach((part, i) => {
     if (i % 2 === 1) out.push(part);
     else out.push(...part.split(/\n[ \t]*\n/));
@@ -82,6 +82,7 @@ describe("the raw-sequence detector", () => {
     "extra spaces": "launchctl   bootout gui/501/x\nlaunchctl\tbootstrap gui/501 /p",
     "comment lines between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n# one\n# two\n# three\n# four\nlaunchctl bootstrap gui/501 /p\n```",
     "a blank line between, in a code block": "```sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n```",
+    "a blank line between, in a ~~~ block": "~~~sh\nlaunchctl bootout gui/501/x\n\nlaunchctl bootstrap gui/501 /p\n~~~",
     "print only mentioned": "launchctl bootout X && echo 'launchctl print' && launchctl bootstrap Y",
   };
   for (const [name, text] of Object.entries(caught)) {

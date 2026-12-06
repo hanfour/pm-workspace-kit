@@ -227,9 +227,10 @@ direct access to the socket and watchdog state.
 names; `running release` is what the live process reports. When they
 differ, a switch did not finish (for example, a `deploy` interrupted
 before its restart), and `status` prints one warning line. It names no
-command: what finishes the switch depends on what launchd will start,
-which `pmk gateway doctor` checks (the plist's entry point, and whether
-the definition launchd loaded matches the plist). `activate <current>`
+command: what finishes the switch depends on what the LaunchAgent would
+start, which `pmk gateway doctor` checks (the plist's entry point, and
+whether the definition launchd loaded matches the plist), and on whether
+the process is supervised at all (the `supervised:` line). `activate <current>`
 does not help here: it sees `current` already in place and does not
 restart. A process started by an older build does not report its release.
 
