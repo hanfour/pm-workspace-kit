@@ -46,7 +46,7 @@ export function threadsRoot(): string {
 
 export function threadCaptureFile(channel: string, threadTs: string): string {
   if (!isThreadChannelId(channel) || !isSlackTs(threadTs)) {
-    throw new Error(`not a channel id and thread ts: ${channel} ${threadTs}`);
+    throw new Error("a capture file is named by a channel id and a Slack ts, and this is neither");
   }
   return path.join(threadsRoot(), channel, `${threadTs}.json`);
 }

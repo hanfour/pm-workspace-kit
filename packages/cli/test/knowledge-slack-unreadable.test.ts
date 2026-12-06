@@ -208,6 +208,60 @@ describe("a Slack response that cannot be read never reaches Slack or admin.log"
     }
   });
 
+  it("capture: a parent whose thread_ts is not a Slack ts is never quoted", { timeout: 10_000 }, async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const slack = await localSlack((m) => (m === "auth.test" ? AUTH
+      : JSON.stringify({ ok: true, messages: [{ ...parent, thread_ts: MARKER }, { ts: "1700000001.000001", thread_ts: MARKER, user: "U0BOB0001", text: "first" }] })));
+    try {
+      const r = await observe(() => captureLinks(deps(slack.url), [LINK]));
+      const reply = r.value.lines.join("\n");
+      assert.equal(r.value.failed, 1);
+      assert.doesNotMatch(reply, new RegExp(MARKER), reply);
+      assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
+      assert.match(reply, UNREADABLE);
+      assert.match(r.local, new RegExp(MARKER), "the console log keeps the value");
+    } finally {
+      slack.close();
+    }
+  });
+
+  it("capture: a reply ts that is not a Slack ts, with more replies promised and no cursor, is never quoted", { timeout: 10_000 }, async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const slack = await localSlack((m, body) => {
+      if (m === "auth.test") return AUTH;
+      if (!body.includes("cursor=")) {
+        return JSON.stringify({ ok: true, messages: [parent, { ts: "1700000001.000001", thread_ts: PARENT, user: "U0BOB0001", text: "first" }], has_more: true, response_metadata: { next_cursor: "page2" } });
+      }
+      return JSON.stringify({ ok: true, messages: [{ ts: MARKER, thread_ts: PARENT, user: "U0BOB0001", text: "second" }], has_more: true });
+    });
+    try {
+      const r = await observe(() => captureLinks(deps(slack.url), [LINK]));
+      const reply = r.value.lines.join("\n");
+      assert.doesNotMatch(reply, new RegExp(MARKER), reply);
+      assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
+      assert.match(reply, /partial \(missing: replies after 1700000001\.000001 \(page 2\): Slack sent a response that could not be read/);
+      assert.match(r.local, new RegExp(MARKER));
+    } finally {
+      slack.close();
+    }
+  });
+
+  it("capture: a first-page reply ts that is not a Slack ts makes the thread unavailable", { timeout: 10_000 }, async () => {
+    writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
+    const slack = await localSlack((m) => (m === "auth.test" ? AUTH
+      : JSON.stringify({ ok: true, messages: [parent, { ts: MARKER, thread_ts: PARENT, user: "U0BOB0001", text: "first" }], has_more: true })));
+    try {
+      const r = await observe(() => captureLinks(deps(slack.url), [LINK]));
+      const reply = r.value.lines.join("\n");
+      assert.equal(r.value.failed, 1);
+      assert.doesNotMatch(reply, new RegExp(MARKER), reply);
+      assert.doesNotMatch(r.adminLog, new RegExp(MARKER), r.adminLog);
+      assert.match(reply, /^blocked .*Slack sent a response that could not be read/);
+    } finally {
+      slack.close();
+    }
+  });
+
   it("an SDK error that escapes to admin.log's catch-all is not quoted", { timeout: 10_000 }, async () => {
     const slack = await localSlack(() => TRUNCATED);
     try {

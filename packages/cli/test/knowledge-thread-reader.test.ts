@@ -421,4 +421,9 @@ describe("capture store", () => {
     assert.throws(() => threadCaptureFile("../C0123ABCD", "1700000000.000100"));
     assert.throws(() => threadCaptureFile("C0123ABCD", "../../x"));
   });
+
+  it("the refusal never quotes the channel or ts it was given", () => {
+    assert.throws(() => threadCaptureFile("C0123ABCD", "PRIVATE-THREAD-TEXT"), (err: Error) => !/PRIVATE-THREAD-TEXT/.test(err.message));
+    assert.throws(() => threadCaptureFile("PRIVATE-THREAD-TEXT", "1700000000.000100"), (err: Error) => !/PRIVATE-THREAD-TEXT/.test(err.message));
+  });
 });

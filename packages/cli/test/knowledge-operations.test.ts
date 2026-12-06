@@ -379,7 +379,8 @@ describe("knowledge links are checked against Slack", () => {
     const out = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: incident, [`C0123ABCD:${OTHER}`]: other } }).d,
       [LINK, `https://acme.slack.com/archives/C0123ABCD/p1700000100000100`]);
     assert.equal(out.failed, 1);
-    assert.match(out.lines[0], new RegExp(`^failed C0123ABCD/${PARENT}: could not save: .*${PARENT}\\.json.*; check that path, and that ~/\\.pmk/knowledge is writable`));
+    assert.match(out.lines[0], new RegExp(`^failed C0123ABCD/${PARENT}: could not save: EISDIR \\(the host's console log names the file\\); check that ~/\\.pmk/knowledge is writable`));
+    assert.doesNotMatch(out.lines[0], /\.json/);
     assert.equal(out.lines[1], `captured C0123ABCD/${OTHER}: 3 messages, complete`);
   });
 

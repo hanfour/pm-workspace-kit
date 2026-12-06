@@ -5,7 +5,7 @@ import { configErrorAnswer, GatewayConfigError } from "../config-error";
 import { problemText, resolveKnowledgeConfig, updateThreadChannels, type ThreadChannel } from "./config";
 import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
-import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
+import { isSlackSdkError, logSlackDetail, operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
 import { buildCapture, forgetCapture, hasStoredFiles, hasStoredText, saveCapture, takeTicket, type SaveResult, type Locked, type ThreadCapture, type Ticket } from "./store";
 
@@ -196,7 +196,8 @@ async function readLinkedThread(deps: KnowledgeOpsDeps, self: BotIdentity, chann
   if (read.kind !== "read" || read.threadTs === ts) return read;
   const parent = await readThread({ client: deps.client, sleep: deps.sleep }, channel, read.threadTs, self);
   if (parent.kind === "read" && parent.threadTs !== read.threadTs) {
-    throw new Error(`Slack named thread ${parent.threadTs} when asked for thread ${read.threadTs}; run it again`);
+    logSlackDetail("Slack named another thread than the one asked for", `${parent.threadTs} for ${read.threadTs}`);
+    return { kind: "unavailable", failure: { kind: "unreadable" }, pages: parent.pages };
   }
   return parent;
 }
@@ -249,13 +250,27 @@ async function captureOne(
   return { ok: outcome !== "forgotten" && outcome !== "superseded" && outcome !== "damaged", lines: [...lines, describeSaved(deps, capture, saved.value)] };
 }
 
+/**
+ * What a failed save may say on Slack and in admin.log. A file error's message
+ * names a path built from Slack's ts, and any other error's message is not
+ * known to be safe, so both go to the host's console log and the answer
+ * carries only the error code or a fixed text.
+ */
+function saveFailure(err: unknown): { reason: string; step: string } {
+  if (err instanceof GatewayConfigError || err instanceof SyntaxError || isSlackSdkError(err)) {
+    return { reason: shareableReason(err), step: "" };
+  }
+  console.warn(`[pmk] could not save a thread capture: ${err instanceof Error ? err.message : String(err)}`);
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^E[A-Z]+$/.test(code)
+    ? { reason: `${code} (the host's console log names the file)`, step: "; check that ~/.pmk/knowledge is writable by this user and has free space, then run it again" }
+    : { reason: "an unexpected error (the host's console log has it)", step: "" };
+}
+
 function couldNotSave(deps: KnowledgeOpsDeps, where: string, err: unknown): { ok: false; lines: string[] } {
-  const reason = shareableReason(err);
+  const { reason, step } = saveFailure(err);
   log(deps, "capture", false, where, reason);
   if (err instanceof GatewayConfigError) return { ok: false, lines: [`failed ${where}: ${configErrorAnswer(err)}`] };
-  const step = typeof (err as NodeJS.ErrnoException).code === "string"
-    ? "; check that path, and that ~/.pmk/knowledge is writable by this user and has free space, then run it again"
-    : "";
   return { ok: false, lines: [`failed ${where}: could not save: ${reason}${step}`] };
 }
 

@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import {
   classifySlackError,
   describeFailure,
+  logSlackDetail,
+  UNREADABLE_TEXT,
   type KnowledgeWebClient,
   type SlackFailure,
   type SlackMessage,
@@ -54,6 +56,18 @@ const MAX_RETRIES = 3;
 /** Total Retry-After waiting one thread may spend; past it the read is partial. */
 export const RATE_LIMIT_BUDGET_SEC = 300;
 
+const SLACK_TS = /^\d{1,12}\.\d{1,8}$/;
+
+const isTs = (value: unknown): value is string => typeof value === "string" && SLACK_TS.test(value);
+
+/** Every message of a page has a Slack ts and, when it has one, a Slack thread_ts; otherwise none is used. */
+function readMessages(messages: SlackMessage[]): ReadMessage[] | undefined {
+  const bad = messages.find((m) => !isTs(m.ts) || (m.thread_ts !== undefined && !isTs(m.thread_ts)));
+  if (!bad) return messages as ReadMessage[];
+  logSlackDetail(`${UNREADABLE_TEXT} (a message ts or thread_ts)`, JSON.stringify({ ts: bad.ts, thread_ts: bad.thread_ts }));
+  return undefined;
+}
+
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function originOf(m: SlackMessage, self: SelfIdentity): MessageOrigin {
@@ -86,8 +100,10 @@ function toCaptured(m: SlackMessage & { ts: string }, self: SelfIdentity): Captu
   };
 }
 
+type ReadMessage = SlackMessage & { ts: string };
+
 type PageResult =
-  | { ok: true; messages: SlackMessage[]; nextCursor?: string; hasMore: boolean; retries: number; waitedMs: number }
+  | { ok: true; messages: ReadMessage[]; nextCursor?: string; hasMore: boolean; retries: number; waitedMs: number }
   | { ok: false; failure: SlackFailure; retries: number; waitedMs: number; overBudget: boolean };
 
 async function fetchPage(
@@ -107,8 +123,10 @@ async function fetchPage(
         limit: PAGE_LIMIT,
         ...(cursor ? { cursor } : {}),
       });
+      const messages = readMessages(res.messages ?? []);
+      if (!messages) return { ok: false, failure: { kind: "unreadable" }, retries, waitedMs, overBudget: false };
       const next = res.response_metadata?.next_cursor;
-      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), hasMore: res.has_more === true, retries, waitedMs };
+      return { ok: true, messages, ...(next ? { nextCursor: next } : {}), hasMore: res.has_more === true, retries, waitedMs };
     } catch (err) {
       const failure = classifySlackError(err);
       if (failure.kind !== "rate_limited" || retries >= MAX_RETRIES) return { ok: false, failure, retries, waitedMs, overBudget: false };
@@ -121,8 +139,8 @@ async function fetchPage(
 }
 
 /** The ts of the thread a first page belongs to, or undefined when it is no thread. */
-function threadOf(first: SlackMessage | undefined, requested: string): string | undefined {
-  if (!first?.ts) return undefined;
+function threadOf(first: ReadMessage | undefined, requested: string): string | undefined {
+  if (!first) return undefined;
   if (first.thread_ts) return first.thread_ts;
   return (first.reply_count ?? 0) > 0 ? requested : undefined;
 }
@@ -168,7 +186,7 @@ export async function readThread(
     }
     pages.push({ page, ok: true, messages: result.messages.length, retries: result.retries });
     for (const m of result.messages) {
-      if (m.ts && !byTs.has(m.ts)) byTs.set(m.ts, toCaptured({ ...m, ts: m.ts }, self));
+      if (!byTs.has(m.ts)) byTs.set(m.ts, toCaptured(m, self));
     }
     cursor = result.nextCursor;
     if (!cursor) {
