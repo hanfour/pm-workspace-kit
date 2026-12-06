@@ -3,7 +3,8 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildStatusReport } from "../src/commands/gateway/ops";
+import { buildStatusReport, statusCmd } from "../src/commands/gateway/ops";
+import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
 import { stopCmdImpl, type OpsDeps } from "../src/commands/gateway/ops";
 import { restartCmdImpl, type RestartDeps } from "../src/commands/gateway/ops";
 import { writeRunState } from "../src/gateway/run-state";
@@ -36,13 +37,99 @@ describe("gateway status (persisted)", () => {
     assert.equal(fs.existsSync(sentinel), false, "status must NOT run the {cmd} secret");
   });
 
-  it("alive pid + fresh heartbeat → caps at 🟡 (CLI has no live socket)", () => {
-    writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "ready", supervised: null });
+  const heartbeatNow = () => {
     fs.mkdirSync(path.join(tmp, ".pmk", "gateway"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".pmk", "gateway", "heartbeat"), String(Date.now()));
+  };
+  const deployed = (name: string) => {
+    const root = releasesRoot(tmp);
+    fs.mkdirSync(path.join(root, name), { recursive: true });
+    writeReleaseInfo(path.join(root, name), { ref: "main", sha: "a".repeat(40), version: "0", builtAt: "2026-12-01T00:00:00.000Z", nodeVersion: "v22" });
+    pointLink(root, "current", name);
+  };
+
+  it("alive pid + fresh heartbeat with no live socket data → running, not degraded", () => {
+    writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "ready", supervised: null });
+    heartbeatNow();
     const r = buildStatusReport(Date.now());
-    assert.equal(r.level, "degraded");
-    assert.match(r.text, /live socket unknown/);
+    assert.equal(r.level, "running");
+    assert.match(r.text, /running \(socket state not visible from here\)/);
+    assert.match(r.text, /phase ready/);
+    assert.doesNotMatch(r.text, /degraded/);
+  });
+
+  it("--json data: phase, level, and the running and current release", () => {
+    deployed("0.46.0-abcdef0");
+    writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "starting", supervised: "launchd", release: "0.46.0-abcdef0" });
+    heartbeatNow();
+    const d = buildStatusReport(Date.now()).data;
+    assert.equal(d.level, "running");
+    assert.equal(d.phase, "starting");
+    assert.deepEqual(d.release, { running: "0.46.0-abcdef0", current: "0.46.0-abcdef0" });
+    assert.equal(d.pid, process.pid);
+    assert.equal(d.supervised, "launchd");
+    assert.equal(typeof d.heartbeatAgeSeconds, "number");
+    assert.equal(typeof d.uptimeSeconds, "number");
+    assert.equal(d.turnsLast30m, 0);
+    assert.equal(d.lastOfflineReason, null);
+    assert.equal(d.mraWorkspace, null);
+  });
+
+  it("a dead process has no phase and no running release", () => {
+    deployed("0.46.0-abcdef0");
+    writeRunState({ pid: 2_000_000_000, startedAt: 1, phase: "ready", supervised: null, release: "0.46.0-abcdef0" });
+    const d = buildStatusReport(Date.now()).data;
+    assert.equal(d.level, "down");
+    assert.equal(d.phase, null);
+    assert.equal(d.pid, null);
+    assert.equal(d.uptimeSeconds, null);
+    assert.deepEqual(d.release, { running: null, current: "0.46.0-abcdef0" });
+  });
+
+  // Which fix applies depends on what launchd will start (the plist on disk,
+  // the definition it loaded, a standalone process). doctor checks those;
+  // status states the mismatch and sends the operator there.
+  it("the process runs another release than current: both are shown, and doctor is named", () => {
+    deployed("0.46.0-abcdef0");
+    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.45.0-1234567" });
+    heartbeatNow();
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /running release: 0\.45\.0-1234567/);
+    const warnings = r.text.split("\n").filter((l) => l.includes("not current"));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /0\.45\.0-1234567.*current 0\.46\.0-abcdef0.*pmk gateway doctor/);
+    assert.doesNotMatch(r.text, /pmk gateway (activate|restart)|install-service/);
+  });
+
+  it("the process runs current: no warning", () => {
+    deployed("0.46.0-abcdef0");
+    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.46.0-abcdef0" });
+    heartbeatNow();
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /running release: 0\.46\.0-abcdef0/);
+    assert.doesNotMatch(r.text, /pmk gateway activate/);
+  });
+
+  it("a process that does not report its release shows as unknown", () => {
+    deployed("0.46.0-abcdef0");
+    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd" });
+    heartbeatNow();
+    const r = buildStatusReport(Date.now());
+    assert.equal(r.data.release.running, "unknown");
+    assert.match(r.text, /not reported/);
+  });
+
+  it("status leaves the exit code alone even when the gateway is down (the release smoke test runs it)", () => {
+    writeRunState({ pid: 2_000_000_000, startedAt: 1, phase: "ready", supervised: null });
+    const before = process.exitCode;
+    const out: string[] = [];
+    statusCmd(["--json"], (l) => out.push(l));
+    assert.equal(process.exitCode, before);
+    assert.equal(JSON.parse(out.join("\n")).level, "down");
+    const text: string[] = [];
+    statusCmd([], (l) => text.push(l));
+    assert.equal(process.exitCode, before);
+    assert.match(text.join("\n"), /down/);
   });
 });
 

@@ -196,36 +196,58 @@ even when the gateway is down.
 
 ```
 pmk gateway status
+pmk gateway status --json
 ```
 
 **Example output:**
 
 ```
 pmk gateway status
-🟡 degraded — process + heartbeat ok, live socket unknown — see /pmk admin doctor
-  running:    yes (pid 12345)
+🟢 running (socket state not visible from here)
+  running:    yes (pid 12345, phase ready)
   supervised: launchd (com.pmk.gateway)
   heartbeat:  8s ago
   uptime:    3620s
+  release:    0.46.3-abcdef0 (main, built 2026-12-03T00:00:00.000Z)
+  running release: 0.46.3-abcdef0
   turns/30m: 14
   last offline reason: —
   mra workspace: /Users/you/work
   live socket: use `/pmk admin doctor` in Slack
 ```
 
-**Why `status` caps at 🟡 (never 🟢):** the CLI reads only files on
-disk and cannot see inside the live process. It can confirm the pid is
-alive and the heartbeat is fresh, but cannot confirm the Slack Socket
-Mode connection. For a 🟢 healthy verdict you need `/pmk admin doctor`,
-which runs *inside* the daemon and has direct access to the socket and
-watchdog state.
+**Why `status` never says healthy:** the CLI reads only files on disk
+and cannot see inside the live process. It can confirm the pid is alive
+and the heartbeat is fresh, but cannot confirm the Slack Socket Mode
+connection, so the best it reports is `running`. For a healthy verdict
+you need `/pmk admin doctor`, which runs *inside* the daemon and has
+direct access to the socket and watchdog state.
+
+**Running release vs current.** `release` is what the `current` link
+names; `running release` is what the live process reports. When they
+differ (for example, a `deploy` interrupted before its restart),
+`status` prints one warning line. It names no
+command: what finishes the switch depends on what the LaunchAgent would
+start, which `pmk gateway doctor` checks (the plist's entry point, and
+whether the definition launchd loaded matches the plist), and on whether
+the process is supervised at all (the `supervised:` line). `activate <current>`
+does not help here: it sees `current` already in place and does not
+restart. A process started by an older build does not report its release.
+
+**`--json`** prints one object: `level`, `pid`, `phase` (`starting`,
+`ready`, or `null` when no process is alive), `supervised`,
+`serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release`
+(`running`: a release name, `"unknown"`, or `null`; `current`: a release
+name or `null`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`.
+`status` always exits 0, whatever the gateway's state: read `level`.
 
 **Verdict legend:**
 
 | Emoji | Level | Condition |
 |---|---|---|
 | 🔴 | down | pid dead or heartbeat stale (≥ 60 s) |
-| 🟡 | degraded | pid alive + fresh heartbeat, but socket unconfirmable from CLI |
+| 🟡 | degraded | heartbeat aging (30–60 s), or a socket problem seen by `/pmk admin doctor` |
+| 🟢 | running | pid alive + fresh heartbeat; socket state not visible from the CLI |
 | 🟢 | healthy | only reachable via `/pmk admin doctor` (live socket confirmed) |
 
 `status` never resolves `{cmd}` or `{env}` secret references in
@@ -325,10 +347,47 @@ pmk gateway install-service --force
 pmk gateway install-service --uninstall
 ```
 
+**Applying a plist change.** launchd keeps the definition it loaded.
+Rewriting the plist changes only the file, and `restart`, `activate`
+and `deploy` use `kickstart -k`, which restarts the loaded definition.
+When `install-service` writes a plist while the service is loaded, it
+says so and prints these steps. They stop, then start the gateway:
+
+```bash
+launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
+```
+
+Never run `bootout` and `bootstrap` back to back: bootout returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down. `install-service` asks launchd with `launchctl print`
+(read-only, 5 s timeout) whether the service is loaded; when it is not,
+it prints the plain `launchctl bootstrap` and `launchctl enable`
+commands instead. If `print` does not answer, it says so and prints the
+reload steps.
+
+`pmk gateway doctor`'s `service-definition` check compares what
+`launchctl print` shows with the plist on disk (program arguments,
+environment variable names, exit timeout) and warns on any difference,
+with the same steps as its hint. It names variables, never their values.
+Variables launchd adds itself (`XPC_SERVICE_NAME`, `XPC_FLAGS`,
+`OSLogRateLimit`, any other `XPC_*`) are not differences. It also warns
+when the plist exists but cannot be read, when it cannot read a piece of
+the `print` output (arguments, environment, exit timeout), when the
+service is installed but not loaded, and when the plist sets no
+`ExitTimeOut`. It only reads: it never runs `bootout`, `bootstrap` or
+`kickstart`.
+
 **What it generates:**
 
 - `~/Library/LaunchAgents/com.pmk.gateway.plist` with `KeepAlive: true`
   and `RunAtLoad: true`.
+- `ExitTimeOut: 95`, so launchd lets the gateway finish its 90 s drain.
+  launchd's default (20 s) kills it mid-drain. A service installed by an
+  older build picks this up only after `install-service --force` and one
+  reload of the LaunchAgent (see *Applying a plist change*); `doctor`
+  warns until then.
 - Logs to `~/.pmk/logs/gateway.out.log` / `gateway.err.log`.
 - Sets `PMK_SERVICE=launchd` and `PMK_SERVICE_LABEL=com.pmk.gateway` in
   `EnvironmentVariables` so the gateway knows it is supervised.
@@ -395,8 +454,8 @@ Call the release's own CLI as shown. A `pmk` on `PATH` that is
 zsh, keep `node` and the path as two words: `$CLI` alone as a command
 is not split.
 
-After a switch, `deploy` waits up to 60 s for a new process to report
-`ready`. If none does, it restores the links and restarts the previous
+After a switch, `deploy` waits up to 125 s (the plist's 95 s exit
+timeout plus 30 s to connect) for a new process to report `ready`. If none does, it restores the links and restarts the previous
 release. Each outcome is written to the events log as `gateway.deployed`
 or `gateway.rollback`, with `live` naming the release that is running.
 `pmk gateway status` shows the release. `pmk gateway doctor` has a
@@ -416,7 +475,8 @@ link is missing.
    running it from a shell with a different node silently changes the
    service's runtime. Diff the new plist against the backup; only
    `ProgramArguments[1]` (and possibly `PATH`) should change.
-4. Reload with `launchctl bootout` then `launchctl bootstrap`.
+4. Reload the LaunchAgent as in *Applying a plist change* (bootout,
+   wait until launchd no longer lists the job, then bootstrap).
    `kickstart -k` restarts the definition launchd already loaded, which
    still names the old entry point. Do not run `deploy`, `activate`,
    `rollback` or `restart` between steps 3 and 4.

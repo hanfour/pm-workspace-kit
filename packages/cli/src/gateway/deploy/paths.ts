@@ -119,6 +119,24 @@ export function listReleases(root: string): string[] {
     .map((r) => r.n);
 }
 
+/**
+ * The release whose directory holds `dir`: the nearest ancestor with a
+ * RELEASE.json, when its name is a release name. Undefined outside a release
+ * (a working tree, a global install, a staging directory).
+ */
+export function releaseContaining(dir: string): string | undefined {
+  let at = path.resolve(dir);
+  for (;;) {
+    if (fs.existsSync(path.join(at, RELEASE_INFO_FILE))) {
+      const name = path.basename(at);
+      return RELEASE_NAME_RE.test(name) ? name : undefined;
+    }
+    const parent = path.dirname(at);
+    if (parent === at) return undefined;
+    at = parent;
+  }
+}
+
 /** True when `dir` or any ancestor holds a `.git` entry. A `git archive` export never does. */
 export function insideGitTree(dir: string): boolean {
   let at = path.resolve(dir);

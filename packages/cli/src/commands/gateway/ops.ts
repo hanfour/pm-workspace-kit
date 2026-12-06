@@ -25,7 +25,7 @@ import {
   runDoctor,
 } from "../../gateway/doctor";
 import { releaseStatusLine } from "../../gateway/doctor-checks/release-entry";
-import { releasesRoot } from "../../gateway/deploy/paths";
+import { readLink, releasesRoot } from "../../gateway/deploy/paths";
 import { DEFAULT_CHECKS } from "../../gateway/doctor-checks";
 import {
   seedDemoAtom,
@@ -38,10 +38,13 @@ import {
   loadedService,
   serviceLabelValid,
   SERVICE_LABEL,
+  runningRelease,
+  type GatewayRunState,
+  type RunningRelease,
 } from "../../gateway/run-state";
 import { lastHeartbeatAt } from "../../gateway/heartbeat";
 import { readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../../gateway/events";
-import { verdict } from "../../gateway/health-verdict";
+import { verdict, type VerdictLevel } from "../../gateway/health-verdict";
 
 /**
  * `pmk gateway demo <seed|unseed>` — smoke-test data for onboarding.
@@ -370,18 +373,60 @@ function isPidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
+/** What `pmk gateway status --json` prints. Field names are a contract for scripts. */
+export interface StatusData {
+  level: VerdictLevel;
+  pid: number | null;
+  /** null when no process is alive. */
+  phase: GatewayRunState["phase"] | null;
+  supervised: "launchd" | null;
+  serviceLabel: string | null;
+  heartbeatAgeSeconds: number | null;
+  uptimeSeconds: number | null;
+  release: {
+    /** The release the live process reports; "unknown" when it reports none; null when none runs. */
+    running: string | null;
+    /** The release the `current` link names; null when nothing is deployed. */
+    current: string | null;
+  };
+  turnsLast30m: number;
+  lastOfflineReason: string | null;
+  mraWorkspace: string | null;
+}
+
+function currentReleaseOrNull(): string | null {
+  try {
+    return readLink(releasesRoot(), "current") ?? null;
+  } catch {
+    // Status must degrade, never crash; releaseStatusLine names the read error.
+    return null;
+  }
+}
+
+function runningReleaseLines(running: RunningRelease, current: string | null): string[] {
+  if (running.kind === "none") return [];
+  if (running.kind === "unknown") {
+    return ["  running release: not reported (a build from before releases were recorded, or not started from a release)"];
+  }
+  const line = `  running release: ${running.name}`;
+  if (current === null || running.name === current) return [line];
+  // No fix is named here: it depends on what launchd will start (the plist,
+  // the definition it loaded, or a standalone process), which doctor checks.
+  return [line, `  ⚠️  the process runs ${running.name}, not current ${current}; \`pmk gateway doctor\` checks what the LaunchAgent would start`];
+}
+
 /**
  * Build a persisted-health status report. Pure and testable — reads only
  * files on disk, never resolves a {cmd}/{env} secret reference.
  *
  * `now` is passed in so tests can control the clock.
  */
-export function buildStatusReport(now: number): { level: string; text: string } {
+export function buildStatusReport(now: number): { level: VerdictLevel; text: string; data: StatusData } {
   const run = readGatewayRunStateRaw();
-  const pidAlive = run ? isPidAlive(run.pid) : false;
+  const live = run && isPidAlive(run.pid) ? run : undefined;
   const hbAt = lastHeartbeatAt();
   const heartbeatAge = hbAt === undefined ? undefined : now - hbAt;
-  const v = verdict({ pidAlive, heartbeatAge }); // no live → caps at 🟡
+  const v = verdict({ pidAlive: live !== undefined, heartbeatAge }); // no live socket data here
   // NOTE: loadRawGatewayConfig — MUST NEVER resolve a {cmd}/{env} secret here.
   const cfg = loadRawGatewayConfig();
   const events = readGatewayEvents({ sinceMs: now - RECENT_ACTIVITY_WINDOW_MS });
@@ -390,25 +435,53 @@ export function buildStatusReport(now: number): { level: string; text: string } 
     (e): e is typeof e & { type: "gateway.offline"; reason: string } =>
       e.type === "gateway.offline",
   );
+  const running = runningRelease(live);
+  const current = currentReleaseOrNull();
+  const data: StatusData = {
+    level: v.level,
+    pid: live?.pid ?? null,
+    phase: live?.phase ?? null,
+    supervised: run?.supervised ?? null,
+    serviceLabel: run?.serviceLabel ?? null,
+    heartbeatAgeSeconds: heartbeatAge === undefined ? null : Math.round(heartbeatAge / 1000),
+    uptimeSeconds: live ? Math.round((now - live.startedAt) / 1000) : null,
+    release: {
+      running: running.kind === "release" ? running.name : running.kind === "unknown" ? "unknown" : null,
+      current,
+    },
+    turnsLast30m: turns,
+    lastOfflineReason: lastOffline?.reason ?? null,
+    mraWorkspace: cfg.mraWorkspace ?? null,
+  };
+  const headline = v.level === "running" ? `${v.emoji} running (${v.note})` : `${v.emoji} ${v.level} — ${v.note}`;
   const lines = [
-    `${v.emoji} ${v.level} — ${v.note}`,
-    `  running:    ${pidAlive ? `yes (pid ${run!.pid})` : "no"}`,
+    headline,
+    `  running:    ${live ? `yes (pid ${live.pid}, phase ${live.phase})` : "no"}`,
     `  supervised: ${run?.supervised ?? "no"}${run?.serviceLabel ? ` (${run.serviceLabel})` : ""}`,
     `  heartbeat:  ${heartbeatAge === undefined ? "none" : `${Math.round(heartbeatAge / 1000)}s ago`}`,
-    `  uptime:    ${run && pidAlive ? `${Math.round((now - run.startedAt) / 1000)}s` : "—"}`,
+    `  uptime:    ${data.uptimeSeconds === null ? "—" : `${data.uptimeSeconds}s`}`,
     releaseStatusLine(releasesRoot()),
+    ...runningReleaseLines(running, current),
     `  turns/30m: ${turns}`,
     `  last offline reason: ${lastOffline?.reason ?? "—"}`,
     `  mra workspace: ${cfg.mraWorkspace ?? "(not configured)"}`,
     `  live socket: use \`/pmk admin doctor\` in Slack`,
   ];
-  return { level: v.level, text: lines.join("\n") };
+  return { level: v.level, text: lines.join("\n"), data };
 }
 
-export function statusCmd(): void {
+/**
+ * Always exits 0, whatever the gateway's health: the release build's smoke
+ * test runs `gateway status` and expects success. Scripts read `level`.
+ */
+export function statusCmd(rest: readonly string[] = [], print: (line: string) => void = println): void {
   const r = buildStatusReport(Date.now());
-  println(chalk.bold("\npmk gateway status"));
-  println(r.text);
+  if (rest.includes("--json")) {
+    print(JSON.stringify(r.data, null, 2));
+    return;
+  }
+  print(chalk.bold("\npmk gateway status"));
+  print(r.text);
 }
 
 export function statsCmd(rest: string[]): void {

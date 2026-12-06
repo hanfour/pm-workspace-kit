@@ -8,7 +8,8 @@ import {
 const FRESH_MS = 30_000; // [0,FRESH_MS)=fresh; [FRESH_MS,HEARTBEAT_STALE_MS)=aging; [HEARTBEAT_STALE_MS,∞) or undefined=stale
 
 export type HeartbeatBand = "fresh" | "aging" | "stale";
-export type VerdictLevel = "healthy" | "degraded" | "down";
+/** "running": process and heartbeat fine, socket state not visible to the caller. */
+export type VerdictLevel = "healthy" | "running" | "degraded" | "down";
 
 export function heartbeatBand(ageMs: number | undefined): HeartbeatBand {
   if (ageMs === undefined || ageMs >= HEARTBEAT_STALE_MS) return "stale";
@@ -57,9 +58,7 @@ export function verdict(input: VerdictInput): Verdict {
       ? { level: "degraded", emoji: "🟡", note: "socket/heartbeat degraded" }
       : { level: "healthy", emoji: "🟢", note: "connected" };
   }
-  return {
-    level: "degraded",
-    emoji: "🟡",
-    note: "process + heartbeat ok, live socket unknown — see /pmk admin doctor",
-  };
+  return band === "aging"
+    ? { level: "degraded", emoji: "🟡", note: "heartbeat aging; socket state not visible from here" }
+    : { level: "running", emoji: "🟢", note: "socket state not visible from here" };
 }

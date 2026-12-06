@@ -1878,11 +1878,14 @@ Expected: the entry point is now `/Users/hanfourhuang/.pmk/releases/current/pack
 
 ```bash
 launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
 launchctl enable gui/$(id -u)/com.pmk.gateway
 ```
 
-This interrupts the service for the length of a normal restart. If `bootstrap` fails with `Bootstrap failed: 5: Input/output error`, the old process is still draining (up to 20 s): wait until `launchctl print gui/$(id -u)/com.pmk.gateway` fails, then run `bootstrap` again.
+This interrupts the service for the length of a normal restart. Never run `bootout` and `bootstrap` back to back: bootout returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down.
 
 - [ ] **Step 5: Verify the service runs the release**
 
@@ -1899,9 +1902,15 @@ Expected: `"phase": "ready"`; the process command line names `.pmk/releases/curr
 
 ```bash
 cp ~/Library/LaunchAgents/com.pmk.gateway.plist.pre-release-dir ~/Library/LaunchAgents/com.pmk.gateway.plist
-launchctl bootout gui/$(id -u)/com.pmk.gateway; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
+launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
 tail -50 ~/.pmk/logs/gateway.err.log
 ```
+
+The wait matters: a bare `bootout; bootstrap` leaves the service down when the bootstrap is refused mid-unload.
 
 - [ ] **Step 6: Prove the insulation**
 

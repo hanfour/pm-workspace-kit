@@ -13,6 +13,7 @@ import { githubTokenCheck } from "./github-token";
 import { reviewDoctorCheck } from "./review";
 import { audioDoctorCheck } from "./audio";
 import { releaseEntryCheck } from "./release-entry";
+import { serviceDefinitionCheck } from "../service-definition";
 import { auditLogCheck } from "./audit-log";
 
 export {
@@ -30,6 +31,7 @@ export {
   reviewDoctorCheck,
   audioDoctorCheck,
   releaseEntryCheck,
+  serviceDefinitionCheck,
   auditLogCheck,
 };
 
@@ -56,6 +58,8 @@ export const DEFAULT_CHECKS: DoctorCheck[] = [
   audioDoctorCheck,
   // Static, local: is the LaunchAgent insulated from repo builds?
   releaseEntryCheck,
+  // Local, read-only (`launchctl print`): does launchd run the plist on disk?
+  serviceDefinitionCheck,
   // Last: reports what this process failed to record, including failures
   // produced by the checks above.
   auditLogCheck,

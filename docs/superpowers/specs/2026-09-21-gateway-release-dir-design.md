@@ -90,7 +90,7 @@ symlinks point within that release — the directory has no dependency on the re
    If the installed LaunchAgent does not run `releases/current` (the pre-migration state), the
    links are flipped but the service is not restarted — restarting would relaunch the old tree
    and report a false success. The command says so and prints the `install-service` step.
-7. **Verify or roll back.** No `ready` within 60 s → point `current` and `previous` back,
+7. **Verify or roll back.** No `ready` within 125 s (60 s until the plist gained `ExitTimeOut` 95: the old process may drain for up to 90 s first) → point `current` and `previous` back,
    restart again, report the failure and exit non-zero.
 8. **Prune.** Keep `current`, `previous`, and at most 3 releases total.
 9. **Record.** Append `gateway.deployed` (or `gateway.rollback`) to the events log with
@@ -144,9 +144,14 @@ runs from source:
 ```
 npx tsx packages/cli/src/index.ts gateway deploy HEAD      # builds, flips links, does not restart
 node ~/.pmk/releases/current/packages/cli/dist/index.js gateway install-service --force
-launchctl bootout   gui/$UID/com.pmk.gateway
-launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.pmk.gateway.plist
+launchctl bootout gui/$(id -u)/com.pmk.gateway
+# bootout returns while the job is still unloading: wait until launchd no longer lists it.
+while launchctl print gui/$(id -u)/com.pmk.gateway >/dev/null 2>&1; do sleep 1; done
+# If this says "Input/output error", the job was still unloading: run it again.
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.pmk.gateway.plist
 ```
+
+Never run `bootout` and `bootstrap` back to back: bootout returns while the job is still unloading, launchd refuses the bootstrap, and the service stays down.
 
 `kickstart -k` restarts the loaded job definition, which still names the old entry point, so
 the agent has to be unloaded and loaded again. Done by hand, once, with the operator watching;

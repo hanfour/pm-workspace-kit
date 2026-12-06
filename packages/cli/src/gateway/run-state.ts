@@ -11,9 +11,31 @@ export interface GatewayRunState {
   phase: "starting" | "ready";
   supervised: "launchd" | null;
   serviceLabel?: string;
+  /** The release this process runs. Absent outside a release and in records from builds before it existed. */
+  release?: string;
+}
+
+/** Which release the live gateway process runs, as far as its record says. */
+export type RunningRelease =
+  | { kind: "none" }
+  | { kind: "unknown"; pid: number; phase: GatewayRunState["phase"] }
+  | { kind: "release"; name: string; pid: number; phase: GatewayRunState["phase"] };
+
+/** Pass a liveness-checked record, not the raw file. */
+export function runningRelease(live: GatewayRunState | undefined): RunningRelease {
+  if (!live) return { kind: "none" };
+  return typeof live.release === "string"
+    ? { kind: "release", name: live.release, pid: live.pid, phase: live.phase }
+    : { kind: "unknown", pid: live.pid, phase: live.phase };
 }
 
 export const SERVICE_LABEL = "com.pmk.gateway";
+/**
+ * The LaunchAgent's ExitTimeOut: how long launchd lets the gateway drain
+ * after SIGTERM before it kills it. The drain is designed for 90 s; launchd's
+ * default of 20 s would cut it short.
+ */
+export const SERVICE_EXIT_TIMEOUT_S = 95;
 
 function runStatePath(): string {
   return path.join(gatewayDir(), "runtime.json");

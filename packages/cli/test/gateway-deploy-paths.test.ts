@@ -6,7 +6,7 @@ import { useIsolatedHome } from "./helpers/isolated-home";
 import {
   ENTRY_RELATIVE, assertSafeRef, assertSafeReleaseName, currentEntry, listReleases,
   pointLink, readLink, readReleaseInfo, releaseDir, releaseName, releasesRoot,
-  removeLink, stagingDir, writeReleaseInfo,
+  removeLink, releaseContaining, stagingDir, writeReleaseInfo,
 } from "../src/gateway/deploy/paths";
 
 const SHA = "2fa1497aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -102,5 +102,31 @@ describe("deploy paths", () => {
 
   it("listReleases on a missing root is empty", () => {
     assert.deepEqual(listReleases(path.join(home.dir(), "absent")), []);
+  });
+});
+
+describe("releaseContaining", () => {
+  const home = useIsolatedHome("pmk-deploy-containing-");
+
+  it("names the release whose RELEASE.json sits above the directory", () => {
+    const root = releasesRoot(home.dir());
+    makeRelease(root, "0.46.0-abcdef0", "2026-12-01T00:00:00.000Z");
+    const dist = path.join(root, "0.46.0-abcdef0", "packages", "cli", "dist", "gateway");
+    fs.mkdirSync(dist, { recursive: true });
+    assert.equal(releaseContaining(dist), "0.46.0-abcdef0");
+  });
+
+  it("is undefined outside any release (a working tree)", () => {
+    const dir = path.join(home.dir(), "repo", "packages", "cli", "dist", "gateway");
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(releaseContaining(dir), undefined);
+  });
+
+  it("is undefined inside a staging directory, which is not a release name", () => {
+    const root = releasesRoot(home.dir());
+    const staging = stagingDir(root, SHA);
+    fs.mkdirSync(path.join(staging, "packages"), { recursive: true });
+    writeReleaseInfo(staging, { ref: "HEAD", sha: SHA, version: "0.44.0", builtAt: "x", nodeVersion: "v22" });
+    assert.equal(releaseContaining(path.join(staging, "packages")), undefined);
   });
 });

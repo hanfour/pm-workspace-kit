@@ -38,9 +38,12 @@ describe("verdict", () => {
   it("pid-dead wins even with healthy live inputs", () => {
     assert.equal(verdict({ pidAlive: false, heartbeatAge: 5_000, live: { socketState: "connected", pongTimeoutsInWindow: 0, unstableMs: 0 } }).level, "down");
   });
-  it("without live inputs (CLI): never healthy — caps at degraded when up", () => {
+  it("without live inputs (CLI): never healthy; running when up, since the socket is not visible", () => {
     const v = verdict({ pidAlive: true, heartbeatAge: 5_000 });
-    assert.equal(v.level, "degraded");
-    assert.match(v.note, /live socket unknown/);
+    assert.equal(v.level, "running");
+    assert.match(v.note, /socket state not visible from here/);
+  });
+  it("without live inputs, an aging heartbeat is still degraded", () => {
+    assert.equal(verdict({ pidAlive: true, heartbeatAge: 45_000 }).level, "degraded");
   });
 });

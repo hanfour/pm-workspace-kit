@@ -33,6 +33,7 @@ import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { GRACEFUL_DRAIN_MS, makeTerminate } from "./terminate";
 import { sweepClosedEscalations } from "./session-store";
+import { releaseContaining } from "./deploy/paths";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -223,6 +224,9 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
 
   const supervised: "launchd" | null = process.env.PMK_SERVICE === "launchd" ? "launchd" : null;
   const serviceLabel = process.env.PMK_SERVICE_LABEL;
+  // Node resolves the main module to its real path, so this is the versioned
+  // release directory even when launchd started releases/current.
+  const release = releaseContaining(__dirname);
 
   writeRunState({
     pid: process.pid,
@@ -230,6 +234,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     phase: "starting",
     supervised,
     serviceLabel,
+    release,
   });
 
   process.on("SIGINT", () => void terminate("signal", "received SIGINT"));
@@ -254,6 +259,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
       phase: "ready",
       supervised,
       serviceLabel,
+      release,
     });
     log(
       `gateway up. Slack=${info.workspaceName} botUser=<@${info.botUserId}>. Ctrl+C to stop.`,
