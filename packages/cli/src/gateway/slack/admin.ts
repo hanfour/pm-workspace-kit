@@ -27,7 +27,7 @@
  */
 
 import {
-  gatewayConfigPath,
+  gatewayConfigNotJson,
   isAdmin,
   loadRawGatewayConfig,
   resolveReviewConfig,
@@ -56,6 +56,7 @@ import {
 import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
 import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
+import { shareableReason } from "../shareable-error";
 
 // Re-exported for back-compat: slash-command.ts imports the type and the tests
 // import the mention parsers; all three lived here before the domain split.
@@ -90,8 +91,7 @@ export async function handleAdminSlash(
         text: ":warning: 設定在這個指令執行期間被其他人改動，為避免覆蓋掉對方的變更，這次沒有寫入。請重新執行一次這個指令。",
       };
     }
-    const reason = (err as Error)?.message ?? String(err);
-    logAdmin(args.actor, `${args.tokens.slice(0, 2).join(".") || "admin"}`, false, args.tokens.join(" "), reason);
+    logAdmin(args.actor, `${args.tokens.slice(0, 2).join(".") || "admin"}`, false, args.tokens.join(" "), shareableReason(err));
     return { text: `:x: \`/pmk admin ${args.tokens.slice(0, 2).join(" ")}\` 沒有完成：${failureStep(err)}` };
   }
 }
@@ -101,9 +101,7 @@ const FILE_ERRORS = new Set(["EACCES", "EEXIST", "ENOENT", "EPERM", "ENOSPC", "E
 /** What went wrong and what the admin does next, for an error no command turned into an answer. */
 function failureStep(err: unknown): string {
   const e = (err ?? {}) as NodeJS.ErrnoException;
-  if (e instanceof SyntaxError) {
-    return `${gatewayConfigPath()} is not valid JSON (${e.message}): fix it on the host, then run \`pmk gateway doctor\``;
-  }
+  if (e instanceof SyntaxError) return gatewayConfigNotJson(e);
   if (typeof e.code === "string" && FILE_ERRORS.has(e.code)) {
     return `could not use ${e.path ?? "a file under ~/.pmk"} (${e.code}): check that path, and that ~/.pmk is writable by the gateway's user and has free space, then run it again`;
   }

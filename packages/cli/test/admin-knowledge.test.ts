@@ -6,6 +6,9 @@ import { useIsolatedHome } from "./helpers/isolated-home";
 import { fakeSlack, platformError, type FakeSlackOptions } from "./helpers/fake-slack";
 import { gatewayConfigPath, type GatewayConfig } from "../src/gateway/config";
 import { SlashCommandHandler } from "../src/gateway/slack/slash-command";
+import { handleAdminSlash } from "../src/gateway/slack/admin";
+import { readAdminLog } from "../src/gateway/admin-log";
+import { captureLinks } from "../src/gateway/knowledge-threads/operations";
 
 const home = useIsolatedHome("pmk-admin-knowledge-");
 const PARENT = "1700000000.000100";
@@ -211,5 +214,58 @@ describe("/pmk admin knowledge answers every failure", () => {
     await run("D0ADMINDM", "U0ADMIN01", "admin admins list");
     assert.equal(posts.length, 1);
     assert.match(posts[0].text, /^:x: /);
+  });
+});
+
+describe("a gateway.json that does not parse never puts its text in Slack", () => {
+  const SECRET = "xoxb-1234-SECRETVALUE";
+  const broken = `{ "version": 1, "admins": ["U0ADMIN01"], "slack": { "botToken": ${SECRET} } }`;
+  const writeBroken = (text = broken) => {
+    fs.mkdirSync(path.dirname(gatewayConfigPath()), { recursive: true });
+    fs.writeFileSync(gatewayConfigPath(), text);
+  };
+  const quiet = (t: { mock: { method: (o: object, m: string) => unknown } }) => t.mock.method(console, "warn");
+
+  it("the admin check answers admins and others with the error class and the fix step only", async (t) => {
+    quiet(t);
+    writeBroken();
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0ADMIN01", "admin knowledge channels");
+    await run("C0123ABCD", "U0OTHER01", "admin knowledge channel acme-ads");
+    assert.equal(posts.length, 2);
+    for (const p of posts) {
+      assert.doesNotMatch(p.text, /xoxb|SECRET/, p.text);
+      assert.match(p.text, /gateway\.json is not valid JSON \(SyntaxError\): fix the JSON on the host, then run `pmk gateway doctor`/);
+    }
+  });
+
+  it("a config the build cannot use is refused without quoting its values", async (t) => {
+    quiet(t);
+    writeBroken(JSON.stringify({ version: SECRET, admins: ["U0ADMIN01"], slack: {} }));
+    const { run, posts } = handler();
+    await run("D0ADMINDM", "U0OTHER01", "admin status");
+    assert.equal(posts.length, 1);
+    assert.doesNotMatch(posts[0].text, /xoxb|SECRET/, posts[0].text);
+    assert.match(posts[0].text, /could not use .*gateway\.json \(Error\): check that file on the host, then run `pmk gateway doctor`/);
+  });
+
+  it("an admin command that meets the broken file mid-run answers and logs without its text", async (t) => {
+    quiet(t);
+    writeBroken();
+    const out = await handleAdminSlash({ actor: "U0ADMIN01", tokens: ["admins", "list"] });
+    assert.doesNotMatch(out.text, /xoxb|SECRET/, out.text);
+    assert.match(out.text, /gateway\.json is not valid JSON \(SyntaxError\): fix the JSON on the host, then run `pmk gateway doctor`/);
+    assert.doesNotMatch(JSON.stringify(readAdminLog(5)), /xoxb|SECRET/);
+  });
+
+  it("a capture that meets the broken file answers and logs without its text", async (t) => {
+    quiet(t);
+    writeBroken();
+    const slack = fakeSlack({ threads: { [`C0123ABCD:${PARENT}`]: incident }, history: { C0123ABCD: incident } });
+    const out = await captureLinks({ client: slack.client, surface: "slack", actor: "U0ADMIN01", sleep: async () => {} }, [LINK]);
+    assert.equal(out.failed, 1);
+    assert.doesNotMatch(out.lines.join("\n"), /xoxb|SECRET/, out.lines.join("\n"));
+    assert.match(out.lines[0], /SyntaxError/);
+    assert.doesNotMatch(JSON.stringify(readAdminLog(5)), /xoxb|SECRET/);
   });
 });

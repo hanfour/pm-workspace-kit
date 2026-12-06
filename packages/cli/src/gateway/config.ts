@@ -748,12 +748,23 @@ export function isAdminNow(userId: string): AdminCheck {
   try {
     return { ok: true, admin: loadRawGatewayConfig().admins.includes(userId) };
   } catch (err) {
-    if (err instanceof SyntaxError) {
-      return { ok: false, reason: `${file} is not valid JSON (${err.message}): fix it on the host, then run \`pmk gateway doctor\`` };
-    }
-    const code = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
-    return { ok: false, reason: `could not read ${file} (${code}): check that file on the host, then run \`pmk gateway doctor\`` };
+    if (err instanceof SyntaxError) return { ok: false, reason: gatewayConfigNotJson(err) };
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code) return { ok: false, reason: `could not read ${file} (${code}): check that file on the host, then run \`pmk gateway doctor\`` };
+    console.warn(`[pmk] ${file}: ${(err as Error).message}`);
+    return { ok: false, reason: `could not use ${file} (${(err as Error).name}): check that file on the host, then run \`pmk gateway doctor\`` };
   }
+}
+
+/**
+ * The answer for a gateway.json that does not parse. It may reach anyone who
+ * typed a command, and the parser's message quotes the file, so that message
+ * goes to the local log only.
+ */
+export function gatewayConfigNotJson(err: SyntaxError): string {
+  const file = gatewayConfigPath();
+  console.warn(`[pmk] ${file}: ${err.message}`);
+  return `${file} is not valid JSON (${err.name}): fix the JSON on the host, then run \`pmk gateway doctor\``;
 }
 
 /**
