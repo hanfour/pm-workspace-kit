@@ -25,7 +25,7 @@ import {
   type GatewayConfig,
 } from "../config";
 import type { PrRef } from "../pr-ref";
-import { reviewRunMarker, type PrDiscussionItem } from "../../adapters/github";
+import { ghRequestRefused, reviewRunMarker, type PrDiscussionItem } from "../../adapters/github";
 import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-review-protocol";
 
 /** Backoff before a single transient-failure retry of the mra review call. */
@@ -186,9 +186,11 @@ export async function postProtocolV1Review(
     runId: string;
     /** Called right before the POST; a throw stops it. */
     beforePost?: () => void;
+    /** Called when GitHub refused the POST outright, so it cannot land later. */
+    postRefused?: () => void;
   },
 ): Promise<ProtocolV1PostResult> {
-  const { config, slug, ref, headSha, reactorUserId, res, runId, beforePost } = params;
+  const { config, slug, ref, headSha, reactorUserId, res, runId, beforePost, postRefused } = params;
   const liveReview = resolveReviewConfig(config.review);
   if (!liveReview.enabled || config.blocklist.includes(reactorUserId)) {
     return { ok: false, reason: "policy-revoked", message: ":no_entry: review policy 在分析期間已撤銷，未貼 GitHub review。" };
@@ -228,6 +230,12 @@ export async function postProtocolV1Review(
     });
     return { ok: true, status: postedReview.state };
   } catch (err) {
+    // GitHub answered with a refusal: nothing was posted and nothing can land
+    // later, so the run is no longer "posting" and its claim may be released.
+    if (ghRequestRefused(err)) {
+      postRefused?.();
+      throw err;
+    }
     // A failure on our side (typically the 30 s timeout) does not mean GitHub
     // refused the review. Reporting it as failed would release the claim, and
     // the retry would put a second review on the PR. Ask GitHub; only a

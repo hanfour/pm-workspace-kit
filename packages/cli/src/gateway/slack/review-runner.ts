@@ -633,6 +633,7 @@ export class ReviewRunner {
           res,
           runId,
           beforePost: () => advance("posting"),
+          postRefused: () => advance("child-started"),
         });
         if (!posting.ok) {
           // The PR moved while it was being analysed. The person asked for a

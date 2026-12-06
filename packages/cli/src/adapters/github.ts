@@ -623,6 +623,17 @@ export function describeGhFailure(err: unknown): string {
   return parts.join(", ");
 }
 
+/**
+ * True when GitHub answered a request with a refusal, so it cannot have taken
+ * effect: a 4xx other than 408 (request timeout). Read off the message
+ * {@link describeGhFailure} puts in the error. A timeout, a 5xx or no status
+ * leaves the outcome unknown.
+ */
+export function ghRequestRefused(err: unknown): boolean {
+  const status = Number(/HTTP (\d{3})/.exec(err instanceof Error ? err.message : String(err))?.[1]);
+  return status >= 400 && status < 500 && status !== 408;
+}
+
 export async function createPullRequestReview(
   args: {
     slug: string; pr: number; commitId: string; body: string;

@@ -300,6 +300,38 @@ describe("protocol path: a run is found on GitHub by its run id, and by nothing 
 });
 
 describe("a live run whose POST failed keeps its claim while that POST could still land", () => {
+  // GitHub answered and refused the review: it cannot land later, so the
+  // claim is released at once and a retry runs.
+  for (const status of [422, 403, 429]) {
+    it(`a POST GitHub refused with HTTP ${status} releases the claim, and the next trigger runs`, async () => {
+      await runToEnd(coord(gw({
+        runMraReview: (async () => PROTOCOL_RESULT) as never,
+        getPrDiffHunks: async () => undefined,
+        createPullRequestReview: async () => { throw new Error(`GitHub review post failed (exit 1, HTTP ${status})`); },
+        findReviewByRunId: async () => assert.fail("a refused POST needs no GitHub lookup"),
+      } as never)));
+      assert.notEqual(readReviewClaimState(REF).kind, "unsettled");
+      let calls = 0;
+      const c = coord(gw({ runMraReview: (async () => { calls += 1; return PROTOCOL_RESULT; }) as never }));
+      await runToEnd(c, { ...TRIGGER, threadTs: "2.3" });
+      assert.equal(calls, 1);
+    });
+  }
+
+  it("a POST that got HTTP 408 or a 5xx could still have landed and keeps its claim", async () => {
+    for (const status of [408, 502]) {
+      await runToEnd(coord(gw({
+        runMraReview: (async () => PROTOCOL_RESULT) as never,
+        getPrDiffHunks: async () => undefined,
+        createPullRequestReview: async () => { throw new Error(`GitHub review post failed (exit 1, HTTP ${status})`); },
+        findReviewByRunId: async () => null,
+      } as never)));
+      assert.equal(readReviewClaimState(REF).kind, "unsettled", String(status));
+      const { reviewClaimKey } = await import("../src/gateway/review-claim");
+      fs.rmSync(path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`), { force: true });
+    }
+  });
+
   it("GitHub showing nothing right after a timed-out POST does not let a retry run", async () => {
     await runToEnd(coord(gw({
       runMraReview: (async () => PROTOCOL_RESULT) as never,
