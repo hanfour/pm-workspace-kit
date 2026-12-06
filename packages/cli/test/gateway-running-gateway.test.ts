@@ -31,17 +31,28 @@ describe("runningGateway", () => {
 });
 
 describe("readRunStateFile", () => {
-  it("a startedAt no Date can hold is a bad record, so status and start never throw on it", async () => {
+  it("fields of the wrong type are a bad record, so status and start never throw on them", async () => {
     const fs = await import("node:fs");
     const os = await import("node:os");
     const path = await import("node:path");
     const { readRunStateFile } = await import("../src/gateway/service-control/real-deps");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-runstate-"));
-    for (const startedAt of [-1e20, 1e20]) {
-      const file = path.join(dir, "runtime.json");
-      fs.writeFileSync(file, JSON.stringify({ pid: 4242, startedAt, phase: "ready", supervised: null }));
-      assert.equal(readRunStateFile(file).kind, "bad", String(startedAt));
+    const base = { pid: 4242, startedAt: 1_000, phase: "ready", supervised: null };
+    const bad = [
+      { ...base, startedAt: -1e20 },
+      { ...base, startedAt: 1e20 },
+      { ...base, supervised: { toString: null } },
+      { ...base, supervised: "systemd" },
+      { ...base, serviceLabel: { toString: null } },
+      { ...base, release: 7 },
+    ];
+    const file = path.join(dir, "runtime.json");
+    for (const record of bad) {
+      fs.writeFileSync(file, JSON.stringify(record));
+      assert.equal(readRunStateFile(file).kind, "bad", JSON.stringify(record));
     }
+    fs.writeFileSync(file, JSON.stringify({ ...base, supervised: "launchd", serviceLabel: "com.pmk.gateway", release: "0.46.3-abc" }));
+    assert.equal(readRunStateFile(file).kind, "ok");
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
