@@ -86,7 +86,7 @@ function toCaptured(m: SlackMessage & { ts: string }, self: SelfIdentity): Captu
 }
 
 type PageResult =
-  | { ok: true; messages: SlackMessage[]; nextCursor?: string; retries: number }
+  | { ok: true; messages: SlackMessage[]; nextCursor?: string; hasMore: boolean; retries: number }
   | { ok: false; failure: SlackFailure; retries: number };
 
 async function fetchPage(
@@ -105,7 +105,7 @@ async function fetchPage(
         ...(cursor ? { cursor } : {}),
       });
       const next = res.response_metadata?.next_cursor;
-      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), retries };
+      return { ok: true, messages: res.messages ?? [], ...(next ? { nextCursor: next } : {}), hasMore: res.has_more === true, retries };
     } catch (err) {
       const failure = classifySlackError(err);
       if (failure.kind !== "rate_limited" || retries >= MAX_RETRIES) return { ok: false, failure, retries };
@@ -137,6 +137,7 @@ export async function readThread(
   const byTs = new Map<string, CapturedMessage>();
   let cursor: string | undefined;
   let missing: string[] = [];
+  let replyCount: number | undefined;
   for (let page = 1; ; page++) {
     const result = await fetchPage(deps, channel, threadTs, cursor);
     if (!result.ok) {
@@ -154,13 +155,19 @@ export async function readThread(
         page = 0;
         continue;
       }
+      replyCount = result.messages[0]?.reply_count;
     }
     pages.push({ page, ok: true, messages: result.messages.length, retries: result.retries });
     for (const m of result.messages) {
       if (m.ts && !byTs.has(m.ts)) byTs.set(m.ts, toCaptured({ ...m, ts: m.ts }, self));
     }
     cursor = result.nextCursor;
-    if (!cursor) break;
+    if (!cursor) {
+      if (result.hasMore) {
+        missing = [`replies after ${[...byTs.keys()].pop()}: Slack said more replies exist but gave no cursor`];
+      }
+      break;
+    }
     if (page >= MAX_PAGES) {
       missing = [`replies after page ${page}: stopped at the ${MAX_PAGES}-page limit`];
       break;
@@ -169,6 +176,10 @@ export async function readThread(
   // Slack ts strings share one fixed width, so text order is time order; as
   // numbers they exceed double precision.
   const messages = [...byTs.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  const repliesRead = messages.filter((m) => m.ts !== threadTs).length;
+  if (missing.length === 0 && replyCount !== undefined && repliesRead < replyCount) {
+    missing = [`${replyCount - repliesRead} of ${replyCount} replies the parent counts were not returned`];
+  }
   return {
     kind: "read",
     threadTs,

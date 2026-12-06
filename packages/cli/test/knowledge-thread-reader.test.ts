@@ -143,6 +143,60 @@ describe("readThread", () => {
   });
 });
 
+describe("readThread completeness", () => {
+  const PARENT_TS = "1700000000.000100";
+  type Page = { messages: Array<Record<string, unknown>>; has_more?: boolean; next_cursor?: string };
+  function scripted(pages: Page[]) {
+    let i = 0;
+    const client = {
+      auth: { test: async () => ({ ok: true }) },
+      conversations: {
+        history: async () => ({ ok: true, messages: [] }),
+        replies: async () => {
+          const p = pages[Math.min(i++, pages.length - 1)];
+          return { ok: true, messages: p.messages, has_more: p.has_more ?? false, response_metadata: { next_cursor: p.next_cursor ?? "" } };
+        },
+      },
+    };
+    return client as unknown as Parameters<typeof readThread>[0]["client"];
+  }
+
+  it("is partial when Slack says more replies exist but gives no cursor", async () => {
+    const [parent, ...replies] = thread(4);
+    const client = scripted([{ messages: [parent, ...replies.slice(0, 2)], has_more: true }]);
+    const r = await readThread({ client, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
+    assert.equal(r.kind, "read");
+    if (r.kind !== "read") return;
+    assert.equal(r.status.state, "partial");
+    assert.match(r.status.state === "partial" ? r.status.missing.join(" ") : "",
+      /replies after 1700000001\.000001: Slack said more replies exist but gave no cursor/);
+  });
+
+  it("is partial when fewer replies were read than the parent's reply_count", async () => {
+    const [parent, ...replies] = thread(4);
+    const client = scripted([{ messages: [parent, ...replies.slice(0, 3)] }]);
+    const r = await readThread({ client, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
+    assert.equal(r.kind, "read");
+    if (r.kind !== "read") return;
+    assert.deepEqual(r.status, { state: "partial", missing: ["1 of 4 replies the parent counts were not returned"] });
+  });
+
+  it("such a partial read never overwrites a complete capture", async () => {
+    const ref = { channel: "C0123ABCD", ts: PARENT_TS, host: "acme.slack.com" };
+    const full = scripted([{ messages: thread(4) }]);
+    const complete = await readThread({ client: full, sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
+    assert.equal(complete.kind === "read" && complete.status.state, "complete");
+    if (complete.kind !== "read") return;
+    saveCapture(buildCapture({ ref, read: complete, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T01:00:00.000Z"), identifierPatterns: [] }));
+    const [parent, ...replies] = thread(4);
+    const short = await readThread({ client: scripted([{ messages: [parent, ...replies.slice(0, 1)], has_more: true }]), sleep: noSleep }, "C0123ABCD", PARENT_TS, SELF);
+    if (short.kind !== "read") return assert.fail("expected a read");
+    const result = saveCapture(buildCapture({ ref, read: short, project: "acme-ads", capturedBy: "U0ADMIN01", now: new Date("2026-12-06T02:00:00.000Z"), identifierPatterns: [] }));
+    assert.equal(result.outcome, "kept-complete");
+    assert.equal(JSON.parse(fs.readFileSync(result.file, "utf8")).messages.length, 5);
+  });
+});
+
 describe("capture store", () => {
   const ref = { channel: "C0123ABCD", ts: "1700000000.000100", host: "acme.slack.com" };
 
