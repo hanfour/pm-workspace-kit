@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import { performance } from "node:perf_hooks";
 import { SlackAdapter } from "./slack";
 import { createDryRunStats } from "./slack/dry-run-wrapper";
 import {
@@ -12,7 +13,6 @@ import {
   supervisorFromEnv,
   writeRunState,
   removeRunState,
-  readGatewayRunStateRaw,
   gatewayLiveRunState,
 } from "./run-state";
 import {
@@ -231,9 +231,12 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   // release directory even when launchd started releases/current.
   const release = releaseContaining(__dirname);
 
+  // The process's own start, which `ps` also reports: commands check the two
+  // agree to tell this process from a later one that reused its pid.
+  const startedAt = Math.round(performance.timeOrigin);
   writeRunState({
     pid: process.pid,
-    startedAt: Date.now(),
+    startedAt,
     phase: "starting",
     supervised,
     serviceLabel,
@@ -255,10 +258,9 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
 
   try {
     const info = await adapter.start();
-    const prev = readGatewayRunStateRaw();
     writeRunState({
       pid: process.pid,
-      startedAt: prev?.startedAt ?? Date.now(), // file race on startup — fall back to now (off by < adapter.start() duration)
+      startedAt,
       phase: "ready",
       supervised,
       serviceLabel,

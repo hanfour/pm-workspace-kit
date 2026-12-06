@@ -1,15 +1,11 @@
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawn } from "node:child_process";
 import chalk from "chalk";
 import { println } from "../../io";
-import { refuseInsideTests, runLaunchctl } from "../../gateway/launchd-exec";
 import { usageText } from "./actions";
 import {
   type RawGatewayConfig,
-  gatewayConfigPath,
-  gatewayDir,
   loadRawGatewayConfig,
   saveGatewayConfig,
 } from "../../gateway/config";
@@ -33,17 +29,12 @@ import {
 } from "../../gateway/demo-seed";
 import {
   readGatewayRunStateRaw,
-  gatewayLiveRunState,
-  installedPlist,
-  loadedService,
-  serviceLabelValid,
-  STANDALONE_STOP_WAIT_S,
-  standaloneEnv,
-  SERVICE_LABEL,
   runningRelease,
   type GatewayRunState,
   type RunningRelease,
 } from "../../gateway/run-state";
+import { restartService, stopService, type ServiceDeps } from "../../gateway/service-control/execute";
+import { realServiceDeps, withRealControlLock } from "../../gateway/service-control/real-deps";
 import { lastHeartbeatAt } from "../../gateway/heartbeat";
 import { readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../../gateway/events";
 import { verdict, type VerdictLevel } from "../../gateway/health-verdict";
@@ -505,206 +496,39 @@ export function statsCmd(rest: string[]): void {
 }
 
 // ---------------------------------------------------------------------------
-// pmk gateway stop
+// pmk gateway stop / restart
 // ---------------------------------------------------------------------------
 
-/** awaitProcessExit waits on a standalone process only (launchd stops its
- *  own); see STANDALONE_STOP_WAIT_S. */
-const STOP_POLL_MAX = STANDALONE_STOP_WAIT_S;
-
-function requireUid(): number {
-  const uid = process.getuid?.();
-  if (uid === undefined) throw new Error("launchd commands require macOS");
-  return uid;
-}
-
-/** Poll until the pid is gone (signal-0), up to STOP_POLL_MAX seconds. Returns true if it exited. */
-async function awaitProcessExit(pid: number, d: OpsDeps): Promise<boolean> {
-  for (let i = 0; i < STOP_POLL_MAX; i++) {
-    await d.sleep(1000);
-    try { d.kill(pid, 0); } catch { return true; }
-  }
-  return false;
-}
-
-export interface OpsDeps {
-  /** Spawn a file synchronously; throws on non-zero exit. */
-  execFile: (file: string, args: string[]) => void;
-  /** Send a signal to a pid; throw if the pid does not exist (signal 0). */
-  kill: (pid: number, signal: NodeJS.Signals | 0) => void;
-  sleep: (ms: number) => Promise<void>;
-  /**
-   * True when the launchd service label is currently loaded. Injected because
-   * the real probe shells out to `launchctl print` against the live gui domain,
-   * which ignores $HOME — so without injection a test cannot isolate from a
-   * service actually installed on the developer's machine.
-   */
-  loaded: (label: string) => boolean;
-}
-
-export const realDeps: OpsDeps = {
-  // Every caller passes launchctl; runLaunchctl refuses changes inside tests.
-  execFile: (f, a) => {
-    if (f !== "launchctl") throw new Error(`ops deps run launchctl only, not ${f}`);
-    runLaunchctl(a);
-  },
-  // Signal 0 only probes; any other signal goes to a pid read from runtime.json.
-  kill: (p, s) => {
-    if (s !== 0) refuseInsideTests(`kill ${String(s)}`);
-    process.kill(p, s);
-  },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-  loaded: loadedService,
-};
-
 /**
- * Decide if the gateway is (or was) managed by launchd and return the
- * service label to target with `launchctl bootout`, plus whether the
- * service is currently loaded (i.e. bootout is valid to issue).
- *
- * Priority:
- *   1. The live run-state says `supervised: "launchd"` with a valid label
- *      → treat as loaded (the process is running under launchd).
- *   2. The service is currently loaded (launchctl print succeeds).
- *   3. A plist file is installed on disk (booted-out but persisted)
- *      → loaded: false; caller must NOT issue bootout.
+ * Runs a command that may change the service under the control lock, prints
+ * its lines, and sets the exit code from its outcome.
  */
-function launchctlTarget(d: OpsDeps): { label: string; loaded: boolean } | undefined {
-  const live = gatewayLiveRunState();
-  if (live?.supervised === "launchd" && live.serviceLabel && serviceLabelValid(live.serviceLabel)) {
-    return { label: live.serviceLabel, loaded: true };
+export async function runServiceCommand(
+  run: (d: ServiceDeps) => Promise<{ exitCode: 0 | 1; lines: string[] }>,
+  print: (line: string) => void = println,
+): Promise<void> {
+  let deps: ServiceDeps;
+  try {
+    deps = realServiceDeps();
+  } catch (error) {
+    print(chalk.red((error as Error).message));
+    process.exitCode = 1;
+    return;
   }
-  if (d.loaded(SERVICE_LABEL)) return { label: SERVICE_LABEL, loaded: true };
-  if (installedPlist(SERVICE_LABEL)) return { label: SERVICE_LABEL, loaded: false };
-  return undefined;
-}
-
-/**
- * Core stop logic — injectable deps make launchctl/kill testable.
- *
- * Decision tree:
- *   a) launchd-managed (running supervised OR service is loaded) → `launchctl bootout`
- *   b) no run-state at all → "not running" message, no side effects
- *   c) standalone process → SIGTERM + poll (STANDALONE_STOP_WAIT_S) to confirm exit (waits for the
- *      graceful drain)
- */
-export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
-  const live = gatewayLiveRunState();
-  const lc = launchctlTarget(d);
-
-  // launchd path: only issue bootout when the service is actually loaded.
-  // A plist that exists but is already booted-out doesn't need (or
-  // tolerate) a second bootout — lc.loaded handles that distinction.
-  if (lc?.loaded) {
-    try {
-      d.execFile("launchctl", ["bootout", `gui/${requireUid()}/${lc.label}`]);
-    } catch {
-      return `failed to bootout ${lc.label} — it may already be stopped.`;
-    }
-    return `stopped launchd service ${lc.label}`;
+  const locked = await withRealControlLock(() => run(deps));
+  if (locked.kind === "held") {
+    print(chalk.yellow(locked.message));
+    process.exitCode = 1;
+    return;
   }
-
-  if (!live) return "gateway is not running.";
-
-  // Standalone process path
-  d.kill(live.pid, "SIGTERM");
-  return (await awaitProcessExit(live.pid, d)) ? "gateway stopped (graceful)." : `gateway still running after ${STOP_POLL_MAX}s — check ~/.pmk/logs/gateway.err.log`;
+  for (const line of locked.value.lines) print(line);
+  if (locked.value.exitCode !== 0) process.exitCode = locked.value.exitCode;
 }
 
 export async function stopCmd(): Promise<void> {
-  println(await stopCmdImpl());
-}
-
-// ---------------------------------------------------------------------------
-// pmk gateway restart
-// ---------------------------------------------------------------------------
-
-export interface RestartDeps extends OpsDeps {
-  /** Spawns `gateway start` detached; returns the child pid. */
-  spawnDetached: () => number;
-  /** Reads run-state raw from disk (may be undefined or stale). */
-  readReady: () => { pid: number; phase: string } | undefined;
-}
-
-/** Max polls (~1 s each) waiting for the new daemon to reach phase:"ready". */
-const STANDALONE_READY_POLL_MAX = 15;
-
-/**
- * Core restart logic — injectable deps make launchctl/spawn testable.
- *
- * Decision tree:
- *   a) Service is currently LOADED in launchd (or supervised live process)
- *      → `launchctl kickstart -k` (terminates the old unit and starts fresh)
- *   b) Plist is INSTALLED but NOT loaded (e.g. after a `stop`/bootout)
- *      → `launchctl bootstrap` (RunAtLoad will start it); kickstart would fail here
- *   c) Standalone (no plist, no loaded service)
- *      → SIGTERM the live process + detached respawn + poll for phase:"ready"
- *        Only phase:"ready" confirms Slack is connected; pid/heartbeat are
- *        written early during "starting" and must not be mistaken for success.
- */
-export async function restartCmdImpl(d: RestartDeps): Promise<string> {
-  const live = gatewayLiveRunState();
-  const installed = installedPlist(SERVICE_LABEL);
-  const uid = requireUid();
-
-  if (d.loaded(SERVICE_LABEL) || live?.supervised === "launchd") {
-    const kickLabel = (live?.serviceLabel && serviceLabelValid(live.serviceLabel)) ? live.serviceLabel : SERVICE_LABEL;
-    d.execFile("launchctl", ["kickstart", "-k", `gui/${uid}/${kickLabel}`]);
-    return `restarted launchd service ${kickLabel}`;
-  }
-
-  if (installed) {
-    // Plist exists but is not loaded — bootstrap brings it into the launchd
-    // domain and RunAtLoad starts the process. `kickstart` on an unloaded
-    // service would error.
-    d.execFile("launchctl", ["bootstrap", `gui/${uid}`, installed.plistPath]);
-    return `bootstrapped launchd service ${SERVICE_LABEL}`;
-  }
-
-  // Standalone path: stop the live process (if any), then respawn detached
-  // and wait for the new daemon to write phase:"ready" to run-state.
-  if (live) {
-    try { d.kill(live.pid, "SIGTERM"); } catch { /* already gone */ }
-    await awaitProcessExit(live.pid, d);
-  }
-
-  const childPid = d.spawnDetached();
-  for (let i = 0; i < STANDALONE_READY_POLL_MAX; i++) {
-    await d.sleep(1000);
-    const r = d.readReady();
-    if (r && r.pid === childPid && r.phase === "ready") {
-      return `gateway restarted (pid ${childPid}).`;
-    }
-  }
-  return "start may have failed — see ~/.pmk/logs/gateway.err.log";
-}
-
-/** Restart through whichever supervisor is in use; returns the status line. */
-export async function restartGateway(): Promise<string> {
-  const logsDir = path.join(gatewayDir(), "..", "logs"); // ~/.pmk/logs
-  fs.mkdirSync(logsDir, { recursive: true });
-
-  const deps: RestartDeps = {
-    ...realDeps,
-    readReady: readGatewayRunStateRaw,
-    spawnDetached: () => {
-      refuseInsideTests("starting a detached gateway");
-      const out = fs.openSync(path.join(logsDir, "gateway.out.log"), "a");
-      const err = fs.openSync(path.join(logsDir, "gateway.err.log"), "a");
-      const child = spawn(
-        process.execPath,
-        [path.resolve(__dirname, "../../index.js"), "gateway", "start"],
-        { detached: true, stdio: ["ignore", out, err], env: standaloneEnv(process.env) },
-      );
-      child.unref();
-      fs.closeSync(out);
-      fs.closeSync(err);
-      return child.pid ?? -1;
-    },
-  };
-  return restartCmdImpl(deps);
+  await runServiceCommand(stopService);
 }
 
 export async function restartCmd(): Promise<void> {
-  println(await restartGateway());
+  await runServiceCommand(restartService);
 }

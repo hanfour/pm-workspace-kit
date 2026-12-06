@@ -5,8 +5,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { buildStatusReport, statusCmd } from "../src/commands/gateway/ops";
 import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
-import { stopCmdImpl, type OpsDeps } from "../src/commands/gateway/ops";
-import { restartCmdImpl, type RestartDeps } from "../src/commands/gateway/ops";
 import { writeRunState } from "../src/gateway/run-state";
 
 // Never point HOME back at the operator's home. Test files run in separate
@@ -130,102 +128,5 @@ describe("gateway status (persisted)", () => {
     statusCmd([], (l) => text.push(l));
     assert.equal(process.exitCode, before);
     assert.match(text.join("\n"), /down/);
-  });
-});
-
-describe("gateway stop", () => {
-  let tmp: string;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-stop-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG_HOME; });
-
-  function deps(over: Partial<OpsDeps> = {}): OpsDeps & { calls: string[][] } {
-    const calls: string[][] = [];
-    return { calls, execFile: (f, a) => { calls.push([f, ...a]); }, kill: () => {}, sleep: async () => {}, loaded: () => false, ...over };
-  }
-
-  it("not running, not installed → message, no launchctl/kill", async () => {
-    const d = deps();
-    const out = await stopCmdImpl(d);
-    assert.match(out, /not running/);
-    assert.equal(d.calls.length, 0);
-  });
-
-  it("loaded launchd service → launchctl bootout argv", async () => {
-    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", serviceLabel: "com.pmk.gateway" });
-    const d = deps();
-    await stopCmdImpl(d);
-    assert.deepEqual(d.calls[0], ["launchctl", "bootout", `gui/${process.getuid!()}/com.pmk.gateway`]);
-  });
-
-  it("standalone live → SIGTERM then poll to exit", async () => {
-    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: null });
-    let alive = true;
-    const d = deps({ kill: (p, sig) => { if (sig === "SIGTERM") { alive = false; } else if (!alive) throw new Error("dead"); } });
-    const out = await stopCmdImpl(d);
-    assert.match(out, /stopped/i);
-  });
-});
-
-describe("gateway restart", () => {
-  let tmp: string;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-restart-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG_HOME; });
-
-  function base(over: Partial<RestartDeps> & { calls?: string[][] } = {}): RestartDeps & { calls: string[][] } {
-    const calls = over.calls ?? [];
-    return {
-      calls,
-      execFile: (f, a) => calls.push([f, ...a]),
-      kill: () => {}, sleep: async () => {},
-      loaded: () => false,
-      spawnDetached: () => 999,
-      readReady: () => undefined,
-      ...over,
-    } as RestartDeps & { calls: string[][] };
-  }
-
-  it("plist installed but NOT loaded → launchctl bootstrap (not kickstart)", async () => {
-    fs.mkdirSync(path.join(tmp, "Library", "LaunchAgents"), { recursive: true });
-    fs.writeFileSync(path.join(tmp, "Library", "LaunchAgents", "com.pmk.gateway.plist"), "<plist/>");
-    const d = base({ loaded: () => false });
-    await restartCmdImpl(d);
-    assert.equal(d.calls[0][1], "bootstrap");
-  });
-
-  it("loaded service → kickstart -k targets SERVICE_LABEL when no custom label", async () => {
-    const d = base({ loaded: () => true });
-    await restartCmdImpl(d);
-    assert.deepEqual(d.calls[0].slice(1, 3), ["kickstart", "-k"]);
-    assert.match(d.calls[0][3], /com\.pmk\.gateway/);
-  });
-
-  it("loaded service with custom serviceLabel → kickstart targets custom label", async () => {
-    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", serviceLabel: "com.myorg.pmk" });
-    const d = base({ loaded: () => true });
-    await restartCmdImpl(d);
-    assert.deepEqual(d.calls[0].slice(1, 3), ["kickstart", "-k"]);
-    assert.match(d.calls[0][3], /com\.myorg\.pmk/);
-  });
-
-  it("standalone → detached spawn; success ONLY on phase ready", async () => {
-    writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: null });
-    let spawned = false; let polls = 0;
-    const out = await restartCmdImpl(base({
-      kill: () => { throw new Error("dead"); }, // already gone after SIGTERM
-      loaded: () => false,
-      spawnDetached: () => { spawned = true; return 777; },
-      readReady: () => (++polls >= 2 ? { pid: 777, phase: "ready" } : { pid: 777, phase: "starting" }),
-    }));
-    assert.equal(spawned, true);
-    assert.match(out, /restarted/i);
-  });
-
-  it("standalone start never reaches ready → failure message", async () => {
-    const out = await restartCmdImpl(base({
-      loaded: () => false,
-      spawnDetached: () => 777,
-      readReady: () => ({ pid: 777, phase: "starting" }), // never ready
-    }));
-    assert.match(out, /may have failed/i);
   });
 });

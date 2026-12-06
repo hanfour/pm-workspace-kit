@@ -3,20 +3,16 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { useIsolatedHome } from "./helpers/isolated-home";
-import { parseDeployArgs, plistRunsCurrent, readPlistXml, runDeploy, type DeployDeps } from "../src/commands/gateway/deploy";
-import { currentEntry, listReleases, pointLink, readLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
+import { parseDeployArgs, readPlistXml, runDeploy, type DeployDeps } from "../src/commands/gateway/deploy";
+import { listReleases, pointLink, readLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
+import { fakeService, type Where } from "./helpers/fake-activate";
 
-import { buildPlist } from "../src/commands/gateway/service";
-
-const plist = (distEntry: string) => buildPlist({ nodePath: "/usr/bin/node", distEntry, home: "/Users/x", workingDir: "/ws" });
 const SHA = "abcdef0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-function deps(o: { ready: boolean[]; buildFails?: boolean }): { d: DeployDeps; events: unknown[]; out: string[]; restarts: () => number } {
+function deps(o: { ready: boolean[]; buildFails?: boolean; where?: Where; root?: string }): { d: DeployDeps; events: unknown[]; out: string[]; restarts: () => number } {
   const events: unknown[] = [];
   const out: string[] = [];
-  let restarts = 0;
-  let pid = 1;
-  let phase = "ready";
+  const svc = fakeService(o.root ?? releasesRoot(), o.ready.map((r) => (r ? "ready" : "not-ready-down")), { where: o.where });
   const d: DeployDeps = {
     record: (e) => { events.push(e); },
     print: (l) => { out.push(l); },
@@ -31,13 +27,9 @@ function deps(o: { ready: boolean[]; buildFails?: boolean }): { d: DeployDeps; e
         return "";
       },
     },
-    activate: {
-      serviceRunsCurrent: () => true, sleep: async () => {},
-      restart: async () => { phase = o.ready[restarts] ? "ready" : "starting"; restarts += 1; pid += 1; return "ok"; },
-      readReady: () => ({ pid, phase }),
-    },
+    activate: svc.deps,
   };
-  return { d, events, out, restarts: () => restarts };
+  return { d, events, out, restarts: () => svc.restarts.length };
 }
 
 describe("parseDeployArgs", () => {
@@ -59,30 +51,14 @@ describe("readPlistXml", () => {
   it("returns undefined without reading when no plist path exists", () => {
     assert.equal(readPlistXml(undefined, () => { assert.fail("must not read"); }), undefined);
   });
-  it("returns undefined when reading throws, so service detection is false", () => {
-    const xml = readPlistXml("/fake.plist", () => { throw new Error("permission denied"); });
-    assert.equal(xml, undefined);
-    assert.equal(plistRunsCurrent(xml, "/releases"), false);
+  it("returns undefined when reading throws", () => {
+    assert.equal(readPlistXml("/fake.plist", () => { throw new Error("permission denied"); }), undefined);
   });
   it("returns the XML read from the supplied path", () => {
     assert.equal(readPlistXml("/fake.plist", (p) => {
       assert.equal(p, "/fake.plist");
       return "<plist/>";
     }), "<plist/>");
-  });
-});
-
-describe("plistRunsCurrent", () => {
-  it("recognizes an XML-escaped releases root", () => {
-    const root = "/Users/a&b/.pmk/releases";
-    assert.equal(plistRunsCurrent(plist(currentEntry(root)), root), true);
-  });
-
-  it("is true only when the plist names releases/current's entry", () => {
-    const root = "/Users/x/.pmk/releases";
-    assert.equal(plistRunsCurrent(plist(currentEntry(root)), root), true);
-    assert.equal(plistRunsCurrent(plist("/Users/x/pm-workspace-kit/packages/cli/dist/index.js"), root), false);
-    assert.equal(plistRunsCurrent(undefined, root), false);
   });
 });
 
@@ -114,9 +90,8 @@ describe("runDeploy", () => {
   });
 
   it("links-only: exit 0, current changes and exactly one deployment is recorded", async () => {
-    const { d, events } = deps({ ready: [] });
-    const linksOnly = { ...d, activate: { ...d.activate, serviceRunsCurrent: () => false } };
-    assert.equal(await runDeploy(base(), linksOnly), 0);
+    const { d, events } = deps({ ready: [], where: "loaded-other", root: base().root });
+    assert.equal(await runDeploy(base(), d), 0);
     assert.equal(readLink(base().root, "current"), "0.45.0-abcdef0");
     assert.deepEqual(events, [{
       type: "gateway.deployed", release: "0.45.0-abcdef0", sha: SHA, ref: "HEAD", previous: undefined,
@@ -152,6 +127,30 @@ describe("runDeploy build and recovery", () => {
     assert.ok(out.some((l) => /pmk gateway activate 0\.45\.0-abcdef0/.test(l)));
   });
 
+  it("another command holds the control lock: refused, exit 1, current untouched, nothing recorded or restarted", async () => {
+    const { d, events, out, restarts } = deps({ ready: [true] });
+    const held = { ...d, lock: async () => ({ kind: "held" as const, message: "another gateway command (pid 4242) is changing the service" }) };
+    assert.equal(await runDeploy(base(), held), 1);
+    assert.equal(readLink(base().root, "current"), undefined);
+    assert.deepEqual(events, []);
+    assert.equal(restarts(), 0);
+    assert.ok(out.some((l) => /pid 4242/.test(l)));
+  });
+
+  it("activation runs inside the control lock", async () => {
+    const { d } = deps({ ready: [true] });
+    let inside = false;
+    let restartedInside: boolean | undefined;
+    const restart = d.activate.restart;
+    const locked: DeployDeps = {
+      ...d,
+      activate: { ...d.activate, restart: async () => { restartedInside = inside; return restart(); } },
+      lock: async (fn) => { inside = true; try { return { kind: "ran", value: await fn() }; } finally { inside = false; } },
+    };
+    assert.equal(await runDeploy(base(), locked), 0);
+    assert.equal(restartedInside, true);
+  });
+
   it("build failure: exit 1, current untouched, nothing recorded", async () => {
     const { d, events } = deps({ ready: [true], buildFails: true });
     assert.equal(await runDeploy(base(), d), 1);
@@ -168,7 +167,7 @@ describe("runDeploy build and recovery", () => {
     assert.equal(await runDeploy(base(), d), 1);
     assert.equal(readLink(root, "current"), "0.3.0-0000003");
     assert.equal((events[0] as { type: string }).type, "gateway.rollback");
-    assert.match((events[0] as { reason: string }).reason, /did not reach phase/);
+    assert.match((events[0] as { reason: string }).reason, /no new gateway reported ready/);
     assert.equal((events[0] as { live: string }).live, "0.3.0-0000003");
   });
 });

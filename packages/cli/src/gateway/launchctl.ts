@@ -11,10 +11,14 @@ export type PrintResult =
   /** No answer: a timeout, or launchctl could not be run. Says nothing about the label. */
   | { kind: "failed"; reason: string };
 
+/** `launchctl print` exits 113 ("Could not find service") for a label it does not list (measured). */
+export const PRINT_NOT_FOUND_EXIT = 113;
+
 /**
  * Read-only: runs `launchctl print` and nothing else, with a timeout, so a
- * hung launchctl cannot hang the caller. A non-zero exit means launchd does
- * not list the label.
+ * hung launchctl cannot hang the caller. Only exit 113 means launchd does
+ * not list the label; 112 (no such domain), 64 (bad argument) and any other
+ * exit say nothing about it.
  */
 export function printService(
   label: string,
@@ -35,7 +39,8 @@ export function printService(
     if (e.code === "ETIMEDOUT" || (typeof e.signal === "string" && e.signal.length > 0)) {
       return { kind: "failed", reason: `launchctl print did not return within ${timeoutMs / 1000}s` };
     }
-    if (typeof e.status === "number") return { kind: "not-listed" };
+    if (e.status === PRINT_NOT_FOUND_EXIT) return { kind: "not-listed" };
+    if (typeof e.status === "number") return { kind: "failed", reason: `launchctl print exited ${e.status}` };
     return { kind: "failed", reason: `launchctl print could not run: ${e.message ?? String(error)}` };
   }
 }

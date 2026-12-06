@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { runLaunchctl } from "../src/gateway/launchd-exec";
 import { spawn } from "node:child_process";
-import { realDeps } from "../src/commands/gateway/ops";
+import { realServiceDeps } from "../src/gateway/service-control/real-deps";
 
 /**
  * On 2026-12-06 a test took the production gateway down. It called
@@ -35,20 +35,25 @@ describe("runLaunchctl inside a test process", () => {
   });
 });
 
-describe("the incident: a test that ends up with the real ops deps", () => {
-  // stop's bootout, restart's kickstart and bootstrap, and deploy's restart all
-  // run through realDeps.execFile.
-  for (const sub of ["bootout", "kickstart", "bootstrap"]) {
-    it(`realDeps refuses ${sub}`, () => {
+describe("the incident: a test that ends up with the real service deps", () => {
+  // stop, restart, activate and install-service change launchd only through realServiceDeps().launchctl.
+  const realDeps = realServiceDeps();
+  for (const sub of ["bootout", "kickstart", "bootstrap", "enable"]) {
+    it(`realServiceDeps refuses ${sub}`, () => {
       assert.throws(
-        () => realDeps.execFile("launchctl", [sub, "gui/0/com.example.never-loaded"]),
+        () => realDeps.launchctl([sub, "gui/0/com.example.never-loaded"]),
         new RegExp(`refused launchctl ${sub} inside a test process`),
       );
     });
   }
+
+  it("realServiceDeps refuses to start a detached gateway", () => {
+    assert.throws(() => realDeps.spawn(), /refused starting a detached gateway inside a test process/);
+  });
 });
 
-describe("realDeps.kill inside a test process", () => {
+describe("realServiceDeps().kill inside a test process", () => {
+  const realDeps = realServiceDeps();
   it("refuses a signal that ends a process", async () => {
     // A child of our own, so a missing guard kills it instead of anything else.
     const child = spawn("sleep", ["30"], { stdio: "ignore" });
@@ -61,9 +66,6 @@ describe("realDeps.kill inside a test process", () => {
     }
   });
 
-  it("lets signal 0 probe", () => {
-    assert.doesNotThrow(() => realDeps.kill(process.pid, 0));
-  });
 });
 
 describe("only listed files name launchctl as a command", () => {
@@ -76,12 +78,12 @@ describe("only listed files name launchctl as a command", () => {
   // A whole string literal that is the command: "launchctl", '/bin/launchctl'.
   // Hint text ("run launchctl bootout ...") is a longer literal and passes.
   const commandLiteral = /(["'`])(?:\/bin\/)?launchctl\1/;
-  // launchd-exec.ts runs it; run-state.ts and launchctl.ts run `print` only;
-  // ops.ts passes it to its injected deps, which are realDeps in production.
-  const printOnly = ["gateway/run-state.ts", "gateway/launchctl.ts"];
-  const allowed = new Set(["gateway/launchd-exec.ts", "commands/gateway/ops.ts", ...printOnly]);
+  // launchd-exec.ts runs it; launchctl.ts runs `print` only. Everything else
+  // passes subcommands to injected deps, which are realServiceDeps in production.
+  const printOnly = ["gateway/launchctl.ts"];
+  const allowed = new Set(["gateway/launchd-exec.ts", ...printOnly]);
 
-  it("launchd-exec.ts, ops.ts (injected deps) and the print-only files", () => {
+  it("launchd-exec.ts and the print-only file", () => {
     const hits = files(src)
       .map((f) => path.relative(src, f))
       .filter((rel) => !allowed.has(rel))

@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { gatewayDir } from "./config";
 import { readJsonFile, writeJsonFile } from "./json-store";
 
@@ -133,19 +132,4 @@ export function installedPlist(label = SERVICE_LABEL):
   | undefined {
   const plistPath = launchAgentPath(label);
   return fs.existsSync(plistPath) ? { label, plistPath } : undefined;
-}
-
-/** The service is loaded in the launchd domain (`launchctl print` succeeds). */
-export function loadedService(label = SERVICE_LABEL): boolean {
-  if (!serviceLabelValid(label)) return false;
-  const uid = process.getuid?.();
-  if (uid === undefined) return false; // non-POSIX (no launchd)
-  try {
-    execFileSync("launchctl", ["print", `gui/${uid}/${label}`], {
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }

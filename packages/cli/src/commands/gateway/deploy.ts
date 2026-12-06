@@ -10,7 +10,8 @@ import { activateRelease, rollbackRelease, type ActivateDeps, type ActivateResul
 import { pruneReleases } from "../../gateway/deploy/prune";
 import { readLink, readReleaseInfo, releaseDir, releasesRoot } from "../../gateway/deploy/paths";
 import { realDeps } from "./deploy-deps";
-export { plistRunsCurrent, readPlistXml } from "./deploy-deps";
+import type { Locked } from "../../gateway/service-control/lock";
+export { readPlistXml } from "./deploy-deps";
 
 const USAGE = usageText("deploy");
 const LINKS_ONLY_REASON = "links only: service not restarted — LaunchAgent does not run releases/current";
@@ -20,6 +21,19 @@ export interface DeployDeps {
   record: (e: GatewayDeployEvent) => void;
   print: (line: string) => void;
   prune?: (root: string) => string[];
+  /** Holds the control lock around an activation; tests leave it out. */
+  lock?: <T>(fn: () => Promise<T>) => Promise<Locked<T>>;
+}
+
+/** Activates under the control lock; a held lock refuses before any link changes. */
+export async function activateLocked(
+  d: DeployDeps,
+  release: string,
+  run: () => Promise<ActivateResult>,
+): Promise<ActivateResult> {
+  if (!d.lock) return run();
+  const locked = await d.lock(run);
+  return locked.kind === "ran" ? locked.value : { outcome: "refused", release, message: locked.message };
 }
 
 export function parseDeployArgs(rest: string[]): { ref: string; repo?: string; activate: boolean } {
@@ -67,6 +81,8 @@ export function settle(
       return 1;
     case "already-current":
       return 0;
+    case "refused":
+      return 1;
     default: {
       const unreachable: never = r.outcome;
       throw new Error(`unexpected activation outcome: ${unreachable}`);
@@ -91,7 +107,8 @@ export async function runDeploy(
     d.print(`not activated. When ready: pmk gateway activate ${built.name}`);
     return 0;
   }
-  const code = settle(a.root, await activateRelease({ root: a.root, name: built.name }, d.activate), built.sha, a.ref, d);
+  const r = await activateLocked(d, built.name, () => activateRelease({ root: a.root, name: built.name }, d.activate));
+  const code = settle(a.root, r, built.sha, a.ref, d);
   if (code === 0) {
     try {
       for (const removed of (d.prune ?? pruneReleases)(a.root)) d.print(`pruned ${removed}`);
@@ -136,7 +153,8 @@ async function activateNamed(name: string | undefined): Promise<void> {
   const root = releasesRoot();
   const d = realDeps(root);
   try {
-    const r = name ? await activateRelease({ root, name }, d.activate) : await rollbackRelease(root, d.activate);
+    const target = name ?? readLink(root, "previous") ?? "";
+    const r = await activateLocked(d, target, () => name ? activateRelease({ root, name }, d.activate) : rollbackRelease(root, d.activate));
     const sha = readReleaseInfo(releaseDir(root, r.release))?.sha ?? "";
     process.exitCode = settle(root, r, sha, undefined, d, name ? "gateway.deployed" : "gateway.rollback");
   } catch (e) {
