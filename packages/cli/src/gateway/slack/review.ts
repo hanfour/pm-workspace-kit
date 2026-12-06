@@ -63,6 +63,7 @@ import { ReviewRunner } from "./review-runner";
 // tests keep importing them from "./review" unchanged.
 import { isReviewRequest, isApproveRequest, rerunPrRefs } from "./review-requests";
 import { threadReadFailedMessage } from "./review-messages";
+import { classifySlackError, describeFailure } from "../knowledge-threads/slack-api";
 export {
   isReviewRequest,
   isApproveRequest,
@@ -559,9 +560,10 @@ export class ReviewCoordinator {
       } as never)) as { messages?: Array<{ text?: string }> };
       return { ok: true, text: res.messages?.[0]?.text };
     } catch (err) {
-      const error = (err as Error).message;
-      this.opts.onLog(`review: fetch message failed: ${error}`);
-      return { ok: false, error };
+      // The SDK can carry the response body in its message and data.error
+      // (#145), so Slack only ever sees what the allowlist lets through.
+      this.opts.onLog(`review: fetch message failed: ${(err as Error).message}`);
+      return { ok: false, error: describeFailure(classifySlackError(err)) };
     }
   }
 

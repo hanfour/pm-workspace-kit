@@ -1965,12 +1965,51 @@ describe("ReviewCoordinator forced rerun", () => {
 // not a review request" and blamed the user for the bot's own missing scope.
 // A read failure and an absent review are different facts and must read differently.
 describe("ReviewCoordinator thread-root read failure", () => {
-  function unreadableWeb(message = "An API error occurred: missing_scope"): FakeWebClient {
+  // The error the Slack SDK actually throws for an ok:false answer.
+  function platformError(error: string): Error {
+    return Object.assign(new Error(`An API error occurred: ${error}`), {
+      code: "slack_webapi_platform_error",
+      data: { ok: false, error },
+    });
+  }
+  function unreadableWeb(err: Error = platformError("missing_scope")): FakeWebClient {
     const web = new FakeWebClient();
     web.conversations.history = async () => {
-      throw new Error(message);
+      throw err;
     };
     return web;
+  }
+
+  // Issue #145: the SDK puts a body it cannot parse into data.error and into its
+  // message, so a read failure could post thread text back into Slack.
+  const MARKER = "PRIVATE-THREAD-TEXT-145";
+  const leaks: Array<[string, Error]> = [
+    ["a body the SDK could not parse", platformError(`{"ok":true,"messages":[{"text":"${MARKER}`)],
+    ["a plain error whose message quotes the body", new Error(`An API error occurred: ${MARKER}`)],
+  ];
+  const paths: Array<[string, (c: ReviewCoordinator) => Promise<unknown>]> = [
+    ["rerun", (c) => c.rerunInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" })],
+    ["retry", (c) => c.retryInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" })],
+    [":cr:", (c) => c.fromReaction({ channelId: "C1", messageTs: "1.1", reactorUserId: "U1" })],
+    [":a:", (c) => c.fromApproveReaction({ channelId: "C1", messageTs: "1.1", reactorUserId: "U1" })],
+  ];
+  for (const [leakName, err] of leaks) {
+    for (const [pathName, run] of paths) {
+      it(`${pathName}: ${leakName} never reaches Slack, and the reply still says the read failed`, async () => {
+        const web = unreadableWeb(err);
+        const warn = console.warn;
+        console.warn = () => {};
+        try {
+          await run(coord(web, gw()));
+        } finally {
+          console.warn = warn;
+        }
+        const texts = web.posted.map((p) => p.text ?? "");
+        assert.ok(texts.length > 0, "a read failure must still be answered");
+        assert.ok(!texts.some((t) => t.includes(MARKER)), `Slack text must not quote the response, got: ${JSON.stringify(texts)}`);
+        assert.ok(texts.some((t) => /讀不到這個 thread/.test(t)), `the reply must say the read failed, got: ${JSON.stringify(texts)}`);
+      });
+    }
   }
 
   it("rerun names the read failure instead of claiming the thread has no review", async () => {
