@@ -17,7 +17,7 @@
 
 import type { PrDiscussionItem } from "./github";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { stopProcessGroup } from "./process-group";
+import { spawnLeashed, stopLeashed } from "./process-group";
 import { promisify } from "node:util";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -663,8 +663,9 @@ function runMraAskOnce(
  * can customise both without duplicating the machinery.
  *
  * Behaviour is identical to `runMraAskOnce` (chunks, overflow guard,
- * timeout, settle-once). A review or analyze child runs in its own process
- * group and is stopped as a group (see stopProcessGroup). On success,
+ * timeout, settle-once). A review or analyze child runs on a leash (see
+ * spawnLeashed): in its own process group, stopped as a group, and stopped
+ * too when the gateway dies. It settles only once that group is gone. On success,
  * `parseResult` is called on the accumulated stdout and merged into the
  * returned value.
  */
@@ -697,8 +698,7 @@ function spawnMraCommand(
 
     let child: ReturnType<typeof spawn>;
     try {
-      // Its own process group, so a stop reaches everything mra started.
-      child = spawn(binary, argv, { cwd, stdio: ["ignore", "pipe", "pipe"], env, detached: true });
+      child = spawnLeashed(binary, argv, { cwd, env });
     } catch (err) {
       settle({ ok: false, stdout: "", stderr: "", reason: (err as Error).message });
       return;
@@ -711,6 +711,10 @@ function spawnMraCommand(
     let timedOut = false;
     let aborted = false;
     let stdoutOverflowed = false;
+    let stopped: Promise<void> = Promise.resolve();
+    const stop = (): void => {
+      stopped = stopLeashed(child);
+    };
 
     // A: on gateway shutdown, stop the in-flight review child and its
     // descendants so none runs on as an orphan (wasting compute, possibly
@@ -718,7 +722,7 @@ function spawnMraCommand(
     // "aborted" reason.
     onAbort = () => {
       aborted = true;
-      stopProcessGroup(child);
+      stop();
     };
     if (signal) {
       if (signal.aborted) onAbort();
@@ -727,7 +731,7 @@ function spawnMraCommand(
 
     timeoutHandle = setTimeout(() => {
       timedOut = true;
-      stopProcessGroup(child);
+      stop();
     }, timeoutMs);
 
     child.stdout?.setEncoding("utf8");
@@ -737,7 +741,7 @@ function spawnMraCommand(
         stdoutBytes += Buffer.byteLength(chunk, "utf8");
         if (stdoutBytes > MAX_MRA_STDOUT_BYTES) {
           stdoutOverflowed = true;
-          stopProcessGroup(child);
+          stop();
         }
       }
       lineBuf += chunk;
@@ -769,7 +773,7 @@ function spawnMraCommand(
       });
     });
 
-    child.on("close", (code, signal) => {
+    child.on("close", (code, signal) => void stopped.then(() => {
       const stdout = stdoutChunks.join("");
       const stderr = stderrChunks.join("");
       const ok = !timedOut && !stdoutOverflowed && !aborted && code === 0;
@@ -791,7 +795,7 @@ function spawnMraCommand(
         }${stderr.trim() ? `: ${lastStderrLine}` : ""}`;
       }
       settle({ ok: false, stdout, stderr, reason });
-    });
+    }));
   });
 }
 

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import * as path from "node:path";
 
 /**
  * How long a stopped process group gets between SIGTERM and SIGKILL. A review
@@ -8,7 +9,11 @@ import { spawn, type ChildProcess } from "node:child_process";
  */
 export const PROCESS_GROUP_KILL_GRACE_MS = 5_000;
 
-const stopping = new WeakSet<ChildProcess>();
+/** How long a group may take to vanish after SIGKILL before the stop gives up waiting. */
+export const PROCESS_GROUP_KILL_WAIT_MS = 2_000;
+const GROUP_POLL_MS = 50;
+
+const stops = new WeakMap<ChildProcess, Promise<void>>();
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   try {
@@ -18,20 +23,76 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   }
 }
 
+/** EPERM still means a member exists; only ESRCH says the group is empty. */
+function groupExists(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function waitForGroupExit(pgid: number, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (groupExists(pgid)) {
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, GROUP_POLL_MS));
+  }
+  return true;
+}
+
 /**
  * Stop a child spawned with `detached: true` together with everything it
  * started: SIGTERM to its process group, SIGKILL to the group after the grace
- * period. A descendant that ignores SIGTERM would otherwise keep the child's
- * stdio open, so `close` would not fire, and it could still post after the
- * gateway gave up on it. Takes the ChildProcess rather than a pid so it can
- * only reach a group this process spawned. Idempotent.
+ * period. Resolves once the group is gone, or PROCESS_GROUP_KILL_WAIT_MS after
+ * the SIGKILL, so a caller that releases a claim after it cannot let a
+ * descendant post afterwards: one that ignores SIGTERM and holds no pipe is
+ * invisible to `close`. Takes the ChildProcess rather than a pid so it can
+ * only reach a group this process spawned. Idempotent: every call gets the
+ * first call's promise.
  */
-export function stopProcessGroup(child: ChildProcess, graceMs: number = PROCESS_GROUP_KILL_GRACE_MS): void {
+export function stopProcessGroup(child: ChildProcess, graceMs: number = PROCESS_GROUP_KILL_GRACE_MS): Promise<void> {
+  const running = stops.get(child);
+  if (running) return running;
   const pid = child.pid;
-  if (pid === undefined || pid <= 1 || stopping.has(child)) return;
-  stopping.add(child);
-  signalGroup(pid, "SIGTERM");
-  setTimeout(() => signalGroup(pid, "SIGKILL"), graceMs).unref();
+  if (pid === undefined || pid <= 1) return Promise.resolve();
+  const stop = (async () => {
+    signalGroup(pid, "SIGTERM");
+    if (await waitForGroupExit(pid, graceMs)) return;
+    signalGroup(pid, "SIGKILL");
+    await waitForGroupExit(pid, PROCESS_GROUP_KILL_WAIT_MS);
+  })();
+  stops.set(child, stop);
+  return stop;
+}
+
+const LEASH_PATH = path.join(__dirname, "process-leash.cjs");
+/** Longer than the leash's own stop, so the leash finishes it before the owner steps in. */
+const LEASH_OWNER_GRACE_MS = PROCESS_GROUP_KILL_GRACE_MS + PROCESS_GROUP_KILL_WAIT_MS + 1_000;
+
+/**
+ * Spawn a command through process-leash.cjs: the command gets a process group
+ * of its own, and the leash stops that group when this process exits in any
+ * way, a crash or SIGKILL included, so the command cannot outlive the gateway
+ * and post after a restart. The returned child is the leash; stop it with
+ * stopLeashed. Its stdout and stderr are the command's.
+ */
+export function spawnLeashed(command: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv }): ChildProcess {
+  const child = spawn(process.execPath, [LEASH_PATH, String(PROCESS_GROUP_KILL_GRACE_MS), command, ...args], {
+    cwd: opts.cwd,
+    env: opts.env,
+    // stdin is the leash: never written, it reaches EOF only when this process is gone.
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: true,
+  });
+  child.stdin?.on("error", () => {});
+  return child;
+}
+
+/** Stop a spawnLeashed child: resolves once the command's whole group is gone. */
+export function stopLeashed(child: ChildProcess): Promise<void> {
+  return stopProcessGroup(child, LEASH_OWNER_GRACE_MS);
 }
 
 export interface GroupExecOptions {
@@ -69,9 +130,10 @@ export function execInGroup(file: string, args: readonly string[], opts: GroupEx
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
     let stopReason: string | undefined;
+    let stopped: Promise<void> = Promise.resolve();
     const stop = (reason: string): void => {
       stopReason ??= reason;
-      stopProcessGroup(child);
+      stopped = stopProcessGroup(child);
     };
     const onAbort = (): void => stop("aborted");
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -91,10 +153,14 @@ export function execInGroup(file: string, args: readonly string[], opts: GroupEx
     };
     child.once("error", (err) => {
       stop("spawn error");
-      finish(err);
+      void stopped.then(() => finish(err));
     });
     child.once("close", (code, signal) => {
-      if (stopReason) return finish(new Error(`${file} ${args[0] ?? ""} ${stopReason}`));
+      if (stopReason) {
+        const err = new Error(`${file} ${args[0] ?? ""} ${stopReason}`);
+        void stopped.then(() => finish(err));
+        return;
+      }
       if (code === 0) return finish(undefined);
       const lastLine = Buffer.concat(stderr).toString("utf8").trim().split("\n").at(-1) ?? "";
       finish(new Error(`${file} ${args[0] ?? ""} exited with ${signal ?? `code ${code}`}${lastLine ? `: ${lastLine}` : ""}`));
