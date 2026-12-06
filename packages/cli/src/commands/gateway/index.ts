@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { println } from "../../io";
+import { localErrorText } from "../../gateway/config-error";
 import { GATEWAY_ACTIONS, resolveInvocation, type GatewayAction } from "./actions";
 
 export { buildAtomTelemetryReport } from "./atoms";
@@ -35,7 +36,7 @@ export async function dispatchGateway(
         await invocation.action.run(rest);
         return undefined;
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = localErrorText(error);
         deps.print(chalk.red(`${command} ${action}: ${reason.split("\n")[0]}`));
         return 1;
       }

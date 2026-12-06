@@ -629,6 +629,31 @@ describe("ReviewCoordinator live review config reload", () => {
     assert.equal(reviewed, false);
     assert.equal(logs.some((m) => m.includes("live config reload failed")), true);
   });
+
+  const unloadable: Array<[string, string, RegExp]> = [
+    ["a reference with both {env} and {cmd}", JSON.stringify({ version: 1, slack: { botToken: { env: "BOT", cmd: "echo x" } } }), /reference cannot have both \{env\} and \{cmd\}/],
+    ["broken JSON", '{"version": 1,\n "slack": {', /line 2 column/],
+  ];
+  for (const [name, text, detail] of unloadable) {
+    it(`the reload log names why gateway.json cannot be used: ${name}`, async () => {
+      const logs: string[] = [];
+      const file = gatewayConfigPath();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text, "utf8");
+      const c = new ReviewCoordinator({
+        web: new FakeWebClient() as never,
+        config: { version: 1, admins: [], blocklist: [], audience: {}, escalation: {}, slack: {}, review: { enabled: true, expectedGhUser: "expected-bot" } } as never,
+        onLog: (m) => logs.push(m),
+        gateway: gw(),
+        sleep: async () => {},
+        strictLiveConfigReload: true,
+      });
+      await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: ":cr: https://github.com/acme/ads-api/pull/12" });
+      const reload = logs.find((m) => m.includes("live config reload failed")) ?? "";
+      assert.match(reload, /gateway\.json/, reload);
+      assert.match(reload, detail, reload);
+    });
+  }
 });
 
 describe("ReviewCoordinator approve intent forwarding", () => {

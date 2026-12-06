@@ -11,8 +11,14 @@ export class GatewayConfigError extends Error {
   }
 }
 
+/** An error as a host-local sink (console log, CLI output, doctor) shows it: a config error with its detail. */
+export function localErrorText(err: unknown): string {
+  if (err instanceof GatewayConfigError) return err.detail === err.message ? err.message : `${err.message} (${err.detail})`;
+  return err instanceof Error ? err.message : String(err);
+}
+
 /** The answer to give for a config error; its detail is written to the local log. */
 export function configErrorAnswer(err: GatewayConfigError): string {
-  console.warn(`[pmk] ${err.message} (${err.detail})`);
+  console.warn(`[pmk] ${localErrorText(err)}`);
   return err.message;
 }

@@ -132,12 +132,31 @@ describe("pmk knowledge handlers", () => {
 });
 
 describe("pmk knowledge from the command line", () => {
-  it("`pmk knowledge --help` lists the actions", () => {
+  function pmk(args: string[]) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([n]) => !/TOKEN|SECRET|API_KEY|^PMK_|^ANTHROPIC_|^CLAUDE_/i.test(n)));
     Object.assign(env, { HOME: home.dir(), USERPROFILE: home.dir(), NO_COLOR: "1" });
-    const r = spawnSync(process.execPath, ["--import", require.resolve("tsx"), path.join(__dirname, "../src/index.ts"), "knowledge", "--help"],
+    return spawnSync(process.execPath, ["--import", require.resolve("tsx"), path.join(__dirname, "../src/index.ts"), ...args],
       { cwd: home.dir(), env, encoding: "utf8", timeout: 30_000 });
+  }
+
+  it("`pmk knowledge --help` lists the actions", () => {
+    const r = pmk(["knowledge", "--help"]);
     assert.equal(r.status, 0, r.stderr);
     for (const name of ["channel", "capture-thread", "forget-thread"]) assert.match(r.stdout, new RegExp(`^\\s+${name}\\s`, "m"));
   });
+
+  const unloadable: Array<[string, string, RegExp]> = [
+    ["a reference with both {env} and {cmd}", JSON.stringify({ version: 1, slack: { botToken: { env: "BOT", cmd: "echo x" } } }), /reference cannot have both \{env\} and \{cmd\}/],
+    ["broken JSON", '{"version": 1,\n "slack": {', /line 2 column/],
+  ];
+  for (const [name, text, detail] of unloadable) {
+    it(`a gateway.json it cannot use is reported with its detail: ${name}`, () => {
+      fs.mkdirSync(path.dirname(gatewayConfigPath()), { recursive: true });
+      fs.writeFileSync(gatewayConfigPath(), text);
+      const r = pmk(["knowledge", "channel", "list"]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /gateway\.json/);
+      assert.match(r.stdout + r.stderr, detail, r.stdout + r.stderr);
+    });
+  }
 });

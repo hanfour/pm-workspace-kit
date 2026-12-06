@@ -10,6 +10,7 @@ import type {
   DoctorCheck,
 } from "../src/gateway/doctor";
 import {
+  buildDoctorContext,
   formatDoctorReport,
   runDoctor,
 } from "../src/gateway/doctor";
@@ -99,6 +100,15 @@ describe("doctor — config-file check (FR2 #1)", () => {
     const r = await configFileCheck(makeCtx({ config: null }));
     assert.equal(r.severity, "fail");
     assert.match(r.message, /could not be parsed/);
+  });
+
+  it("names where gateway.json stops being JSON", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-doctor-json-"));
+    fs.mkdirSync(path.join(home, ".pmk"));
+    fs.writeFileSync(path.join(home, ".pmk", "gateway.json"), '{"version": 1,\n "slack": {', { mode: 0o600 });
+    const r = await configFileCheck(buildDoctorContext({ home }));
+    assert.equal(r.severity, "fail");
+    assert.match(r.message, /could not be parsed: .*line 2 column/);
   });
 
   it("WARNs when mode is not 0600", async () => {
