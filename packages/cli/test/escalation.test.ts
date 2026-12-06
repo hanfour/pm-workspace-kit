@@ -4,15 +4,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { WebClient } from "@slack/web-api";
-import { EscalationCoordinator, isEscalationAbsorbed } from "../src/gateway/slack/escalation";
+import { EscalationCoordinator } from "../src/gateway/slack/escalation";
 import {
   claimThreadEscalation,
-  finishEscalationClaim,
-  loadThreadEscalation,
   expireThreadEscalation,
   loadExpiredEscalation,
-  recoverEscalationClaims,
-  returnEscalationClaim,
+  loadThreadEscalation,
   saveThreadEscalation,
   sweepClosedEscalations,
 } from "../src/gateway/session-store";
@@ -97,97 +94,26 @@ describe("claimThreadEscalation (atomic claim)", () => {
     process.env.HOME = ORIG_HOME;
   });
 
-  const seed = (threadTs: string, question = "q", pendingSince = 1) =>
+  it("first claim wins, second gets undefined, marker is consumed", () => {
     saveThreadEscalation({
       channelId: "C1",
-      threadTs,
-      question,
-      pendingSince,
+      threadTs: "ts-1",
+      question: "q",
+      pendingSince: 1,
       mentionedUserIds: ["U-it"],
       askerUserId: "U-asker",
     });
-  const claimingFiles = () => {
-    const dir = path.join(tmpHome, ".pmk", "gateway", "slack", "escalations");
-    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".claiming")) : [];
-  };
-  const notAbsorbed = () => false;
-
-  it("first claim wins, second gets undefined, and the marker is no longer pending", () => {
-    seed("ts-1");
     const first = claimThreadEscalation("C1", "ts-1");
     assert.ok(first);
-    assert.deepEqual(first?.marker.mentionedUserIds, ["U-it"]);
+    assert.deepEqual(first?.mentionedUserIds, ["U-it"]);
     // Second claim of the same marker finds nothing (rename already won).
     assert.equal(claimThreadEscalation("C1", "ts-1"), undefined);
+    // And the marker is gone for ordinary reads too.
     assert.equal(loadThreadEscalation("C1", "ts-1"), undefined);
   });
 
   it("claiming a non-existent marker returns undefined", () => {
     assert.equal(claimThreadEscalation("C-nope", "ts-x"), undefined);
-  });
-
-  it("finishing a claim leaves nothing behind", () => {
-    seed("ts-1");
-    finishEscalationClaim(claimThreadEscalation("C1", "ts-1")!);
-    assert.deepEqual(claimingFiles(), []);
-    assert.equal(recoverEscalationClaims(notAbsorbed), 0);
-    assert.equal(loadThreadEscalation("C1", "ts-1"), undefined);
-  });
-
-  it("returning a claim makes the escalation pending again", () => {
-    seed("ts-1");
-    returnEscalationClaim(claimThreadEscalation("C1", "ts-1")!);
-    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "q");
-    assert.deepEqual(claimingFiles(), []);
-  });
-
-  it("a claim cut off by the process dying is pending again after the next start's recovery", () => {
-    seed("ts-1");
-    claimThreadEscalation("C1", "ts-1"); // the process is killed during extraction
-    assert.equal(recoverEscalationClaims(notAbsorbed), 1);
-    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "q");
-    assert.deepEqual(claimingFiles(), []);
-  });
-
-  it("recovery keeps a newer escalation raised in the same thread", () => {
-    seed("ts-1", "older");
-    claimThreadEscalation("C1", "ts-1");
-    seed("ts-1", "newer", 2);
-    assert.equal(recoverEscalationClaims(notAbsorbed), 0);
-    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "newer");
-    assert.deepEqual(claimingFiles(), []);
-  });
-
-  it("two claims in one thread are separate: finishing one leaves the other to recover", () => {
-    seed("ts-1", "first", 1);
-    const a = claimThreadEscalation("C1", "ts-1")!;
-    seed("ts-1", "second", 2);
-    const b = claimThreadEscalation("C1", "ts-1")!;
-    assert.equal(claimingFiles().length, 2);
-    finishEscalationClaim(a);
-    // The process is killed while the second reply is being extracted.
-    assert.equal(recoverEscalationClaims(notAbsorbed), 1);
-    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "second");
-    assert.deepEqual(claimingFiles(), []);
-    assert.ok(b);
-  });
-
-  it("several leftover claims in one thread: the newest becomes pending, the rest are dropped", () => {
-    seed("ts-1", "first", 1);
-    claimThreadEscalation("C1", "ts-1");
-    seed("ts-1", "second", 2);
-    claimThreadEscalation("C1", "ts-1");
-    assert.equal(recoverEscalationClaims(notAbsorbed), 1);
-    assert.equal(loadThreadEscalation("C1", "ts-1")?.question, "second");
-    assert.deepEqual(claimingFiles(), []);
-  });
-
-  it("a claim whose reply was already saved is dropped, not made pending again", () => {
-    seed("ts-1");
-    claimThreadEscalation("C1", "ts-1"); // killed after the atom was saved
-    assert.equal(recoverEscalationClaims((esc) => esc.question === "q"), 0);
-    assert.equal(loadThreadEscalation("C1", "ts-1"), undefined);
-    assert.deepEqual(claimingFiles(), []);
   });
 });
 
@@ -354,29 +280,6 @@ describe("EscalationCoordinator.maybeAbsorbReply failure keeps the escalation re
     assert.equal(await reply(coord, "ts-throw"), true);
     assert.equal(loadAtoms({ promote: false }).length, 1);
     assert.equal(loadThreadEscalation("C-eng", "ts-throw"), undefined);
-    assert.equal(recoverEscalationClaims(() => false), 0, "an absorbed reply leaves no claim for the next start to undo");
-  });
-
-  it("killed after the atom was saved: the next start drops the claim instead of reopening it", async () => {
-    seed("ts-saved");
-    const coord = coordinatorWith([], fakeLlm().chat);
-    assert.equal(await reply(coord, "ts-saved"), true);
-    assert.equal(loadAtoms({ promote: false }).length, 1);
-    // The same escalation claimed again and the process killed before the
-    // claim was finished: what a kill between saveAtom and finish leaves.
-    seed("ts-saved");
-    claimThreadEscalation("C-eng", "ts-saved");
-    assert.equal(recoverEscalationClaims(isEscalationAbsorbed), 0);
-    assert.equal(loadThreadEscalation("C-eng", "ts-saved"), undefined, "an answered escalation stays answered");
-  });
-
-  it("absorbing the same escalation twice replaces its atom instead of adding a second", async () => {
-    seed("ts-twice");
-    const coord = coordinatorWith([], fakeLlm().chat);
-    await reply(coord, "ts-twice");
-    seed("ts-twice");
-    await reply(coord, "ts-twice");
-    assert.equal(loadAtoms({ promote: false }).length, 1);
   });
 
   it("extractor returns nothing usable: marker restored and contributor told", async () => {
@@ -429,9 +332,7 @@ describe("EscalationCoordinator.sweepStale (reminder, expiry, late replies)", ()
             claimedOther = true;
             // A tagged person answers the other thread while this post is in flight.
             const other = args.thread_ts === "ts-a" ? "ts-b" : "ts-a";
-            const claim = claimThreadEscalation("C-eng", other);
-            assert.ok(claim);
-            finishEscalationClaim(claim);
+            assert.ok(claimThreadEscalation("C-eng", other));
           }
           return { ok: true, ts: "1.1" };
         },
