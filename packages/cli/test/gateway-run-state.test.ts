@@ -9,6 +9,7 @@ import {
   gatewayLiveRunState,
   installedPlist,
   serviceLabelValid,
+  runningRelease,
 } from "../src/gateway/run-state";
 
 // Never point HOME back at the operator's home. Test files run in separate
@@ -54,5 +55,29 @@ describe("gateway run-state", () => {
     assert.equal(serviceLabelValid("com.pmk.gateway"), true);
     assert.equal(serviceLabelValid("bad label"), false);
     assert.equal(serviceLabelValid("../evil"), false);
+  });
+});
+
+describe("runningRelease", () => {
+  it("no live process → none", () => {
+    assert.deepEqual(runningRelease(undefined), { kind: "none" });
+  });
+  it("a process that reports its release → that release, with pid and phase", () => {
+    assert.deepEqual(
+      runningRelease({ pid: 7, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.46.0-abcdef0" }),
+      { kind: "release", name: "0.46.0-abcdef0", pid: 7, phase: "ready" },
+    );
+  });
+  it("a process from an older build has no release field → unknown", () => {
+    assert.deepEqual(
+      runningRelease({ pid: 7, startedAt: 1, phase: "ready", supervised: "launchd" }),
+      { kind: "unknown", pid: 7, phase: "ready" },
+    );
+  });
+  it("release round-trips through runtime.json", () => {
+    process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-runstate-rel-"));
+    writeRunState({ pid: 1, startedAt: 1, phase: "starting", supervised: null, release: "0.46.0-abcdef0" });
+    assert.equal(readGatewayRunStateRaw()?.release, "0.46.0-abcdef0");
+    process.env.HOME = ORIG_HOME;
   });
 });
