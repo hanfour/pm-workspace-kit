@@ -90,7 +90,7 @@ symlinks point within that release — the directory has no dependency on the re
    If the installed LaunchAgent does not run `releases/current` (the pre-migration state), the
    links are flipped but the service is not restarted — restarting would relaunch the old tree
    and report a false success. The command says so and prints the `install-service` step.
-7. **Verify or roll back.** No `ready` within 125 s (60 s until the plist gained `ExitTimeOut` 95: the old process may drain for up to 90 s first) → point `current` and `previous` back,
+7. **Verify or roll back.** No `ready` within 90 s (the plist's 60 s `ExitTimeOut`, launchd's maximum, plus 30 s to connect; 60 s before the plist set it) → point `current` and `previous` back,
    restart again, report the failure and exit non-zero.
 8. **Prune.** Keep `current`, `previous`, and at most 3 releases total.
 9. **Record.** Append `gateway.deployed` (or `gateway.rollback`) to the events log with

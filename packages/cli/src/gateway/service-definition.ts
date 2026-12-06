@@ -164,7 +164,7 @@ export function evaluateServiceDefinition(o: ServiceDefinitionInput): DoctorChec
         return {
           name: NAME,
           severity: "warn",
-          message: `the plist sets no ExitTimeOut, so launchd kills the gateway 20 s into its 90 s drain`,
+          message: `the plist sets no ExitTimeOut, so launchd kills the gateway 5 s into its drain`,
           hint: `rewrite it with \`pmk gateway install-service --force\` (it sets ExitTimeOut ${SERVICE_EXIT_TIMEOUT_S}), then reload the LaunchAgent (this stops, then starts the gateway): ${reloadHint(o)}`,
         };
       }

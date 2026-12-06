@@ -32,10 +32,50 @@ export function runningRelease(live: GatewayRunState | undefined): RunningReleas
 export const SERVICE_LABEL = "com.pmk.gateway";
 /**
  * The LaunchAgent's ExitTimeOut: how long launchd lets the gateway drain
- * after SIGTERM before it kills it. The drain is designed for 90 s; launchd's
- * default of 20 s would cut it short.
+ * after SIGTERM before it kills it. Measured with `launchctl print`: unset
+ * loads as 5 s, and anything above 60 loads as 60, so 60 is the most there is.
  */
-export const SERVICE_EXIT_TIMEOUT_S = 95;
+export const SERVICE_EXIT_TIMEOUT_S = 60;
+
+/** Who supervises this process: the generated plist sets PMK_SERVICE=launchd. */
+export function supervisorFromEnv(env: NodeJS.ProcessEnv): "launchd" | null {
+  return env.PMK_SERVICE === "launchd" ? "launchd" : null;
+}
+
+/**
+ * The environment for a gateway started outside launchd: without the
+ * variables that say launchd supervises it, so it does not take launchd's
+ * shorter exit budget when started from a launchd-supervised process.
+ */
+export function standaloneEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { PMK_SERVICE: _s, PMK_SERVICE_LABEL: _l, XPC_SERVICE_NAME: _x, ...rest } = env;
+  return rest;
+}
+
+/** How long a graceful drain waits for queued turns, and when the process is gone whatever hangs. */
+export interface ExitBudget {
+  drainMs: number;
+  deadlineMs: number;
+}
+
+/**
+ * The exit budget follows the supervisor. Under launchd it must end before
+ * ExitTimeOut: the deadline counts from the signal while the drain timer
+ * starts after the socket closes, so the drain leaves 8 s for both ends. A
+ * standalone process has no such limit and keeps the 90 s drain it always had.
+ */
+export function exitBudget(supervised: "launchd" | null): ExitBudget {
+  return supervised === "launchd"
+    ? { drainMs: 50_000, deadlineMs: 58_000 }
+    : { drainMs: 90_000, deadlineMs: 94_000 };
+}
+
+/**
+ * How long `stop` and `restart` wait for a standalone process to exit: past
+ * its deadline, so a restart never starts a second gateway beside one still
+ * draining (a gateway from an older build drains as long as this one).
+ */
+export const STANDALONE_STOP_WAIT_S = 95;
 
 function runStatePath(): string {
   return path.join(gatewayDir(), "runtime.json");

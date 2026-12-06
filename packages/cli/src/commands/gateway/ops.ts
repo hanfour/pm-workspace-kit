@@ -37,6 +37,8 @@ import {
   installedPlist,
   loadedService,
   serviceLabelValid,
+  STANDALONE_STOP_WAIT_S,
+  standaloneEnv,
   SERVICE_LABEL,
   runningRelease,
   type GatewayRunState,
@@ -506,10 +508,9 @@ export function statsCmd(rest: string[]): void {
 // pmk gateway stop
 // ---------------------------------------------------------------------------
 
-/** Gateway SIGTERM drain budget is ~90 s (graceful turn drain + restart
- *  notices); poll ~95 s (~5 s margin) so restart waits for the full drain
- *  instead of force-killing or double-starting the daemon. */
-const STOP_POLL_MAX = 95;
+/** awaitProcessExit waits on a standalone process only (launchd stops its
+ *  own); see STANDALONE_STOP_WAIT_S. */
+const STOP_POLL_MAX = STANDALONE_STOP_WAIT_S;
 
 function requireUid(): number {
   const uid = process.getuid?.();
@@ -584,8 +585,8 @@ function launchctlTarget(d: OpsDeps): { label: string; loaded: boolean } | undef
  * Decision tree:
  *   a) launchd-managed (running supervised OR service is loaded) → `launchctl bootout`
  *   b) no run-state at all → "not running" message, no side effects
- *   c) standalone process → SIGTERM + ~95s-poll to confirm exit (waits for the
- *      ~90s graceful drain)
+ *   c) standalone process → SIGTERM + poll (STANDALONE_STOP_WAIT_S) to confirm exit (waits for the
+ *      graceful drain)
  */
 export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
   const live = gatewayLiveRunState();
@@ -607,7 +608,7 @@ export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
 
   // Standalone process path
   d.kill(live.pid, "SIGTERM");
-  return (await awaitProcessExit(live.pid, d)) ? "gateway stopped (graceful)." : "gateway still running after 95s — check ~/.pmk/logs/gateway.err.log";
+  return (await awaitProcessExit(live.pid, d)) ? "gateway stopped (graceful)." : `gateway still running after ${STOP_POLL_MAX}s — check ~/.pmk/logs/gateway.err.log`;
 }
 
 export async function stopCmd(): Promise<void> {
@@ -693,7 +694,7 @@ export async function restartGateway(): Promise<string> {
       const child = spawn(
         process.execPath,
         [path.resolve(__dirname, "../../index.js"), "gateway", "start"],
-        { detached: true, stdio: ["ignore", out, err] },
+        { detached: true, stdio: ["ignore", out, err], env: standaloneEnv(process.env) },
       );
       child.unref();
       fs.closeSync(out);

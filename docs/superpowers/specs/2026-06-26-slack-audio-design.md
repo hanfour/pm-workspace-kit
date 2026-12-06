@@ -99,7 +99,7 @@ Slack 訊息帶音訊 (DM 或 @mention)
 
 ## 6. 可靠性與維運（CRITICAL）
 
-- **detached 存活**：90s graceful drain 只等 queue（index.ts:460），**不涵蓋 detached 工作**。音訊 job 必須複製 review 的存活機制（抽 `detached-lifecycle.ts` 共用）：
+- **detached 存活**：graceful drain（當時 90s；2026-12 起 launchd 下 50s、standalone 90s，見 `exitBudget`）只等 queue（index.ts:460），**不涵蓋 detached 工作**。音訊 job 必須複製 review 的存活機制（抽 `detached-lifecycle.ts` 共用）：
   - inFlight Set 追蹤；每 job 一個 AbortController，signal **串進 ffmpeg spawn 與 OpenAI fetch**（abort 真能殺掉工作）。
   - **同步** `drainOnShutdown`：abort + 清 temp + 貼「服務重啟中斷，回 retry 重跑」，接到 graceful stop 與 watchdog beforeExit 兩處。
 - **idempotency**：per-fileId claim（比照 review-claim.ts），重送不重跑付費轉錄；retry 重新以 fileId 下載並**從 cached chunks 續跑**，不重付已完成段；`retryInThread` 擴充識別音訊 job thread。
