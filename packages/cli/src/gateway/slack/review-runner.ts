@@ -17,7 +17,7 @@ import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
 import { scrubForAudit } from "../crash-guard";
 import type { PrRef } from "../pr-ref";
-import { claimReview, forceClaimReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
+import { claimReview, forceClaimReview, finalizeInterruptedReview, finalizeReview, readFinalizedReview, readReviewClaimState, releaseReview, type ReviewRef } from "../review-claim";
 import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review-approval";
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
@@ -210,6 +210,31 @@ export class ReviewRunner {
     }
   }
 
+  /**
+   * A claim whose gateway died mid-run reads as "interrupted, no result", and
+   * once old enough a forced rerun may take it over. The run may have posted
+   * before it was cut off, so ask GitHub first, as the account the run
+   * recorded: a review there finalizes the claim, and neither a trigger nor a
+   * forced rerun reviews the commit again.
+   */
+  private async settleInterruptedClaim(
+    claimRef: ReviewRef,
+    run: { slug: string; url: string; poster: string | undefined },
+  ): Promise<"not-interrupted" | "posted" | "none" | "unknown"> {
+    const state = readReviewClaimState(claimRef);
+    if (state.kind !== "interrupted" || !state.forceable) return "not-interrupted";
+    const found = await findMraRunReview(this.deps.gateway.findMraReviewOnCommit, {
+      slug: run.slug, pr: claimRef.pr, headSha: claimRef.headSha,
+      poster: state.poster ?? run.poster, startedAt: Date.parse(state.claimedAt),
+    });
+    if (found === null) return "none";
+    if (found === undefined) return "unknown";
+    if (finalizeInterruptedReview(claimRef, state.claimedAt, { status: found.state, reviewUrl: run.url })) {
+      this.deps.onLog(`review: ${run.slug}#${claimRef.pr}@${claimRef.headSha.slice(0, 8)} had posted before its gateway stopped — recorded as reviewed`);
+    }
+    return "posted";
+  }
+
   /** Wait before a single retry, unless the run was aborted (shutdown drain). */
   private async backoff(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
@@ -320,6 +345,17 @@ export class ReviewRunner {
       headSha: head.sha,
     };
     const projectKey = `${slugOwner}/${slugRepo}`;
+    const takeover = await this.settleInterruptedClaim(claimRef, { slug, url: ref.url, poster: mraPoster });
+    if (ctx.forceRerun && takeover === "unknown") {
+      await this.deps.reply(
+        ctx.channelId,
+        ctx.threadTs,
+        `:warning: 無法向 GitHub 確認 ${slug}#${ref.number} 上一次被中斷的 review 是否已貼出。為避免貼出兩份 review，這次沒有重跑，請稍後再試。`,
+      );
+      return;
+    }
+    // A forced rerun asked for after "interrupted, no result": that run did post, so report it instead.
+    const forceRerun = ctx.forceRerun === true && takeover !== "posted";
     // Which of the three limits fired is decided in review-admission, so the
     // reply can name it instead of listing all three joined by "或".
     const refusal = admissionRefusal(this.inFlight, {
@@ -360,7 +396,7 @@ export class ReviewRunner {
         pr: ref.number,
         headSha: head.sha,
         state,
-        ...(ctx.forceRerun ? { forced: true } : {}),
+        ...(forceRerun ? { forced: true } : {}),
       });
     // Checked in the same synchronous run as the claim and the inFlight
     // registration below, so a drain either sees this review or refuses it.
@@ -368,7 +404,9 @@ export class ReviewRunner {
       await skip("shutdown", ":warning: 服務正在重新啟動，這個 review 沒有開始；上線後在本 thread 回 `retry` 即可。");
       return;
     }
-    const claimed = ctx.forceRerun ? forceClaimReview(claimRef) : claimReview(claimRef);
+    const claimed = forceRerun
+      ? forceClaimReview(claimRef, { poster: mraPoster })
+      : claimReview(claimRef, { poster: mraPoster });
     if (!claimed) {
       const claimState = readReviewClaimState(claimRef);
       if (claimState.kind === "running" || claimState.kind === "interrupted") {
@@ -620,7 +658,7 @@ export class ReviewRunner {
         providerMode: ctx.review.providerMode,
         strategy,
         headSha: head.sha,
-        forced: ctx.forceRerun,
+        forced: forceRerun,
         durationMs: Date.now() - t0,
       });
       // Record the verdict, not just "done": a later trigger on this same commit

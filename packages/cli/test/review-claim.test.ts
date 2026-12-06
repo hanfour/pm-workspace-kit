@@ -241,7 +241,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
     fs.writeFileSync(claimPath, JSON.stringify({ ...record, ownerPid: 999_999_999 }));
     ageFile(claimPath, 60 * 60 * 1000); // 1h old (orphaned mid-review)
     const warns: string[] = [];
-    const n = recoverReviewClaims(10 * 60 * 1000, (m) => warns.push(m)); // 10m window
+    const n = await recoverReviewClaims(10 * 60 * 1000, (m) => warns.push(m), async () => null); // 10m window
     assert.equal(n, 1);
     assert.match(warns[0], /recovered orphaned review claim/);
     assert.equal(claimReview(r), true); // released → a fresh claim now succeeds
@@ -254,14 +254,14 @@ describe("recoverReviewClaims (B self-heal)", () => {
     claimReview(r);
     finalizeReview(r, { status: "APPROVED" });
     ageFile(await claimFilePath(), 60 * 60 * 1000);
-    assert.equal(recoverReviewClaims(10 * 60 * 1000, () => {}), 0);
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => null), 0);
     assert.equal(isReviewDone(r), true);
   });
 
   it("keeps a RECENT non-finalized claim (orphaned mra may still be finishing)", async () => {
     const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
     claimReview(r); // mtime ~ now
-    assert.equal(recoverReviewClaims(45 * 60 * 1000, () => {}), 0); // 45m window
+    assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, async () => null), 0); // 45m window
     assert.equal(claimReview(r), false); // still claimed
   });
 
@@ -269,11 +269,43 @@ describe("recoverReviewClaims (B self-heal)", () => {
     const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
     claimReview(r);
     ageFile(await claimFilePath(), 60 * 60 * 1000);
-    assert.equal(recoverReviewClaims(1000, () => {}), 0);
+    assert.equal(await recoverReviewClaims(1000, () => {}, async () => null), 0);
   });
 
   it("returns 0 safely when no claims exist", async () => {
     const { recoverReviewClaims } = await import("../src/gateway/review-claim");
-    assert.equal(recoverReviewClaims(1000, () => {}), 0);
+    assert.equal(await recoverReviewClaims(1000, () => {}, async () => null), 0);
+  });
+
+  const orphanedHourAgo = async (): Promise<void> => {
+    const claimPath = await claimFilePath();
+    const record = JSON.parse(fs.readFileSync(claimPath, "utf8"));
+    fs.writeFileSync(claimPath, JSON.stringify({ ...record, ownerPid: 999_999_999 }));
+    ageFile(claimPath, 60 * 60 * 1000);
+  };
+
+  // Released, the claim would let the next trigger review the commit again.
+  it("records a stale orphan whose run had posted as reviewed instead of releasing it", async () => {
+    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+    claimReview(r, { poster: "host-user" });
+    await orphanedHourAgo();
+    const asked: unknown[] = [];
+    const n = await recoverReviewClaims(10 * 60 * 1000, () => {}, async (c) => {
+      asked.push({ ref: c.ref, poster: c.poster });
+      return { reviewId: 1, state: "CHANGES_REQUESTED" };
+    });
+    assert.equal(n, 0);
+    assert.deepEqual(asked, [{ ref: { owner: "o", repo: "rr", pr: 9, headSha: "sha9" }, poster: "host-user" }]);
+    const state = readReviewClaimState(r);
+    assert.equal(state.kind === "finalized" && state.prior.status, "CHANGES_REQUESTED");
+  });
+
+  it("keeps a stale orphan when GitHub cannot say whether its run posted", async () => {
+    const { claimReview, recoverReviewClaims, isReviewDone } = await import("../src/gateway/review-claim");
+    claimReview(r, { poster: "host-user" });
+    await orphanedHourAgo();
+    assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => undefined), 0);
+    assert.equal(claimReview(r), false, "still claimed");
+    assert.equal(isReviewDone(r), false);
   });
 });

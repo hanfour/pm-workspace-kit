@@ -257,3 +257,77 @@ describe("a run asks GitHub, as the account that posts, before it lets a claim g
     assert.equal(readReviewClaimState(REF).kind, "running");
   });
 });
+
+describe("taking over an interrupted claim asks GitHub first", () => {
+  const HOUR = 60 * 60 * 1000;
+  const RERUN = { ...TRIGGER, threadTs: "2.2", text: "rerun https://github.com/acme/widgets/pull/7" };
+
+  /** A claim left by a gateway that died an hour ago, mid-review. */
+  async function interruptedClaim(): Promise<number> {
+    const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+    claimReview(REF, { poster: "review-bot" });
+    const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
+    const claimedAt = Date.now() - HOUR;
+    const record = JSON.parse(fs.readFileSync(p, "utf8"));
+    fs.writeFileSync(p, JSON.stringify({ ...record, ownerPid: 999_999_999, claimedAt: new Date(claimedAt).toISOString() }));
+    return claimedAt;
+  }
+
+  function reviewer(over: Partial<ReviewGateway> = {}) {
+    const web = new FakeWebClient();
+    let calls = 0;
+    const config = {
+      version: 1 as const, admins: ["U1"], blocklist: [], audience: {} as never,
+      escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
+      review: { enabled: true, approval: { enabled: false } },
+    } as never;
+    const c = new ReviewCoordinator({
+      web: web as never, config, onLog: () => {}, sleep: async () => {},
+      gateway: gw({ runMraReview: (async () => { calls += 1; return { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" }; }) as never, ...over }),
+    });
+    return { c, web, calls: () => calls };
+  }
+
+  it("a forced rerun of an interrupted run that had posted does not review again", async () => {
+    const claimedAt = await interruptedClaim();
+    const gh = github();
+    gh.reviews.push({ actor: "review-bot", commitId: REF.headSha, at: claimedAt + 5 * 60 * 1000 });
+    const { c, web, calls } = reviewer({ findMraReviewOnCommit: gh.findMraReviewOnCommit as never });
+    await c.rerunInThread(RERUN);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 0, "no second review child");
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+    assert.equal(gh.asked[0]?.actor, "review-bot");
+    assert.ok(gh.asked[0].since <= claimedAt, "asked from the interrupted run's start");
+    assert.ok(web.posted.some((p) => /完成 review/.test(p.text ?? "")), web.posted.map((p) => p.text).join("\n"));
+  });
+
+  it("a plain trigger on an interrupted run that had posted reports it reviewed", async () => {
+    const claimedAt = await interruptedClaim();
+    const gh = github();
+    gh.reviews.push({ actor: "review-bot", commitId: REF.headSha, at: claimedAt + 60_000 });
+    const { c, calls } = reviewer({ findMraReviewOnCommit: gh.findMraReviewOnCommit as never });
+    await c.fromMessage(TRIGGER);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 0);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+
+  it("a forced rerun waits when GitHub cannot say whether the interrupted run posted", async () => {
+    await interruptedClaim();
+    const { c, calls } = reviewer({ findMraReviewOnCommit: async () => undefined });
+    await c.rerunInThread(RERUN);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 0);
+    assert.equal(readReviewClaimState(REF).kind, "interrupted");
+  });
+
+  it("a forced rerun takes over when GitHub holds nothing from the interrupted run", async () => {
+    await interruptedClaim();
+    const { c, calls } = reviewer();
+    await c.rerunInThread(RERUN);
+    await c.whenRunsSettle();
+    assert.equal(calls(), 1);
+    assert.equal(readReviewClaimState(REF).kind, "finalized");
+  });
+});

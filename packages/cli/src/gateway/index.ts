@@ -28,6 +28,8 @@ import {
   installUnhandledRejectionGuard,
 } from "./crash-guard";
 import { recoverReviewClaims } from "./review-claim";
+import { findMraRunReview, mraChildGhEnv } from "./review-reconcile";
+import { findMraReviewOnCommit, getAuthUser } from "../adapters/github";
 import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
 import { sweepStaleReviewRuns } from "./review-workspace";
 import { rotateLogIfLarge } from "./log-rotate";
@@ -123,7 +125,17 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   // PKB build ~15m + debate ~20m) so a still-finishing orphaned mra isn't
   // released out from under it (which would risk a duplicate review).
   const REVIEW_STALE_CLAIM_MS = 45 * 60 * 1000;
-  const recoveredClaims = recoverReviewClaims(REVIEW_STALE_CLAIM_MS, log);
+  // Each orphan is checked on GitHub first: one whose run posted before the
+  // previous gateway died is recorded as reviewed, not released.
+  let hostPoster: Promise<string | undefined> | undefined;
+  const recoveredClaims = await recoverReviewClaims(REVIEW_STALE_CLAIM_MS, log, async (run) =>
+    findMraRunReview(findMraReviewOnCommit, {
+      slug: `${run.ref.owner}/${run.ref.repo}`,
+      pr: run.ref.pr,
+      headSha: run.ref.headSha,
+      poster: run.poster ?? (await (hostPoster ??= getAuthUser({ env: mraChildGhEnv() }))),
+      startedAt: Date.parse(run.claimedAt),
+    }));
   if (recoveredClaims > 0) {
     log(`recovered ${recoveredClaims} orphaned review claim(s) from a prior run`);
   }
