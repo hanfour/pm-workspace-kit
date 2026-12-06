@@ -10,7 +10,7 @@ import {
   saveGatewayConfig,
 } from "../../gateway/config";
 import { type SecretSource } from "../../gateway/secret-source";
-import { gatewayRunningPid, runGateway } from "../../gateway";
+import { runningGateway, runGateway } from "../../gateway";
 import { userStats } from "../../gateway/session-store";
 import { findMraWorkspace } from "../../adapters/mra";
 import { buildAuditReport } from "../../gateway/audit";
@@ -28,16 +28,16 @@ import {
   unseedDemoAtoms,
 } from "../../gateway/demo-seed";
 import {
-  readGatewayRunStateRaw,
   runningRelease,
   type GatewayRunState,
   type RunningRelease,
 } from "../../gateway/run-state";
 import { restartService, stopService, type ServiceDeps } from "../../gateway/service-control/execute";
-import { realServiceDeps, withRealControlLock } from "../../gateway/service-control/real-deps";
+import { procFrom, type Proc, type PsResult } from "../../gateway/service-control/observe";
+import { readRunStateFile, realPs, realServiceDeps, withRealControlLock } from "../../gateway/service-control/real-deps";
 import { lastHeartbeatAt } from "../../gateway/heartbeat";
 import { readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../../gateway/events";
-import { verdict, type VerdictLevel } from "../../gateway/health-verdict";
+import { verdict, type Verdict, type VerdictLevel } from "../../gateway/health-verdict";
 
 /**
  * `pmk gateway demo <seed|unseed>` — smoke-test data for onboarding.
@@ -345,13 +345,13 @@ export async function initCmd(): Promise<void> {
 
 export async function startCmd(rest: string[] = []): Promise<void> {
   const dryRun = rest.includes("--dry-run");
-  const existing = gatewayRunningPid();
-  if (existing) {
-    println(
-      chalk.yellow(
-        `gateway already running (pid ${existing}). Stop it first or run \`pmk gateway status\`.`,
-      ),
-    );
+  const existing = runningGateway();
+  if (existing.kind === "gateway") {
+    println(chalk.yellow(`gateway already running (pid ${existing.pid}). Stop it first or run \`pmk gateway status\`.`));
+    process.exit(1);
+  }
+  if (existing.kind === "unknown") {
+    println(chalk.yellow(`could not confirm whether a gateway runs (${existing.reason}); not starting a second one. Run \`pmk gateway status\`.`));
     process.exit(1);
   }
   try {
@@ -360,10 +360,6 @@ export async function startCmd(rest: string[] = []): Promise<void> {
     println(chalk.red(`[pmk] ${(err as Error).message}`));
     process.exit(1);
   }
-}
-
-function isPidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 /** What `pmk gateway status --json` prints. Field names are a contract for scripts. */
@@ -409,24 +405,57 @@ function runningReleaseLines(running: RunningRelease, current: string | null): s
 }
 
 /**
- * Build a persisted-health status report. Pure and testable — reads only
- * files on disk, never resolves a {cmd}/{env} secret reference.
- *
- * `now` is passed in so tests can control the clock.
+ * A gateway status cannot confirm is never shown as running: it may be ours
+ * or not, so it reads degraded (down once the heartbeat is stale too).
  */
-export function buildStatusReport(now: number): { level: VerdictLevel; text: string; data: StatusData } {
-  const run = readGatewayRunStateRaw();
-  const live = run && isPidAlive(run.pid) ? run : undefined;
+function statusVerdict(proc: Proc, heartbeatAge: number | undefined): Verdict {
+  const v = verdict({ pidAlive: proc.kind === "gateway" || proc.kind === "unknown", heartbeatAge }); // no live socket data here
+  if (proc.kind !== "unknown" || v.level === "down") return v;
+  return { level: "degraded", emoji: "🟡", note: "the gateway could not be confirmed" };
+}
+
+function runningLine(proc: Proc): string {
+  switch (proc.kind) {
+    case "gateway": return `yes (pid ${proc.pid}, phase ${proc.phase})`;
+    case "none": return "no";
+    case "foreign": return `no (runtime.json is stale: pid ${proc.pid} now runs another process)`;
+    case "unknown": return `cannot confirm (${proc.reason})`;
+  }
+}
+
+/**
+ * Build a persisted-health status report. Reads files on disk and asks `ps`
+ * once about the pid runtime.json names, the same check the service commands
+ * make; never resolves a {cmd}/{env} secret reference.
+ *
+ * `now` and `ps` are passed in so tests can control the clock and the process table.
+ */
+export function buildStatusReport(
+  now: number,
+  ps: (pid: number) => PsResult = realPs,
+): { level: VerdictLevel; text: string; data: StatusData } {
+  const read = readRunStateFile();
+  const run = read.kind === "ok" ? read.state : undefined;
+  const proc = procFrom(read, ps);
+  const live = proc.kind === "gateway" ? run : undefined;
   const hbAt = lastHeartbeatAt();
   const heartbeatAge = hbAt === undefined ? undefined : now - hbAt;
-  const v = verdict({ pidAlive: live !== undefined, heartbeatAge }); // no live socket data here
+  const v = statusVerdict(proc, heartbeatAge);
   // NOTE: loadRawGatewayConfig — MUST NEVER resolve a {cmd}/{env} secret here.
-  const cfg = loadRawGatewayConfig();
+  // status always exits 0: a config it cannot read is reported on its line.
+  let mraWorkspace: string | null = null;
+  let configError: string | undefined;
+  try {
+    const raw = loadRawGatewayConfig().mraWorkspace;
+    mraWorkspace = typeof raw === "string" ? raw : null;
+  } catch (error) {
+    configError = error instanceof Error ? error.message : String(error);
+  }
   const events = readGatewayEvents({ sinceMs: now - RECENT_ACTIVITY_WINDOW_MS });
   const turns = events.filter((e) => e.type === "turn.processed").length;
   const lastOffline = [...events].reverse().find(
     (e): e is typeof e & { type: "gateway.offline"; reason: string } =>
-      e.type === "gateway.offline",
+      e.type === "gateway.offline" && typeof (e as { reason?: unknown }).reason === "string",
   );
   const running = runningRelease(live);
   const current = currentReleaseOrNull();
@@ -444,12 +473,12 @@ export function buildStatusReport(now: number): { level: VerdictLevel; text: str
     },
     turnsLast30m: turns,
     lastOfflineReason: lastOffline?.reason ?? null,
-    mraWorkspace: cfg.mraWorkspace ?? null,
+    mraWorkspace,
   };
   const headline = v.level === "running" ? `${v.emoji} running (${v.note})` : `${v.emoji} ${v.level} — ${v.note}`;
   const lines = [
     headline,
-    `  running:    ${live ? `yes (pid ${live.pid}, phase ${live.phase})` : "no"}`,
+    `  running:    ${runningLine(proc)}`,
     `  supervised: ${run?.supervised ?? "no"}${run?.serviceLabel ? ` (${run.serviceLabel})` : ""}`,
     `  heartbeat:  ${heartbeatAge === undefined ? "none" : `${Math.round(heartbeatAge / 1000)}s ago`}`,
     `  uptime:    ${data.uptimeSeconds === null ? "—" : `${data.uptimeSeconds}s`}`,
@@ -457,7 +486,7 @@ export function buildStatusReport(now: number): { level: VerdictLevel; text: str
     ...runningReleaseLines(running, current),
     `  turns/30m: ${turns}`,
     `  last offline reason: ${lastOffline?.reason ?? "—"}`,
-    `  mra workspace: ${cfg.mraWorkspace ?? "(not configured)"}`,
+    `  mra workspace: ${configError !== undefined ? `(config unreadable: ${configError})` : mraWorkspace ?? "(not configured)"}`,
     `  live socket: use \`/pmk admin doctor\` in Slack`,
   ];
   return { level: v.level, text: lines.join("\n"), data };

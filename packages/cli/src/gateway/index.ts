@@ -13,7 +13,6 @@ import {
   supervisorFromEnv,
   writeRunState,
   removeRunState,
-  gatewayLiveRunState,
 } from "./run-state";
 import {
   HEARTBEAT_INTERVAL_MS,
@@ -22,6 +21,8 @@ import {
   startHeartbeat,
 } from "./heartbeat";
 import { startKeepAwake } from "./keep-awake";
+import { procFrom, type PsResult, type RunStateRead } from "./service-control/observe";
+import { readRunStateFile, realPs } from "./service-control/real-deps";
 import {
   installUncaughtExceptionGuard,
   installUnhandledRejectionGuard,
@@ -288,10 +289,20 @@ function logDryRunStats(stats: ReturnType<typeof createDryRunStats>, log: (msg: 
   log("  (retrieval / LLM token / escalation counters live in dryrun-events-YYYY-MM.log)");
 }
 
+export type RunningGateway = { kind: "gateway"; pid: number } | { kind: "none" } | { kind: "unknown"; reason: string };
+
 /**
- * Read the run-state file and best-effort check if that PID is alive.
- * Returns the PID if a gateway appears to be running, undefined otherwise.
+ * Whether a gateway runs, judged the way stop and restart judge it
+ * (procFrom): a pid alive is not enough, it must be the gateway runtime.json
+ * recorded. A pid reused by another process is none; one that cannot be
+ * confirmed is unknown.
  */
-export function gatewayRunningPid(): number | undefined {
-  return gatewayLiveRunState()?.pid;
+export function runningGateway(
+  read: RunStateRead = readRunStateFile(),
+  ps: (pid: number) => PsResult = realPs,
+): RunningGateway {
+  const proc = procFrom(read, ps);
+  if (proc.kind === "gateway") return { kind: "gateway", pid: proc.pid };
+  if (proc.kind === "unknown") return { kind: "unknown", reason: proc.reason };
+  return { kind: "none" };
 }

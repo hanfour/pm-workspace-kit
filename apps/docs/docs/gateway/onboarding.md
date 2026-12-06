@@ -221,8 +221,9 @@ runs, then run the command again. An interrupted command leaves a state, never h
 
 ### `pmk gateway status`
 
-Reads persisted state from disk — no live socket access required. Works
-even when the gateway is down.
+Reads persisted state from disk and asks `ps` once about the pid
+`runtime.json` names. No live socket access required. Works even when
+the gateway is down.
 
 ```
 pmk gateway status
@@ -246,9 +247,26 @@ pmk gateway status
   live socket: use `/pmk admin doctor` in Slack
 ```
 
+**Which process counts as the gateway.** `status` checks the pid the
+same way `stop` and `restart` do: `ps` must show `gateway start` at that
+pid, and the process must have started no later than the `startedAt` in
+`runtime.json` (less 1 s, since `ps` reports whole seconds). A gateway
+from an older build that recorded `startedAt` 20 s or more after it
+started still counts. The `running:` line shows one of four answers:
+
+| `running:` | Meaning | Level |
+|---|---|---|
+| `yes (pid N, phase P)` | the recorded gateway runs | from the heartbeat |
+| `no` | no `runtime.json`, or its pid has exited | 🔴 down |
+| `no (runtime.json is stale: pid N now runs another process)` | the pid was reused by a process that is not a gateway | 🔴 down |
+| `cannot confirm (reason)` | `runtime.json` could not be read, `ps` failed, or the pid runs a gateway that started after `runtime.json` was written | 🟡 degraded, or 🔴 down when the heartbeat is stale; never 🟢 |
+
+When the answer is not `yes`, `pid`, `phase`, `uptime` and the running
+release are empty (`null` in `--json`).
+
 **Why `status` never says healthy:** the CLI reads only files on disk
-and cannot see inside the live process. It can confirm the pid is alive
-and the heartbeat is fresh, but cannot confirm the Slack Socket Mode
+and the process table, and cannot see inside the live process. It can
+confirm the gateway runs and the heartbeat is fresh, but cannot confirm the Slack Socket Mode
 connection, so the best it reports is `running`. For a healthy verdict
 you need `/pmk admin doctor`, which runs *inside* the daemon and has
 direct access to the socket and watchdog state.
@@ -276,9 +294,9 @@ name or `null`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`.
 
 | Emoji | Level | Condition |
 |---|---|---|
-| 🔴 | down | pid dead or heartbeat stale (≥ 60 s) |
-| 🟡 | degraded | heartbeat aging (30–60 s), or a socket problem seen by `/pmk admin doctor` |
-| 🟢 | running | pid alive + fresh heartbeat; socket state not visible from the CLI |
+| 🔴 | down | no gateway at the recorded pid, or heartbeat stale (≥ 60 s) |
+| 🟡 | degraded | heartbeat aging (30–60 s), the gateway could not be confirmed, or a socket problem seen by `/pmk admin doctor` |
+| 🟢 | running | the recorded gateway runs + fresh heartbeat; socket state not visible from the CLI |
 | 🟢 | healthy | only reachable via `/pmk admin doctor` (live socket confirmed) |
 
 `status` never resolves `{cmd}` or `{env}` secret references in

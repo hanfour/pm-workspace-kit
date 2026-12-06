@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { WebClient } from "@slack/web-api";
 import { seedAcmeAdsAtoms, unseedAcmeAdsAtoms } from "../gateway/acme-ads-seed";
-import { gatewayRunningPid } from "../gateway/index";
+import { runningGateway } from "../gateway/index";
 import { loadGatewayConfig } from "../gateway/config";
 import { readGatewayEvents } from "../gateway/events";
 import { ACME_ADS_DEMO_SCRIPT, isFinalAnswerText, type DemoTranscript } from "../gateway/demo/acme-ads-script";
@@ -55,7 +55,7 @@ export async function demoCommand(
     process.exit(1);
   }
 
-  if (gatewayRunningPid() === undefined) {
+  if (runningGateway().kind !== "gateway") {
     println(chalk.red("gateway is not running — start it first: pmk gateway start"));
     process.exit(1);
   }

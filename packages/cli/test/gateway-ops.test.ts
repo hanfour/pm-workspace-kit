@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { buildStatusReport, statusCmd } from "../src/commands/gateway/ops";
 import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
 import { writeRunState } from "../src/gateway/run-state";
+import { appendGatewayEvent, type GatewayEvent } from "../src/gateway/events";
+import type { PsResult } from "../src/gateway/service-control/observe";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -19,6 +21,20 @@ describe("gateway status (persisted)", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-ops-")); process.env.HOME = tmp; });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG_HOME; });
+
+  it("an unreadable gateway.json is reported, not thrown", () => {
+    fs.mkdirSync(path.join(tmp, ".pmk"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".pmk", "gateway.json"), "{ not json");
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /mra workspace: \(config unreadable/);
+    assert.equal(r.data.mraWorkspace, null);
+  });
+
+  it("an offline event whose reason is not a string is skipped, not thrown", () => {
+    appendGatewayEvent({ type: "gateway.offline", reason: { toString: null } } as unknown as GatewayEvent);
+    const r = buildStatusReport(Date.now());
+    assert.match(r.text, /last offline reason: —/);
+  });
 
   it("dead pid → 🔴 down; never executes a {cmd} secret", () => {
     const sentinel = path.join(tmp, "RAN");
@@ -39,6 +55,8 @@ describe("gateway status (persisted)", () => {
     fs.mkdirSync(path.join(tmp, ".pmk", "gateway"), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".pmk", "gateway", "heartbeat"), String(Date.now()));
   };
+  // ps as it shows a gateway that started at `startMs`.
+  const gatewayAt = (startMs: number) => (): PsResult => ({ kind: "running", startMs, command: "node /opt/pmk/index.js gateway start" });
   const deployed = (name: string) => {
     const root = releasesRoot(tmp);
     fs.mkdirSync(path.join(root, name), { recursive: true });
@@ -49,7 +67,7 @@ describe("gateway status (persisted)", () => {
   it("alive pid + fresh heartbeat with no live socket data → running, not degraded", () => {
     writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "ready", supervised: null });
     heartbeatNow();
-    const r = buildStatusReport(Date.now());
+    const r = buildStatusReport(Date.now(), gatewayAt(Date.now() - 5000));
     assert.equal(r.level, "running");
     assert.match(r.text, /running \(socket state not visible from here\)/);
     assert.match(r.text, /phase ready/);
@@ -60,7 +78,7 @@ describe("gateway status (persisted)", () => {
     deployed("0.46.0-abcdef0");
     writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "starting", supervised: "launchd", release: "0.46.0-abcdef0" });
     heartbeatNow();
-    const d = buildStatusReport(Date.now()).data;
+    const d = buildStatusReport(Date.now(), gatewayAt(Date.now() - 5000)).data;
     assert.equal(d.level, "running");
     assert.equal(d.phase, "starting");
     assert.deepEqual(d.release, { running: "0.46.0-abcdef0", current: "0.46.0-abcdef0" });
@@ -91,7 +109,7 @@ describe("gateway status (persisted)", () => {
     deployed("0.46.0-abcdef0");
     writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.45.0-1234567" });
     heartbeatNow();
-    const r = buildStatusReport(Date.now());
+    const r = buildStatusReport(Date.now(), gatewayAt(0));
     assert.match(r.text, /running release: 0\.45\.0-1234567/);
     const warnings = r.text.split("\n").filter((l) => l.includes("not current"));
     assert.equal(warnings.length, 1);
@@ -103,7 +121,7 @@ describe("gateway status (persisted)", () => {
     deployed("0.46.0-abcdef0");
     writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.46.0-abcdef0" });
     heartbeatNow();
-    const r = buildStatusReport(Date.now());
+    const r = buildStatusReport(Date.now(), gatewayAt(0));
     assert.match(r.text, /running release: 0\.46\.0-abcdef0/);
     assert.doesNotMatch(r.text, /pmk gateway activate/);
   });
@@ -112,9 +130,46 @@ describe("gateway status (persisted)", () => {
     deployed("0.46.0-abcdef0");
     writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd" });
     heartbeatNow();
-    const r = buildStatusReport(Date.now());
+    const r = buildStatusReport(Date.now(), gatewayAt(0));
     assert.equal(r.data.release.running, "unknown");
     assert.match(r.text, /not reported/);
+  });
+
+  // The test runner is alive at process.pid but is not a gateway: the pid
+  // runtime.json names was reused, so a signal-0 check alone reads it as running.
+  it("runtime.json's pid now runs another process → down, and the record is called stale", () => {
+    writeRunState({ pid: process.pid, startedAt: Date.now() - 5000, phase: "ready", supervised: "launchd", release: "0.46.0-abcdef0" });
+    heartbeatNow();
+    const r = buildStatusReport(Date.now());
+    assert.equal(r.level, "down");
+    assert.doesNotMatch(r.text, /🟢/);
+    assert.match(r.text, new RegExp(`runtime\\.json is stale.*pid ${process.pid}`));
+    assert.equal(r.data.pid, null);
+    assert.equal(r.data.phase, null);
+    assert.equal(r.data.uptimeSeconds, null);
+    assert.equal(r.data.release.running, null);
+  });
+
+  // Builds before the service-control commands stamp startedAt after loading
+  // config and secrets, 20 s and more after the process started.
+  it("a gateway that stamped startedAt late still reads as running", () => {
+    const now = Date.now();
+    writeRunState({ pid: 4242, startedAt: now - 40_000, phase: "ready", supervised: "launchd" });
+    heartbeatNow();
+    const r = buildStatusReport(now, gatewayAt(now - 65_000));
+    assert.equal(r.level, "running");
+    assert.equal(r.data.pid, 4242);
+    assert.match(r.text, /yes \(pid 4242, phase ready\)/);
+  });
+
+  it("a gateway that cannot be confirmed is never shown as running, and says why", () => {
+    writeRunState({ pid: 4242, startedAt: Date.now() - 5000, phase: "ready", supervised: null });
+    heartbeatNow();
+    const r = buildStatusReport(Date.now(), () => ({ kind: "failed", reason: "ps timed out" }));
+    assert.equal(r.level, "degraded");
+    assert.doesNotMatch(r.text, /🟢/);
+    assert.match(r.text, /cannot confirm.*ps timed out/);
+    assert.equal(r.data.pid, null);
   });
 
   it("status leaves the exit code alone even when the gateway is down (the release smoke test runs it)", () => {

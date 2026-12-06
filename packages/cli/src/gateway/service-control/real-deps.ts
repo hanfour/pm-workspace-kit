@@ -42,6 +42,12 @@ export function realPs(pid: number): PsResult {
 function isRunState(v: unknown): v is GatewayRunState {
   const r = v as GatewayRunState;
   return typeof v === "object" && v !== null && Number.isInteger(r.pid) && r.pid > 0 && typeof r.startedAt === "number"
+    // A time Date cannot hold (beyond ±8.64e15 ms) would throw where it is formatted.
+    && !Number.isNaN(new Date(r.startedAt).getTime())
+    // Everything status prints is checked here, so a damaged file reads as bad, never as an exception.
+    && (r.supervised === null || r.supervised === undefined || r.supervised === "launchd")
+    && (r.serviceLabel === undefined || typeof r.serviceLabel === "string")
+    && (r.release === undefined || typeof r.release === "string")
     && (r.phase === "starting" || r.phase === "ready");
 }
 
