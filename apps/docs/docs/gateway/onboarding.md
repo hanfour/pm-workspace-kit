@@ -196,36 +196,54 @@ even when the gateway is down.
 
 ```
 pmk gateway status
+pmk gateway status --json
 ```
 
 **Example output:**
 
 ```
 pmk gateway status
-🟡 degraded — process + heartbeat ok, live socket unknown — see /pmk admin doctor
-  running:    yes (pid 12345)
+🟢 running (socket state not visible from here)
+  running:    yes (pid 12345, phase ready)
   supervised: launchd (com.pmk.gateway)
   heartbeat:  8s ago
   uptime:    3620s
+  release:    0.46.3-abcdef0 (main, built 2026-12-03T00:00:00.000Z)
+  running release: 0.46.3-abcdef0
   turns/30m: 14
   last offline reason: —
   mra workspace: /Users/you/work
   live socket: use `/pmk admin doctor` in Slack
 ```
 
-**Why `status` caps at 🟡 (never 🟢):** the CLI reads only files on
-disk and cannot see inside the live process. It can confirm the pid is
-alive and the heartbeat is fresh, but cannot confirm the Slack Socket
-Mode connection. For a 🟢 healthy verdict you need `/pmk admin doctor`,
-which runs *inside* the daemon and has direct access to the socket and
-watchdog state.
+**Why `status` never says healthy:** the CLI reads only files on disk
+and cannot see inside the live process. It can confirm the pid is alive
+and the heartbeat is fresh, but cannot confirm the Slack Socket Mode
+connection, so the best it reports is `running`. For a healthy verdict
+you need `/pmk admin doctor`, which runs *inside* the daemon and has
+direct access to the socket and watchdog state.
+
+**Running release vs current.** `release` is what the `current` link
+names; `running release` is what the live process reports. When they
+differ, a switch did not finish (for example, a `deploy` interrupted
+before its restart), and `status` prints one warning line with the
+`pmk gateway activate <current>` command that finishes it. A process
+started by an older build does not report its release.
+
+**`--json`** prints one object: `level`, `pid`, `phase` (`starting`,
+`ready`, or `null` when no process is alive), `supervised`,
+`serviceLabel`, `heartbeatAgeSeconds`, `uptimeSeconds`, `release`
+(`running`: a release name, `"unknown"`, or `null`; `current`: a release
+name or `null`), `turnsLast30m`, `lastOfflineReason` and `mraWorkspace`.
+`status` always exits 0, whatever the gateway's state: read `level`.
 
 **Verdict legend:**
 
 | Emoji | Level | Condition |
 |---|---|---|
 | 🔴 | down | pid dead or heartbeat stale (≥ 60 s) |
-| 🟡 | degraded | pid alive + fresh heartbeat, but socket unconfirmable from CLI |
+| 🟡 | degraded | heartbeat aging (30–60 s), or a socket problem seen by `/pmk admin doctor` |
+| 🟢 | running | pid alive + fresh heartbeat; socket state not visible from the CLI |
 | 🟢 | healthy | only reachable via `/pmk admin doctor` (live socket confirmed) |
 
 `status` never resolves `{cmd}` or `{env}` secret references in

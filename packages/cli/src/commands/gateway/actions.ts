@@ -81,9 +81,9 @@ export const GATEWAY_ACTIONS: readonly GatewayAction[] = [
   {
     name: "status",
     summary: "show whether the gateway is configured and running",
-    usage: ["status"],
-    args: NO_ARGS,
-    run: async () => (await import("./ops")).statusCmd(),
+    usage: ["status [--json]"],
+    args: { kind: "flags", flags: ["--json"] },
+    run: async (rest) => (await import("./ops")).statusCmd(rest),
   },
   {
     name: "stats",
