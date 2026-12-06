@@ -37,6 +37,7 @@ import {
   installedPlist,
   loadedService,
   serviceLabelValid,
+  SERVICE_EXIT_TIMEOUT_S,
   SERVICE_LABEL,
   runningRelease,
   type GatewayRunState,
@@ -506,10 +507,11 @@ export function statsCmd(rest: string[]): void {
 // pmk gateway stop
 // ---------------------------------------------------------------------------
 
-/** Gateway SIGTERM drain budget is ~90 s (graceful turn drain + restart
- *  notices); poll ~95 s (~5 s margin) so restart waits for the full drain
- *  instead of force-killing or double-starting the daemon. */
-const STOP_POLL_MAX = 95;
+/** The gateway exits within the LaunchAgent's ExitTimeOut of SIGTERM (its own
+ *  terminate deadline is shorter, and launchd kills it at that point); poll a
+ *  few seconds past it so restart waits for the full drain instead of
+ *  force-killing or double-starting the daemon. */
+const STOP_POLL_MAX = SERVICE_EXIT_TIMEOUT_S + 5;
 
 function requireUid(): number {
   const uid = process.getuid?.();
@@ -585,7 +587,7 @@ function launchctlTarget(d: OpsDeps): { label: string; loaded: boolean } | undef
  *   a) launchd-managed (running supervised OR service is loaded) → `launchctl bootout`
  *   b) no run-state at all → "not running" message, no side effects
  *   c) standalone process → SIGTERM + ~95s-poll to confirm exit (waits for the
- *      ~90s graceful drain)
+ *      graceful drain)
  */
 export async function stopCmdImpl(d: OpsDeps = realDeps): Promise<string> {
   const live = gatewayLiveRunState();

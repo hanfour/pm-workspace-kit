@@ -46,7 +46,7 @@ function printed(o: { args?: string[]; env?: Record<string, string>; exitTimeout
     ...Object.entries(env).map(([k, v]) => `\t\t${k} => ${v}`),
     "\t}",
     "",
-    ...(o.exitTimeout === null ? [] : [`\texit timeout = ${o.exitTimeout ?? 95}`]),
+    ...(o.exitTimeout === null ? [] : [`\texit timeout = ${o.exitTimeout ?? 60}`]),
     "}",
   ].join("\n");
 }
@@ -57,7 +57,7 @@ describe("service definition parsing", () => {
     assert.deepEqual(def?.programArguments, ["/usr/bin/node", "/a&b/index.js", "gateway", "start"]);
     assert.equal(def?.environment.PMK_SERVICE, "launchd");
     assert.equal(def?.environment.HOME, "/Users/x");
-    assert.equal(def?.exitTimeout, 95);
+    assert.equal(def?.exitTimeout, 60);
   });
 
   it("reads the loaded job's own environment, not the inherited or default one", () => {
@@ -65,7 +65,7 @@ describe("service definition parsing", () => {
     assert.deepEqual(def?.programArguments, ["/usr/bin/node", "/r/current/index.js", "gateway", "start"]);
     assert.equal(def?.environment.PATH, process.env.PATH ?? "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
     assert.equal(def?.environment.SSH_AUTH_SOCK, undefined);
-    assert.equal(def?.exitTimeout, 95);
+    assert.equal(def?.exitTimeout, 60);
   });
 
   it("output without an arguments block cannot be read", () => {
@@ -90,7 +90,7 @@ describe("compareServiceDefinitions", () => {
     assert.match(text, /PATH/);
     assert.match(text, /PMK_SERVICE_LABEL/);
     assert.match(text, /SECRET_TOKEN/);
-    assert.match(text, /exit timeout 20 s.*95 s/);
+    assert.match(text, /exit timeout 20 s.*60 s/);
     assert.doesNotMatch(text, /s3cret|\/old/);
   });
 });
@@ -153,7 +153,7 @@ describe("evaluateServiceDefinition (doctor)", () => {
   });
 
   it("a plist without ExitTimeOut, loaded as written: warn that launchd cuts the drain short", () => {
-    const oldPlist = plist().replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>95<\/integer>/, "");
+    const oldPlist = plist().replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>60<\/integer>/, "");
     const r = evaluateServiceDefinition({ plistXml: oldPlist, print: { kind: "printed", text: printed({ exitTimeout: 20 }) }, label: "com.pmk.gateway", uid: 501, plistPath: "/p" });
     assert.equal(r.severity, "warn");
     assert.match(r.message, /no ExitTimeOut/);

@@ -42,7 +42,7 @@ export function buildPlist(o: { nodePath: string; distEntry: string; home: strin
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <!-- launchd's default (20 s) would kill the gateway mid-drain; the drain is designed for 90 s. -->
+  <!-- launchd's default (5 s) would kill the gateway mid-drain; 60 s is the most launchd grants. -->
   <key>ExitTimeOut</key><integer>${SERVICE_EXIT_TIMEOUT_S}</integer>
   <!-- Interactive (NOT Background): the gateway holds a Slack Socket-Mode
        connection that must answer pings/pongs within seconds. Background

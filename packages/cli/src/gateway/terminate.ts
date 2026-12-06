@@ -19,12 +19,15 @@ import { WATCHDOG_ALERT_TIMEOUT_MS } from "./slack/socket-watchdog";
 
 export type TerminateKind = "signal" | "startup-failed" | "uncaught" | "watchdog";
 
-/** How long a signal's graceful drain waits for queued turns. */
-export const GRACEFUL_DRAIN_MS = 90_000;
 /**
- * Once any exit starts, the process is gone by this time whatever hangs.
- * The drain budget plus a margin, still inside the ≥95 s that
- * `pmk gateway restart` waits for the old process.
+ * How long a signal's graceful drain waits for queued turns. It and the
+ * deadline below fit inside the LaunchAgent's ExitTimeOut (60 s, launchd's
+ * maximum), so launchd never kills the gateway mid-drain.
+ */
+export const GRACEFUL_DRAIN_MS = 54_000;
+/**
+ * Once any exit starts, the process is gone by this time whatever hangs:
+ * the drain budget plus a margin, before launchd's 60 s.
  */
 export const TERMINATE_DEADLINE_MS = GRACEFUL_DRAIN_MS + 4_000;
 

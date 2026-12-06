@@ -149,7 +149,7 @@ describe("install-service: how to make launchd run the new plist", () => {
 
 describe("doctor service-definition hints", () => {
   const plist = buildPlist({ nodePath: "/usr/bin/node", distEntry: "/r/current/index.js", home: "/Users/x", workingDir: "/ws" });
-  const noExitTimeout = plist.replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>95<\/integer>/, "");
+  const noExitTimeout = plist.replace(/\s*<!--[^>]*-->\s*<key>ExitTimeOut<\/key><integer>60<\/integer>/, "");
 
   it("no hint chains bootout and bootstrap", () => {
     for (const [name, printed] of Object.entries(PRINTS)) {

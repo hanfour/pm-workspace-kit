@@ -270,8 +270,8 @@ pmk gateway stop
 2. **Not running, no plist loaded** → prints "gateway is not running."
    with no side effects.
 3. **Standalone process** → sends `SIGTERM` then polls every second for
-   up to 30 seconds, confirming the pid is gone. The gateway drains
-   in-flight turns before exiting (25 s budget).
+   up to 65 seconds, confirming the pid is gone. The gateway drains
+   in-flight turns before exiting (54 s budget, gone within 58 s).
 
 If a plist is installed on disk but is already booted-out, `stop` does
 not issue a redundant `bootout`.
@@ -383,8 +383,9 @@ service is installed but not loaded, and when the plist sets no
 
 - `~/Library/LaunchAgents/com.pmk.gateway.plist` with `KeepAlive: true`
   and `RunAtLoad: true`.
-- `ExitTimeOut: 95`, so launchd lets the gateway finish its 90 s drain.
-  launchd's default (20 s) kills it mid-drain. A service installed by an
+- `ExitTimeOut: 60`, so launchd lets the gateway finish its 54 s drain.
+  Unset, launchd loads 5 s and kills it mid-drain; it loads any value
+  above 60 as 60. A service installed by an
   older build picks this up only after `install-service --force` and one
   reload of the LaunchAgent (see *Applying a plist change*); `doctor`
   warns until then.
@@ -454,7 +455,7 @@ Call the release's own CLI as shown. A `pmk` on `PATH` that is
 zsh, keep `node` and the path as two words: `$CLI` alone as a command
 is not split.
 
-After a switch, `deploy` waits up to 125 s (the plist's 95 s exit
+After a switch, `deploy` waits up to 90 s (the plist's 60 s exit
 timeout plus 30 s to connect) for a new process to report `ready`. If none does, it restores the links and restarts the previous
 release. Each outcome is written to the events log as `gateway.deployed`
 or `gateway.rollback`, with `live` naming the release that is running.

@@ -194,7 +194,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     clearHeartbeat,
     drainGracefully: async () => {
       try {
-        // 90s drain budget. The drain awaits queued / in-flight free-chat turns
+        // GRACEFUL_DRAIN_MS budget. The drain awaits queued / in-flight free-chat turns
         // and drained reviews (until their children close), so users who saw "已排入隊伍" actually get their replies AND the
         // per-turn "服務重新啟動" restart notices have time to post; if a stuck
         // LLM round blows the budget we log + proceed so SIGKILL isn't what reaps
