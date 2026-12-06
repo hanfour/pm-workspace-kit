@@ -499,6 +499,33 @@ describe("one capture command takes its place in the order before its first Slac
   });
 });
 
+describe("a damaged capture on disk", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+  const threadFiles = () => fs.readdirSync(path.dirname(threadFile())).filter((f) => f.includes(PARENT)).sort();
+
+  function writeDamaged(text: string): void {
+    fs.mkdirSync(path.dirname(threadFile()), { recursive: true });
+    fs.writeFileSync(threadFile(), text);
+  }
+
+  it("is replaced by a capture and never copied aside", async () => {
+    writeConfig(listed);
+    writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');
+    const out = await captureLinks(deps().d, [LINK]);
+    assert.deepEqual(out.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+    assert.deepEqual(threadFiles(), [`${PARENT}.json`]);
+    assert.equal(JSON.parse(fs.readFileSync(threadFile(), "utf8")).messages.length, 3);
+  });
+
+  it("is not copied aside by a forget that Slack refuses", async () => {
+    writeConfig(listed);
+    writeDamaged('{"schema":1,"messages":[{"text":"campaign ran outsi');
+    await forgetLink(deps({ fail: (c) => (c.method === "auth.test" ? undefined : platformError("ratelimited")) }).d, REPLY_LINK);
+    assert.deepEqual(threadFiles().filter((f) => f.includes(".corrupt-")), []);
+  });
+});
+
 describe("a capture written before tickets existed", () => {
   const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
   const threadFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);

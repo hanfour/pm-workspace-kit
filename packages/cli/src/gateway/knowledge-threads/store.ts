@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { knowledgeRoot } from "../knowledge";
-import { isRecord, readJsonFile, writeJsonFile } from "../json-store";
+import { isRecord, writeJsonFile } from "../json-store";
 import { createOwnedLock, holderGone, readLock, releaseOwnedLock, type Holder } from "../owned-lock";
 import type { PsResult } from "../service-control/observe";
 import { realPs, selfStartMs } from "../service-control/real-deps";
@@ -95,9 +95,28 @@ function isStoredCapture(v: unknown): v is StoredCapture {
     isRecord(v.status) && typeof v.capturedAt === "string" && (v.ticket === undefined || isTicketValue(v.ticket));
 }
 
+/**
+ * The stored capture, or undefined when there is none or it is damaged. A
+ * damaged file stays where it is and is never copied, so the thread's text
+ * never gains a second name that a forget could miss: the next capture
+ * replaces it and a forget deletes it.
+ */
+function readStoredCapture(file: string): StoredCapture | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    value = undefined;
+  }
+  if (isStoredCapture(value)) return value;
+  console.warn(`[pmk] ${file} is not a readable thread capture; the next capture of this thread replaces it, a forget deletes it`);
+  return undefined;
+}
+
 /** A capture without a ticket counts as ticket 0: older than any ticketed read. */
 export function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
-  const stored = readJsonFile(threadCaptureFile(channel, threadTs), isStoredCapture);
+  const stored = readStoredCapture(threadCaptureFile(channel, threadTs));
   return stored && { ...stored, ticket: stored.ticket ?? (0 as Ticket) };
 }
 
@@ -274,8 +293,9 @@ export function saveCapture(next: ThreadCapture, lock: LockDeps = realLockDeps()
 }
 
 /**
- * The capture file and every other copy of its text: a `.corrupt-*` copy a
- * read set aside, or the temp file of a write that stopped before its rename.
+ * The capture file and every other copy of its text: a `.corrupt-*` copy an
+ * earlier build's read set aside, or the temp file of a write that stopped
+ * before its rename.
  */
 function copiesOf(file: string): string[] {
   const base = path.basename(file);
