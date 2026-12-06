@@ -135,11 +135,11 @@ describe("/pmk admin knowledge answers every failure", () => {
     writeConfig(listed);
     const file = threadFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file.replace(/\.json$/, ".generation"), "{");
+    fs.writeFileSync(path.join(path.dirname(path.dirname(file)), "tickets.json"), "{");
     const { run, posts } = handler();
     await run("D0ADMINDM", "U0ADMIN01", `admin knowledge forget ${LINK}`);
     assert.equal(posts.length, 1);
-    assert.match(posts[0].text, /^:x: .*\.generation is damaged; remove it if no pmk knowledge command runs, then forget this thread again/);
+    assert.match(posts[0].text, /^:x: .*tickets\.json is damaged; it must hold the last ticket handed out/);
   });
 
   it("a store write that fails: the admin sees the path, the code and the next step", async () => {

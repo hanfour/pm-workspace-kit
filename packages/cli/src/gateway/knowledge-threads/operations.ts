@@ -5,7 +5,7 @@ import { checkChannelReadable, whoAmI, type BotIdentity } from "./read-check";
 import { readThread, type ThreadRead } from "./reader";
 import { operatorStep, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
 import { parseChannelOrLink, parseSlackMessageLink, type ThreadRef } from "./slack-link";
-import { buildCapture, captureGeneration, forgetCapture, loadCapture, saveCapture, type SaveOutcome, type ThreadCapture } from "./store";
+import { buildCapture, forgetCapture, loadCapture, saveCapture, takeTicket, type SaveResult, type ThreadCapture } from "./store";
 
 /**
  * The knowledge admin commands, shared by `pmk knowledge …` and
@@ -123,44 +123,47 @@ export function listChannels(deps: KnowledgeOpsDeps): OpResult {
   return { ok: true, text: lines.join("\n") };
 }
 
-function describeSaved(capture: ThreadCapture, outcome: SaveOutcome): string {
+function statusOf(capture: ThreadCapture): string {
+  return capture.status.state === "complete" ? "complete" : `partial (missing: ${capture.status.missing.join("; ")})`;
+}
+
+function describe(capture: ThreadCapture): string {
+  return `${capture.messages.length} messages, ${statusOf(capture)}`;
+}
+
+function describeSaved(capture: ThreadCapture, saved: SaveResult): string {
   const where = `${capture.channel.id}/${capture.threadTs}`;
-  const count = `${capture.messages.length} messages`;
-  const status = capture.status.state === "complete" ? "complete" : `partial (missing: ${capture.status.missing.join("; ")})`;
-  switch (outcome) {
+  switch (saved.outcome) {
     case "unchanged":
-      return `unchanged ${where}: ${count}, ${status} (read again)`;
+      return `unchanged ${where}: ${describe(capture)} (read again)`;
     case "forgotten":
-      return `not saved ${where}: forgotten while it was being read`;
+      return `not saved ${where}: forgotten after this capture started`;
+    case "superseded":
+      return `not saved ${where}: a newer read is already stored${saved.previous ? ` (${describe(saved.previous)})` : ""}`;
     case "kept-complete":
-      return `kept ${where}: the earlier complete capture stays; this read was ${status}`;
+      return `kept ${where}: the earlier complete capture stays; this read was ${statusOf(capture)}`;
     default:
-      return `captured ${where}: ${count}, ${status}`;
+      return `captured ${where}: ${describe(capture)}`;
   }
 }
 
-/**
- * Read a thread with the generation it had before the read began. A link to
- * a reply only names its thread once Slack answers, so that thread is read
- * again from its own generation.
- */
-async function readFromGeneration(
-  deps: KnowledgeOpsDeps,
-  self: BotIdentity,
-  channel: string,
-  ts: string,
-  linked = true,
-): Promise<{ read: ThreadRead; generation: number }> {
-  const generation = captureGeneration(channel, ts);
+/** A link to a reply names its thread only once Slack answers; that thread is then read from its parent. */
+async function readLinkedThread(deps: KnowledgeOpsDeps, self: BotIdentity, channel: string, ts: string): Promise<ThreadRead> {
   const read = await readThread({ client: deps.client, sleep: deps.sleep }, channel, ts, self);
-  if (read.kind !== "read" || read.threadTs === ts) return { read, generation };
-  if (!linked) throw new Error(`Slack named thread ${read.threadTs} when asked for thread ${ts}; run it again`);
-  return readFromGeneration(deps, self, channel, read.threadTs, false);
+  if (read.kind !== "read" || read.threadTs === ts) return read;
+  const parent = await readThread({ client: deps.client, sleep: deps.sleep }, channel, read.threadTs, self);
+  if (parent.kind === "read" && parent.threadTs !== read.threadTs) {
+    throw new Error(`Slack named thread ${parent.threadTs} when asked for thread ${read.threadTs}; run it again`);
+  }
+  return parent;
 }
 
 async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, project: string | undefined): Promise<{ ok: boolean; lines: string[] }> {
   const where = `${ref.channel}/${ref.threadTs ?? ref.ts}`;
   const blocked = (step: string) => ({ ok: false, lines: [`blocked ${where}: ${step}`] });
+  // Before any Slack read: a forget or capture that takes a ticket later is newer than this read.
+  const ticket = takeTicket();
+  if (ticket.kind === "held") return blocked(ticket.message);
   if (!me.ok) return blocked(operatorStep(me.failure, label(deps, ref.channel), "pmk"));
   const workspace = linkWorkspace(me.self, ref);
   if (!workspace.ok) return blocked(workspace.step);
@@ -175,7 +178,7 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     entry = { channel: ref.channel, project };
   }
   const now = deps.now ?? (() => new Date());
-  const { read, generation } = await readFromGeneration(deps, me.self, ref.channel, ref.threadTs ?? ref.ts);
+  const read = await readLinkedThread(deps, me.self, ref.channel, ref.threadTs ?? ref.ts);
   if (read.kind === "not_a_thread") return blocked("not a thread (the message has no replies)");
   if (read.kind === "unavailable") return blocked(operatorStep(read.failure, label(deps, ref.channel), me.self.name));
   const stray = notInThread(ref, read);
@@ -186,17 +189,18 @@ async function captureOne(deps: KnowledgeOpsDeps, me: Identity, ref: ThreadRef, 
     read,
     project: entry.project,
     capturedBy: deps.actor,
+    ticket: ticket.value,
     now: now(),
     identifierPatterns: knowledge.identifierPatterns,
   });
-  const saved = saveCapture(capture, generation);
+  const saved = saveCapture(capture);
   if (saved.kind === "held") {
     log(deps, "capture", false, `${ref.channel}/${read.threadTs}`, saved.message);
     return blocked(saved.message);
   }
   const { outcome } = saved.value;
   log(deps, "capture", true, `${ref.channel}/${read.threadTs}`, outcome);
-  return { ok: outcome !== "forgotten", lines: [...lines, describeSaved(capture, outcome)] };
+  return { ok: outcome !== "forgotten" && outcome !== "superseded", lines: [...lines, describeSaved(capture, saved.value)] };
 }
 
 /** One line per link (plus a line for each channel added on the way). */

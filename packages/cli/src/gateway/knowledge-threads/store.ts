@@ -13,6 +13,13 @@ import { isSlackTs, permalinkOf, type ThreadRef } from "./slack-link";
 
 export const THREAD_CAPTURE_SCHEMA = 1 as const;
 
+/**
+ * A place in the store's one order of capture and forget commands. Taken from
+ * a single counter under a store-wide lock, so a larger ticket always belongs
+ * to a command that took it later. No clock decides this order.
+ */
+export type Ticket = number & { readonly __ticket: unique symbol };
+
 export interface ThreadCapture {
   schema: typeof THREAD_CAPTURE_SCHEMA;
   channel: { id: string };
@@ -23,11 +30,13 @@ export interface ThreadCapture {
   capturedAt: string;
   checkedAt: string;
   capturedBy: string;
+  /** The ticket the capture command took before it read Slack. */
+  ticket: Ticket;
   status: ReadStatus;
   pages: PageStatus[];
   messages: CapturedMessage[];
   mentions: Mention[];
-  /** Hash of everything but the times and the actor: equal hash, same content. */
+  /** Hash of everything but the times, the actor and the ticket: equal hash, same content. */
   contentHash: string;
 }
 
@@ -49,6 +58,7 @@ export function buildCapture(args: {
   read: Extract<ThreadRead, { kind: "read" }>;
   project: string;
   capturedBy: string;
+  ticket: Ticket;
   now: Date;
   identifierPatterns: readonly IdentifierPattern[];
 }): ThreadCapture {
@@ -68,6 +78,7 @@ export function buildCapture(args: {
     capturedAt: at,
     checkedAt: at,
     capturedBy: args.capturedBy,
+    ticket: args.ticket,
     status: read.status,
     pages: read.pages,
     messages: read.messages,
@@ -78,14 +89,19 @@ export function buildCapture(args: {
 
 function isCapture(v: unknown): v is ThreadCapture {
   return isRecord(v) && v.schema === THREAD_CAPTURE_SCHEMA && typeof v.contentHash === "string" &&
-    isRecord(v.status) && typeof v.capturedAt === "string";
+    isRecord(v.status) && typeof v.capturedAt === "string" && isTicketValue(v.ticket);
 }
 
 export function loadCapture(channel: string, threadTs: string): ThreadCapture | undefined {
   return readJsonFile(threadCaptureFile(channel, threadTs), isCapture);
 }
 
-export type SaveOutcome = "created" | "updated" | "unchanged" | "kept-complete" | "forgotten";
+/**
+ * - `forgotten`: the thread was forgotten after this capture took its ticket.
+ * - `superseded`: a capture with a later ticket is already stored.
+ * - `kept-complete`: this read was partial and a complete one is stored.
+ */
+export type SaveOutcome = "created" | "updated" | "unchanged" | "kept-complete" | "forgotten" | "superseded";
 
 export interface SaveResult {
   outcome: SaveOutcome;
@@ -93,138 +109,184 @@ export interface SaveResult {
   previous?: ThreadCapture;
 }
 
-/** Who this process is when it takes a thread's lock, and how to see whether another holder still runs. */
-export interface ThreadLockDeps {
+/** Who this process is when it takes a store lock, and how to see whether another holder still runs. */
+export interface LockDeps {
   self: Holder;
   ps: (pid: number) => PsResult;
 }
 
-export type ThreadLocked<T> = { kind: "ran"; value: T } | { kind: "held"; message: string };
+export type Locked<T> = { kind: "ran"; value: T } | { kind: "held"; message: string };
 
 const LOCK_WAIT_MS = 2_000;
 const LOCK_POLL_MS = 25;
 
-function realThreadLockDeps(): ThreadLockDeps {
+function realLockDeps(): LockDeps {
   return { self: { pid: process.pid, startMs: selfStartMs() }, ps: realPs };
 }
 
+/** How a lock's answers name what it guards. */
+interface LockSubject {
+  /** Who stopped while holding it, e.g. "a previous capture of C…/…". */
+  stopped: string;
+  /** Why it is busy now. */
+  busy: string;
+}
+
 /** Why the lock cannot be taken now, or undefined while its holder may still release it. */
-function deadOrOrphaned(lock: string, thread: string, ps: ThreadLockDeps["ps"]): string | undefined {
+function deadOrOrphaned(lock: string, subject: LockSubject, ps: LockDeps["ps"]): string | undefined {
   const found = readLock(lock);
   if (found.kind === "missing") return undefined;
   const gone = found.kind === "held" ? holderGone(ps, found.holder) : "it names no holder";
   if (!gone) return undefined;
-  return `a previous capture of ${thread} stopped while holding ${lock} (${gone}); remove it if no pmk knowledge command runs, then run this again`;
+  return `${subject.stopped} stopped while holding ${lock} (${gone}); remove it if no pmk knowledge command runs, then run this again`;
 }
 
 /**
- * Hold `<capture>.lock` for one read-compare-write of a thread's files, so two
- * processes capturing or forgetting the same thread take turns. Held for
- * milliseconds; the Slack read happens outside it. A lock is never taken over:
- * one whose holder is gone blocks this thread until the operator removes it.
+ * Hold `lock` for one read-compare-write, so processes take turns. Held for
+ * milliseconds; Slack reads happen outside it. A lock is never taken over:
+ * one whose holder is gone blocks until the operator removes it.
  */
-function withThreadLock<T>(file: string, d: ThreadLockDeps, fn: () => T): ThreadLocked<T> {
-  const lock = `${file}.lock`;
-  const thread = `${path.basename(path.dirname(file))}/${path.basename(file, ".json")}`;
+function withLock<T>(lock: string, subject: LockSubject, d: LockDeps, fn: () => Locked<T>): Locked<T> {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (let first = true; !createOwnedLock(lock, d.self); first = false) {
     const timedOut = Date.now() >= deadline;
     if (first || timedOut) {
-      const dead = deadOrOrphaned(lock, thread, d.ps);
+      const dead = deadOrOrphaned(lock, subject, d.ps);
       if (dead) return { kind: "held", message: dead };
     }
-    if (timedOut) {
-      return { kind: "held", message: `${thread} is being captured or forgotten by another pmk knowledge command; run this again when it finishes` };
-    }
+    if (timedOut) return { kind: "held", message: `${subject.busy}; run this again when it finishes` };
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
   }
   try {
-    return { kind: "ran", value: fn() };
+    return fn();
   } finally {
     releaseOwnedLock(lock, d.self);
   }
 }
 
-/**
- * How many times the thread was forgotten. Changed only under the thread's
- * lock; a capture saves only if it is unchanged since its read began.
- */
-function generationFile(file: string): string {
-  return file.replace(/\.json$/, ".generation");
+function withThreadLock<T>(file: string, d: LockDeps, fn: () => Locked<T>): Locked<T> {
+  const thread = `${path.basename(path.dirname(file))}/${path.basename(file, ".json")}`;
+  return withLock(`${file}.lock`, {
+    stopped: `a previous capture of ${thread}`,
+    busy: `${thread} is being captured or forgotten by another pmk knowledge command`,
+  }, d, fn);
 }
 
-function generationAt(file: string): number {
-  const at = generationFile(file);
+function isTicketValue(v: unknown): v is Ticket {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+
+/** The number `key` holds in `file`, 0 when the file does not exist; a damaged file stops the command. */
+function readCounter(file: string, key: string, fix: string): Ticket {
   let text: string;
   try {
-    text = fs.readFileSync(at, "utf8");
+    text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0 as Ticket;
     throw err;
   }
   let value: unknown;
   try {
-    value = (JSON.parse(text) as { generation?: unknown }).generation;
+    value = (JSON.parse(text) as Record<string, unknown>)?.[key];
   } catch {
     value = undefined;
   }
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${at} is damaged; remove it if no pmk knowledge command runs, then forget this thread again`);
-  }
+  if (!isTicketValue(value)) throw new Error(`${file} is damaged; ${fix}`);
   return value;
 }
 
-/** Read before a capture reads Slack; pass it to saveCapture. */
-export function captureGeneration(channel: string, threadTs: string): number {
-  return generationAt(threadCaptureFile(channel, threadTs));
+export function ticketFile(): string {
+  return path.join(threadsRoot(), "tickets.json");
 }
 
 /**
- * Converges on the newest complete reading: same content keeps the first
- * capture time and moves only `checkedAt`; a partial read never replaces a
- * complete one; a read that began before the thread was forgotten
- * (`generation` no longer current) is dropped. Written atomically under the
- * thread's lock.
+ * The next ticket. Every capture takes one before it reads Slack; every
+ * forget takes one under the thread's lock.
  */
-export function saveCapture(
-  next: ThreadCapture,
-  generation: number,
-  lock: ThreadLockDeps = realThreadLockDeps(),
-): ThreadLocked<SaveResult> {
+export function takeTicket(d: LockDeps = realLockDeps()): Locked<Ticket> {
+  const file = ticketFile();
+  return withLock(`${file}.lock`, {
+    stopped: "a previous pmk knowledge command",
+    busy: "another pmk knowledge command is taking a ticket",
+  }, d, () => {
+    const last = readCounter(file, "last", "it must hold the last ticket handed out; stop every pmk knowledge command and restore it from a backup");
+    const next = (last + 1) as Ticket;
+    writeJsonFile(file, { last: next }, { mode: 0o600 });
+    return { kind: "ran", value: next };
+  });
+}
+
+function forgottenFile(file: string): string {
+  return file.replace(/\.json$/, ".forgotten");
+}
+
+/** Written by forget in builds before tickets; its presence means the thread was forgotten. */
+function legacyGenerationFile(file: string): string {
+  return file.replace(/\.json$/, ".generation");
+}
+
+function forgetUnderLock(file: string, d: LockDeps): Locked<Ticket> {
+  const ticket = takeTicket(d);
+  if (ticket.kind === "held") return ticket;
+  writeJsonFile(forgottenFile(file), { forgottenAt: ticket.value }, { mode: 0o600 });
+  fs.rmSync(legacyGenerationFile(file), { force: true });
+  return ticket;
+}
+
+/** The ticket of the thread's last forget, 0 if never; a forget from before tickets counts as one now. */
+function forgottenAt(file: string, d: LockDeps): Locked<Ticket> {
+  if (fs.existsSync(legacyGenerationFile(file))) return forgetUnderLock(file, d);
+  const at = readCounter(forgottenFile(file), "forgottenAt", "remove it if no pmk knowledge command runs, then forget this thread again");
+  return { kind: "ran", value: at };
+}
+
+/**
+ * Converges on the read with the latest ticket: a capture is dropped when the
+ * thread was forgotten after its ticket, or a capture with a later ticket is
+ * stored; a partial read never replaces a complete one; same content keeps
+ * the first capture time and moves only `checkedAt`. Written atomically under
+ * the thread's lock.
+ */
+export function saveCapture(next: ThreadCapture, lock: LockDeps = realLockDeps()): Locked<SaveResult> {
   const file = threadCaptureFile(next.channel.id, next.threadTs);
-  return withThreadLock(file, lock, (): SaveResult => {
-    if (generationAt(file) !== generation) return { outcome: "forgotten", file };
+  return withThreadLock(file, lock, (): Locked<SaveResult> => {
+    const forgot = forgottenAt(file, lock);
+    if (forgot.kind === "held") return forgot;
+    const done = (r: SaveResult): Locked<SaveResult> => ({ kind: "ran", value: r });
+    if (forgot.value > next.ticket) return done({ outcome: "forgotten", file });
     const previous = loadCapture(next.channel.id, next.threadTs);
+    if (previous && previous.ticket > next.ticket) return done({ outcome: "superseded", file, previous });
     if (previous && previous.status.state === "complete" && next.status.state !== "complete") {
-      return { outcome: "kept-complete", file, previous };
+      return done({ outcome: "kept-complete", file, previous });
     }
     if (previous?.contentHash === next.contentHash) {
       writeJsonFile(file, { ...next, capturedAt: previous.capturedAt, capturedBy: previous.capturedBy }, { mode: 0o600 });
-      return { outcome: "unchanged", file, previous };
+      return done({ outcome: "unchanged", file, previous });
     }
     writeJsonFile(file, next, { mode: 0o600 });
-    return previous ? { outcome: "updated", file, previous } : { outcome: "created", file };
+    return done(previous ? { outcome: "updated", file, previous } : { outcome: "created", file });
   });
 }
 
 /**
- * Advance the thread's generation, so a capture already reading it does not
- * write it back, then delete the capture. The value is the file it removed,
- * or undefined when there was none.
+ * Record the forget at a new ticket, so no capture that took its ticket
+ * earlier writes the thread back, then delete the capture. The value is the
+ * file it removed, or undefined when there was none.
  */
 export function forgetCapture(
   channel: string,
   threadTs: string,
-  lock: ThreadLockDeps = realThreadLockDeps(),
-): ThreadLocked<string | undefined> {
+  lock: LockDeps = realLockDeps(),
+): Locked<string | undefined> {
   const file = threadCaptureFile(channel, threadTs);
-  return withThreadLock(file, lock, () => {
-    writeJsonFile(generationFile(file), { generation: generationAt(file) + 1 }, { mode: 0o600 });
+  return withThreadLock(file, lock, (): Locked<string | undefined> => {
+    const forgot = forgetUnderLock(file, lock);
+    if (forgot.kind === "held") return forgot;
     try {
       fs.unlinkSync(file);
-      return file;
+      return { kind: "ran", value: file };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "ran", value: undefined };
       throw err;
     }
   });

@@ -217,6 +217,64 @@ describe("knowledge forget", () => {
   });
 });
 
+/** A client from `opts` that runs `during` once, just before Slack answers its first replies read. */
+function pauseFirstRead(during: () => Promise<unknown>, opts: FakeSlackOptions = {}): KnowledgeOpsDeps {
+  const base = deps(opts);
+  let ran = false;
+  const replies = base.d.client.conversations.replies;
+  const client = {
+    ...base.d.client,
+    conversations: {
+      ...base.d.client.conversations,
+      replies: async (a: Parameters<typeof replies>[0]) => {
+        if (!ran) {
+          ran = true;
+          await during();
+        }
+        return replies(a);
+      },
+    },
+  };
+  return { ...base.d, client };
+}
+
+describe("knowledge capture against a newer command", () => {
+  const listed = { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] };
+  const captureFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
+  const BARE_REPLY_LINK = "https://acme.slack.com/archives/C0123ABCD/p1700000001000001";
+
+  it("a reply link whose parent is forgotten while Slack names the parent does not bring the thread back", async () => {
+    writeConfig(listed);
+    await captureLinks(deps().d, [LINK]);
+    let forgot: Awaited<ReturnType<typeof forgetLink>> | undefined;
+    const d = pauseFirstRead(async () => {
+      forgot = await forgetLink(deps().d, LINK);
+    });
+    const out = await captureLinks(d, [BARE_REPLY_LINK]);
+    assert.match(forgot?.text ?? "", /^forgot /);
+    assert.equal(fs.existsSync(captureFile()), false, JSON.stringify(out.lines));
+    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten after this capture started`]);
+    assert.equal(out.failed, 1);
+  });
+
+  it("an older read finishing last does not replace a newer read already stored", async () => {
+    writeConfig(listed);
+    const before = [{ ...incident[0], reply_count: 1 }, incident[1]];
+    const correction = { ts: "1700000003.000003", thread_ts: PARENT, user: "U0BOB0001", text: "correction: the region list was wrong too" };
+    const after = [{ ...incident[0], reply_count: 2 }, incident[1], correction];
+    let newer: Awaited<ReturnType<typeof captureLinks>> | undefined;
+    const older = pauseFirstRead(async () => {
+      newer = await captureLinks(deps({ threads: { [`C0123ABCD:${PARENT}`]: after } }).d, [LINK]);
+    }, { threads: { [`C0123ABCD:${PARENT}`]: before } });
+    const out = await captureLinks(older, [LINK]);
+    assert.deepEqual(newer?.lines, [`captured C0123ABCD/${PARENT}: 3 messages, complete`]);
+    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: a newer read is already stored (3 messages, complete)`]);
+    assert.equal(out.failed, 1);
+    const stored = JSON.parse(fs.readFileSync(captureFile(), "utf8"));
+    assert.deepEqual(stored.messages.map((m: { ts: string }) => m.ts), [PARENT, incident[1].ts, correction.ts]);
+  });
+});
+
 describe("knowledge capture racing forget", () => {
   it("a capture still reading when the thread is forgotten does not bring it back", async () => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
@@ -232,7 +290,7 @@ describe("knowledge capture racing forget", () => {
       },
     });
     const out = await captureLinks(d, [LINK]);
-    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten while it was being read`]);
+    assert.deepEqual(out.lines, [`not saved C0123ABCD/${PARENT}: forgotten after this capture started`]);
     assert.equal(fs.existsSync(path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`)), false);
   });
 });
@@ -310,32 +368,11 @@ describe("link files", () => {
 describe("knowledge capture and forget under a moving clock", () => {
   const captureFile = () => path.join(home.dir(), ".pmk", "knowledge", "threads", "C0123ABCD", `${PARENT}.json`);
 
-  /** A client that runs `during` once, just before Slack answers the first replies read. */
-  function forgetDuringRead(during: () => Promise<unknown>) {
-    const base = deps();
-    let ran = false;
-    const replies = base.d.client.conversations.replies;
-    const client = {
-      ...base.d.client,
-      conversations: {
-        ...base.d.client.conversations,
-        replies: async (a: Parameters<typeof replies>[0]) => {
-          if (!ran) {
-            ran = true;
-            await during();
-          }
-          return replies(a);
-        },
-      },
-    };
-    return { ...base.d, client };
-  }
-
   it("a forget while the clock reads earlier than the capture's start still keeps the thread forgotten", async (t) => {
     writeConfig({ threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] });
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-06T09:00:00.000Z") });
     await captureLinks(deps().d, [LINK]);
-    const d = forgetDuringRead(async () => {
+    const d = pauseFirstRead(async () => {
       t.mock.timers.setTime(Date.parse("2026-12-06T08:00:00.000Z"));
       await forgetLink(deps().d, LINK);
     });
