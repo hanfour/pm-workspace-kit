@@ -8,17 +8,32 @@
  * review.sh (diff is local base...HEAD; HEAD must be the PR head).
  */
 import type { PkbStatus } from "../adapters/mra";
-import { execFileSync } from "node:child_process";
+import { execInGroup } from "../adapters/process-group";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { reviewWorkspaceDir } from "./config";
 
-function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
-  return execFileSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
-    env: env ?? process.env,
-  }).toString().trim();
+/** clone and fetch talk to GitHub; a stalled connection must not hold a run forever. */
+const GIT_NETWORK_TIMEOUT_MS = 5 * 60 * 1000;
+/** Every other git call here is local. */
+const GIT_LOCAL_TIMEOUT_MS = 60 * 1000;
+
+/**
+ * Async on purpose: a synchronous git call blocks the event loop, so neither
+ * the shutdown deadline nor a signal handler could run while it waits. The
+ * run's abort signal and the timeout stop git and whatever it started.
+ */
+async function git(
+  cwd: string,
+  args: string[],
+  opts: { signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): Promise<string> {
+  const out = await execInGroup("git", args, {
+    cwd, env: opts.env ?? process.env, signal: opts.signal,
+    timeoutMs: opts.timeoutMs ?? GIT_LOCAL_TIMEOUT_MS,
+  });
+  return out.trim();
 }
 
 /** PR-controlled metadata must never redirect filesystem operations outside the clone. */
@@ -63,9 +78,9 @@ export function pkbNeedsBuild(status: PkbStatus | undefined): boolean {
  * which had flipped to one without access to the private repo.)
  */
 /** True if `ref` resolves to a commit in the repo at `cwd` (quiet, no throw to caller). */
-function revParseOk(cwd: string, ref: string): boolean {
+async function revParseOk(cwd: string, ref: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    await git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { signal });
     return true;
   } catch {
     return false;
@@ -140,8 +155,8 @@ export function removeReviewRunDir(runDir: string): void {
  * How old a leftover run workspace must be before startup removes it.
  *
  * Far beyond any review child's lifetime on purpose. The directory's age says
- * when the run started, not whether its mra has exited: the clone has no
- * timeout, the review timeout lives in the gateway process, and a child that
+ * when the run started, not whether its mra has exited: the clone and review
+ * timeouts live in the gateway process, and a child that
  * outlives a crashed gateway can keep working well past the 45 minutes after
  * which its claim is released. Deleting a checkout under it would corrupt a
  * review; a leftover costs only disk, so this waits a day.
@@ -197,25 +212,28 @@ export async function prepareReviewClone(args: {
   slug: string; pr: number; expectedHeadSha: string; baseRef: string;
   /** Pinned token for git clone/fetch auth (via http.extraheader). Undefined → ambient git creds. */
   ghToken?: string;
+  /** The run's abort signal: a shutdown stops whatever git call is running. */
+  signal?: AbortSignal;
 }): Promise<{ ok: true; cloneDir: string; baseRef: string } | { ok: false; reason: string }> {
   const cloneDir = path.join(args.reviewWorkspace, args.project);
   // Authenticate clone+fetch with the pinned token so they don't depend on the
   // host's active gh account (git's credential helper otherwise uses it).
   const env = gitAuthEnv(args.ghToken);
+  const { signal } = args;
   try {
     // Normalise SSH→HTTPS so the pinned-token extraheader can authenticate the
     // clone regardless of the main clone's remote protocol (most OneAD repos
     // are SSH, which the launchd gateway can't auth).
-    const originUrl = toHttpsGithub(git(args.mainClone, ["remote", "get-url", "origin"]));
+    const originUrl = toHttpsGithub(await git(args.mainClone, ["remote", "get-url", "origin"], { signal }));
     if (!fs.existsSync(cloneDir)) {
       // --reference shares the object store with the main clone (cheap). Per Task 0
       // spike: switch to a plain `git clone <originUrl> <cloneDir>` if --reference is unsafe.
-      execFileSync("git", ["clone", "--reference", args.mainClone, originUrl, cloneDir],
-        { stdio: ["ignore", "pipe", "pipe"], env });
+      await git(args.mainClone, ["clone", "--reference", args.mainClone, originUrl, cloneDir],
+        { signal, env, timeoutMs: GIT_NETWORK_TIMEOUT_MS });
     }
-    git(cloneDir, ["fetch", "origin", `pull/${args.pr}/head`], env);
-    git(cloneDir, ["checkout", "--detach", "FETCH_HEAD"]);
-    const head = git(cloneDir, ["rev-parse", "HEAD"]);
+    await git(cloneDir, ["fetch", "origin", `pull/${args.pr}/head`], { signal, env, timeoutMs: GIT_NETWORK_TIMEOUT_MS });
+    await git(cloneDir, ["checkout", "--detach", "FETCH_HEAD"], { signal });
+    const head = await git(cloneDir, ["rev-parse", "HEAD"], { signal });
     if (head !== args.expectedHeadSha) {
       return { ok: false, reason: `head-mismatch: local ${head.slice(0, 8)} != pr ${args.expectedHeadSha.slice(0, 8)}` };
     }
@@ -232,13 +250,13 @@ export async function prepareReviewClone(args: {
     // revision — resolve to origin/<base>. If neither resolves, skip this
     // pre-check and let mra compute the diff itself (it does its own base
     // resolution). Live-found 2026-06-23 (finance-system-ui base=FIN-dev).
-    const base = revParseOk(cloneDir, args.baseRef)
+    const base = (await revParseOk(cloneDir, args.baseRef, signal))
       ? args.baseRef
-      : revParseOk(cloneDir, `origin/${args.baseRef}`)
+      : (await revParseOk(cloneDir, `origin/${args.baseRef}`, signal))
         ? `origin/${args.baseRef}`
         : undefined;
     if (base) {
-      const diff = git(cloneDir, ["diff", `${base}...HEAD`, "--name-only"]);
+      const diff = await git(cloneDir, ["diff", `${base}...HEAD`, "--name-only"], { signal });
       if (!diff.trim()) return { ok: false, reason: "empty-diff" };
     }
     return { ok: true, cloneDir, baseRef: args.baseRef };

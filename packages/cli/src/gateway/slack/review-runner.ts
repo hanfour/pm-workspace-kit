@@ -435,6 +435,7 @@ export class ReviewRunner {
         expectedHeadSha: head.sha,
         baseRef: head.baseRef,
         ghToken: ctx.token, // pin git clone/fetch auth (stable vs active gh)
+        signal: controller.signal,
       });
       if (!prep.ok) {
         await skip(
