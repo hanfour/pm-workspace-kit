@@ -13,7 +13,33 @@ import type { PrintResult } from "../src/gateway/launchctl";
  * `launchctl bootout X && launchctl bootstrap Y` took the service down twice:
  * bootout returns while the job is still unloading, so the bootstrap fails.
  */
-const RAW_SEQUENCE = /launchctl bootout[^\n]*(&&|;)[^\n]*launchctl bootstrap/;
+const BOOTOUT = /launchctl\s+bootout\b/g;
+const BOOTSTRAP = /launchctl\s+bootstrap\b/;
+const WAIT = /launchctl\s+print\b/;
+const MAX_BLOCK_BREAKS = 3;
+
+/**
+ * Every bootout followed, in the same command block, by a bootstrap with no
+ * `launchctl print` wait between them: shell continuations are joined first,
+ * and adjacent lines or a `;`/`&&` chain count the same.
+ */
+function rawSequences(text: string): string[] {
+  const joined = text.replace(/\\\r?\n/g, " ");
+  const hits: string[] = [];
+  for (const m of joined.matchAll(BOOTOUT)) {
+    const rest = joined.slice(m.index + m[0].length);
+    const next = BOOTSTRAP.exec(rest);
+    if (next === null) continue;
+    const between = rest.slice(0, next.index);
+    // One command block: no blank line and at most three line breaks apart.
+    // Separate paragraphs (stop here, restart there) are not a sequence.
+    if (/\n[ \t]*\n/.test(between) || (between.match(/\n/g)?.length ?? 0) > MAX_BLOCK_BREAKS) continue;
+    if (WAIT.test(between)) continue;
+    const end = m.index + m[0].length + next.index + next[0].length;
+    hits.push(joined.slice(m.index, end).replace(/\s+/g, " "));
+  }
+  return hits;
+}
 
 const PLIST = "/Users/x/Library/LaunchAgents/com.pmk.gateway.plist";
 const loadedText = [
@@ -36,8 +62,28 @@ const PRINTS: Record<string, PrintResult> = {
 };
 
 function assertNoRawSequence(lines: readonly string[], where: string): void {
-  for (const line of lines) assert.doesNotMatch(line, RAW_SEQUENCE, `${where}: ${line}`);
+  assert.deepEqual(rawSequences(lines.join("\n")), [], where);
 }
+
+describe("the raw-sequence detector", () => {
+  const caught = {
+    "one line with &&": "launchctl bootout gui/501/x && launchctl bootstrap gui/501 /p",
+    "one line with ;": "launchctl bootout gui/501/x; launchctl bootstrap gui/501 /p",
+    "shell continuation": "launchctl bootout gui/501/x && \\\n  launchctl bootstrap gui/501 /p",
+    "adjacent lines": "launchctl bootout gui/501/x\nlaunchctl bootstrap gui/501 /p",
+    "extra spaces": "launchctl   bootout gui/501/x\nlaunchctl\tbootstrap gui/501 /p",
+  };
+  for (const [name, text] of Object.entries(caught)) {
+    it(`catches ${name}`, () => assert.equal(rawSequences(text).length, 1));
+  }
+  it("passes two separate paragraphs", () => {
+    assert.deepEqual(rawSequences("stop runs launchctl bootout.\n\nrestart runs launchctl bootstrap."), []);
+  });
+  it("passes a bootout, a print wait, then a bootstrap", () => {
+    const text = "launchctl bootout gui/501/x\nwhile launchctl print gui/501/x >/dev/null 2>&1; do sleep 1; done\nlaunchctl bootstrap gui/501 /p";
+    assert.deepEqual(rawSequences(text), []);
+  });
+});
 
 describe("install-service: how to make launchd run the new plist", () => {
   for (const [name, printed] of Object.entries(PRINTS)) {
@@ -107,7 +153,7 @@ describe("activate: a LaunchAgent that does not run current", () => {
   });
 });
 
-describe("no source or doc gives the raw bootout-then-bootstrap sequence on one line", () => {
+describe("no source or doc gives bootout then bootstrap without a wait", () => {
   const repo = path.resolve(__dirname, "..", "..", "..");
 
   function files(dir: string, ext: string): string[] {
@@ -125,9 +171,7 @@ describe("no source or doc gives the raw bootout-then-bootstrap sequence on one 
       ...files(path.join(repo, "docs", "superpowers"), ".md"),
     ];
     const hits = targets.flatMap((file) =>
-      fs.readFileSync(file, "utf8").split("\n")
-        .filter((line) => RAW_SEQUENCE.test(line))
-        .map((line) => `${path.relative(repo, file)}: ${line.trim()}`),
+      rawSequences(fs.readFileSync(file, "utf8")).map((hit) => `${path.relative(repo, file)}: ${hit}`),
     );
     assert.deepEqual(hits, []);
   });

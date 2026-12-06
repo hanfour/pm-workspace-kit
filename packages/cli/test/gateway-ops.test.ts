@@ -8,6 +8,8 @@ import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy
 import { stopCmdImpl, type OpsDeps } from "../src/commands/gateway/ops";
 import { restartCmdImpl, type RestartDeps } from "../src/commands/gateway/ops";
 import { writeRunState } from "../src/gateway/run-state";
+import { buildPlist } from "../src/commands/gateway/service";
+import { currentEntry } from "../src/gateway/deploy/paths";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -86,16 +88,39 @@ describe("gateway status (persisted)", () => {
     assert.deepEqual(d.release, { running: null, current: "0.46.0-abcdef0" });
   });
 
-  it("the process runs another release than current: both are shown, with the command that finishes the switch", () => {
+  const installPlist = (entry: string) => {
+    const dir = path.join(tmp, "Library", "LaunchAgents");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "com.pmk.gateway.plist"), buildPlist({ nodePath: "/usr/bin/node", distEntry: entry, home: tmp, workingDir: tmp }));
+  };
+
+  // activate <current> returns already-current without restarting, so it
+  // cannot finish this switch. What does depends on what the LaunchAgent runs.
+  it("runs another release, LaunchAgent runs current: restart is the fix", () => {
     deployed("0.46.0-abcdef0");
+    installPlist(currentEntry(releasesRoot()));
     writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.45.0-1234567" });
     heartbeatNow();
     const r = buildStatusReport(Date.now());
     assert.match(r.text, /running release: 0\.45\.0-1234567/);
-    const warnings = r.text.split("\n").filter((l) => l.includes("pmk gateway activate"));
+    const warnings = r.text.split("\n").filter((l) => l.includes("not current"));
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /0\.45\.0-1234567.*current 0\.46\.0-abcdef0.*pmk gateway activate 0\.46\.0-abcdef0/);
+    assert.match(warnings[0], /0\.45\.0-1234567.*current 0\.46\.0-abcdef0.*pmk gateway restart/);
+    assert.doesNotMatch(r.text, /pmk gateway activate|install-service/);
   });
+
+  for (const [name, entry] of [["another tree", "/old/tree/dist/index.js"], ["no plist", undefined]] as const) {
+    it(`runs another release, LaunchAgent does not run current (${name}): migrate, not restart`, () => {
+      deployed("0.46.0-abcdef0");
+      if (entry !== undefined) installPlist(entry);
+      writeRunState({ pid: process.pid, startedAt: 1, phase: "ready", supervised: "launchd", release: "0.45.0-1234567" });
+      heartbeatNow();
+      const r = buildStatusReport(Date.now());
+      assert.match(r.text, /LaunchAgent does not run releases\/current/);
+      assert.match(r.text, /install-service --force/);
+      assert.doesNotMatch(r.text, /pmk gateway restart|pmk gateway activate/);
+    });
+  }
 
   it("the process runs current: no warning", () => {
     deployed("0.46.0-abcdef0");
