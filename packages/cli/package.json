@@ -27,7 +27,8 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "typecheck:test": "tsc -p tsconfig.test.json",
-    "test": "npm run typecheck:test && node --import tsx --test test/*.test.ts"
+    "test": "npm run typecheck:test && node --import ./test/helpers/safe-home.mjs --import tsx --test test/*.test.ts",
+    "test:file": "node --import ./test/helpers/safe-home.mjs --import tsx --test"
   },
   "dependencies": {
     "@clack/prompts": "^0.7.0",

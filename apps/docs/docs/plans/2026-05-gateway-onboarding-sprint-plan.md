@@ -24,7 +24,7 @@ PRD: [PRD-2026-0006](../prds/2026-05-gateway-onboarding-prd)。
 ## Conventions
 
 - TDD：寫失敗 test → 跑（FAIL）→ 最小 impl → 跑（PASS）→ commit。
-- 單檔測試：`cd packages/cli && node --import tsx --test test/<file>.test.ts`。
+- 單檔測試：`cd packages/cli && npm run test:file -- test/<file>.test.ts`。
 - 全套：`npm --workspace packages/cli test`。
 - Commit 格式：`<type>(<scope>): <description>`，無 Co-Authored-By。
 - 每個 commit 後測試必須綠。

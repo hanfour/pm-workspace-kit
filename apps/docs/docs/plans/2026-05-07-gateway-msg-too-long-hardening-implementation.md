@@ -6,7 +6,7 @@
 
 **Architecture:** Layered defense in `packages/cli/src/gateway/`. (1) New helpers in `messaging.ts` for write-time content caps and last-resort pruning. (2) Provider-level typed error in `claude-agent.ts`. (3) Reordering + retry wrapper around the two LLM call sites in `slack/index.ts`. (4) Three new event-types feed `pmk gateway audit`'s new `Context safety` section.
 
-**Tech Stack:** TypeScript, `node:test` runner via `tsx`, `@anthropic-ai/claude-agent-sdk`, `@slack/socket-mode` + `@slack/web-api`. Tests under `packages/cli/test/<area>.test.ts`. Run all: `npm --workspace packages/cli test`. Single file: `node --import tsx --test test/<file>.test.ts` (run from `packages/cli/`).
+**Tech Stack:** TypeScript, `node:test` runner via `tsx`, `@anthropic-ai/claude-agent-sdk`, `@slack/socket-mode` + `@slack/web-api`. Tests under `packages/cli/test/<area>.test.ts`. Run all: `npm --workspace packages/cli test`. Single file: `npm run test:file -- test/<file>.test.ts` (run from `packages/cli/`).
 
 **Source spec:** `apps/docs/docs/plans/2026-05-07-gateway-msg-too-long-hardening.md` (commit 6773eae).
 

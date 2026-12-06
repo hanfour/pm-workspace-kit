@@ -10,6 +10,7 @@ import {
   createDraftPullRequest as createDraftPullRequestImpl,
   getDefaultBranch as getDefaultBranchImpl,
 } from "../../adapters/github";
+import { homeDir } from "../../home";
 
 export interface AutoFixGithub {
   cloneRepository: typeof cloneRepositoryImpl;
@@ -151,7 +152,7 @@ export function findCodexBinary(): string | undefined {
   } catch {
     /* probe common user-level installs below */
   }
-  const home = os.homedir();
+  const home = homeDir();
   return [
     path.join(home, ".volta", "bin", "codex"),
     path.join(home, ".local", "bin", "codex"),

@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Test runner: `cd packages/cli && npm test` (= `npm run typecheck:test && node --import tsx --test test/*.test.ts`). Single file: `node --import tsx --test test/<file>.test.ts`.
+- Test runner: `cd packages/cli && npm test` (= `npm run typecheck:test && node --import ./test/helpers/safe-home.mjs --import tsx --test test/*.test.ts`). Single file: `npm run test:file -- test/<file>.test.ts`.
 - Immutability: never mutate; spread new objects.
 - Save reaction = 📚 = Slack reaction name `"books"` (NOT ✅ — ✅ stays for pending-atom approval).
 - Atom content that becomes ground truth MUST be `redactSecrets`-ed and injection-scanned before save.
@@ -94,7 +94,7 @@ describe("knowledge atom permalink + flagged + dedup", () => {
 });
 ```
 
-- [ ] **Step 2: Run → FAIL** — `node --import tsx --test test/knowledge-atom-fields.test.ts` (fails: `findAtomByThreadKey` not exported; permalink/flagged not round-tripped; old framing).
+- [ ] **Step 2: Run → FAIL** — `npm run test:file -- test/knowledge-atom-fields.test.ts` (fails: `findAtomByThreadKey` not exported; permalink/flagged not round-tripped; old framing).
 
 - [ ] **Step 3: Implement.** In `knowledge.ts`:
   1. Add to `KnowledgeAtom.source`: `permalink?: string;` and top-level `flagged?: boolean;` (place beside `expiresAt?`).
@@ -133,7 +133,7 @@ export function findAtomByThreadKey(threadKey: string): KnowledgeAtom | undefine
   ].join("\n");
 ```
 
-- [ ] **Step 4: Run → PASS** — `node --import tsx --test test/knowledge-atom-fields.test.ts`.
+- [ ] **Step 4: Run → PASS** — `npm run test:file -- test/knowledge-atom-fields.test.ts`.
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "feat(knowledge): atom permalink+flagged fields, atomic save, threadKey dedup, injection-safe framing"`
 
 ---
@@ -654,7 +654,7 @@ describe("AudioCoordinator.fromApproval", () => {
 
   Note: `this.reply` and `this.update` already exist; `config.admins` is on `GatewayConfig`. If `postEphemeral` isn't in the existing `web` typing usage, call it as shown (the WebClient supports it).
 
-- [ ] **Step 4: Run → PASS** — `node --import tsx --test test/audio-from-approval.test.ts test/audio-coordinator.test.ts`. (Coordinator `run()` tests will fail to typecheck until callers pass `scope` — Task 7 updates the one production call site; in the coordinator's own tests add `scope: "general"` to any `run()` args.)
+- [ ] **Step 4: Run → PASS** — `npm run test:file -- test/audio-from-approval.test.ts test/audio-coordinator.test.ts`. (Coordinator `run()` tests will fail to typecheck until callers pass `scope` — Task 7 updates the one production call site; in the coordinator's own tests add `scope: "general"` to any `run()` args.)
 - [ ] **Step 5: Commit** — `git commit -am "feat(audio): coordinator writes atom-marker on summary + fromApproval saves approved atom (📚)"`
 
 ---
@@ -705,7 +705,7 @@ if (sweptMarkers > 0) log(`swept ${sweptMarkers} stale audio-atom marker(s) from
 
   Add the import: `import { sweepStaleAtomMarkers } from "./audio/atom-marker";`.
 
-- [ ] **Step 4: Dispatch test** — `test/audio-reaction-dispatch.test.ts`: construct the `SlackAdapter` (or call `handleReactionAdded` via a thin harness if already test-exposed); assert a `reaction:"books"` event on a bot message invokes `audio.fromApproval` (spy) and a non-`books` reaction does not. If `handleReactionAdded` isn't unit-reachable, assert instead at the `fromApproval` boundary (already covered by Task 6) and keep this as a typecheck-only wiring change. Run: `npm run typecheck` + `node --import tsx --test test/audio-reaction-dispatch.test.ts` (if created).
+- [ ] **Step 4: Dispatch test** — `test/audio-reaction-dispatch.test.ts`: construct the `SlackAdapter` (or call `handleReactionAdded` via a thin harness if already test-exposed); assert a `reaction:"books"` event on a bot message invokes `audio.fromApproval` (spy) and a non-`books` reaction does not. If `handleReactionAdded` isn't unit-reachable, assert instead at the `fromApproval` boundary (already covered by Task 6) and keep this as a typecheck-only wiring change. Run: `npm run typecheck` + `npm run test:file -- test/audio-reaction-dispatch.test.ts` (if created).
 
 - [ ] **Step 5: Run full build/typecheck** — `cd packages/cli && npm run typecheck && npm test`.
 - [ ] **Step 6: Commit** — `git commit -am "feat(gateway): route 📚 → audio.fromApproval, pass scope into audio run, sweep atom markers at startup"`

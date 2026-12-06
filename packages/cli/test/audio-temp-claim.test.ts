@@ -6,7 +6,8 @@ import * as path from "node:path";
 import { makeJobTempDir, sweepStaleAudioTemp } from "../src/gateway/audio/temp";
 import { claimAudio, releaseAudio, sweepStaleAudioClaims } from "../src/gateway/audio/claim";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 describe("audio temp + claim", () => {
   let tmp: string;
   beforeEach(() => {
@@ -15,7 +16,7 @@ describe("audio temp + claim", () => {
   });
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
-    if (ORIG) process.env.HOME = ORIG;
+    process.env.HOME = ORIG;
   });
 
   it("creates a 0700 job temp dir under ~/.pmk", () => {

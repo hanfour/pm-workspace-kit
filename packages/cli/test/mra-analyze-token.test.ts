@@ -13,7 +13,6 @@ describe("runMraAnalyze fetch token", () => {
   beforeEach(() => {
     oldEnv = {
       PATH: process.env.PATH,
-      HOME: process.env.HOME,
       MRA_GIT_FETCH_TOKEN: process.env.MRA_GIT_FETCH_TOKEN,
       PMK_SKIP_MRA_PROBE: process.env.PMK_SKIP_MRA_PROBE,
       MRA_ANALYZE_CAPTURE_PATH: process.env.MRA_ANALYZE_CAPTURE_PATH,

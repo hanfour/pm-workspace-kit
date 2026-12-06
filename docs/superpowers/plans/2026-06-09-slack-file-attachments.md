@@ -9,7 +9,7 @@
 **Tech Stack:** TypeScript (CommonJS build), `node:test` + `node:assert/strict`, `unpdf` (PDF, ESM via dynamic import), Anthropic SDK vision for images, the existing Slack adapter + free-chat-turn machinery.
 
 **Conventions (read before starting):**
-- Tests run with `npm run typecheck:test && node --import tsx --test test/<file>.test.ts` from `packages/cli/`. Full suite: `npm test` (from `packages/cli/`).
+- Tests run with `npm run typecheck:test && npm run test:file -- test/<file>.test.ts` from `packages/cli/`. Full suite: `npm test` (from `packages/cli/`).
 - All commits from repo root `/Users/hanfourhuang/pm-workspace-kit`.
 - Immutability: never mutate inputs; return new objects.
 - Tasks are dependency-ordered. Do them in order.
@@ -62,7 +62,7 @@ describe("attachment constants", () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-types.test.ts`
+Run: `npm run test:file -- test/attachments-types.test.ts`
 Expected: FAIL — cannot find module `../src/gateway/attachments/types`.
 
 - [ ] **Step 4: Write the implementation** — `packages/cli/src/gateway/attachments/types.ts`
@@ -129,7 +129,7 @@ export const IMAGE_MIMETYPES = new Set([
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-types.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-types.test.ts`
 Expected: PASS (1 test).
 
 - [ ] **Step 6: Commit**
@@ -228,7 +228,7 @@ describe("fetchSlackFile", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-download.test.ts`
+Run: `npm run test:file -- test/attachments-download.test.ts`
 Expected: FAIL — cannot find module `download`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/download.ts`
@@ -306,7 +306,7 @@ export async function fetchSlackFile(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-download.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-download.test.ts`
 Expected: PASS (5 tests).
 
 - [ ] **Step 5: Commit**
@@ -350,7 +350,7 @@ describe("categoryFor", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-registry.test.ts`
+Run: `npm run test:file -- test/attachments-registry.test.ts`
 Expected: FAIL — cannot find module `registry`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/registry.ts`
@@ -379,7 +379,7 @@ export function categoryFor(file: { mimetype?: string; filetype?: string }): Cat
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-registry.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-registry.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -431,7 +431,7 @@ describe("extractText", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-extractor-text.test.ts`
+Run: `npm run test:file -- test/attachments-extractor-text.test.ts`
 Expected: FAIL — cannot find module `text`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/extractors/text.ts`
@@ -462,7 +462,7 @@ export function cap(s: string): string {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-extractor-text.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-extractor-text.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -534,7 +534,7 @@ describe("extractPdf", () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-extractor-pdf.test.ts`
+Run: `npm run test:file -- test/attachments-extractor-pdf.test.ts`
 Expected: FAIL — cannot find module `pdf`.
 
 - [ ] **Step 4: Write the implementation** — `packages/cli/src/gateway/attachments/extractors/pdf.ts`
@@ -568,7 +568,7 @@ export async function extractPdf(buf: Buffer): Promise<ExtractResult> {
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-extractor-pdf.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-extractor-pdf.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -630,7 +630,7 @@ describe("extractImage", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-extractor-image.test.ts`
+Run: `npm run test:file -- test/attachments-extractor-image.test.ts`
 Expected: FAIL — cannot find module `image` AND `describeImage` not on `LlmProvider`.
 
 - [ ] **Step 3: Add `describeImage?` to `LlmProvider`** — in `packages/cli/src/llm/provider.ts`, inside the `LlmProvider` interface (after the `chat(...)` method):
@@ -718,7 +718,7 @@ export async function extractImage(
 
 - [ ] **Step 6: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-extractor-image.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-extractor-image.test.ts`
 Expected: PASS.
 
 - [ ] **Step 7: Commit**
@@ -774,7 +774,7 @@ describe("attachmentLogPath", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachment-log-path.test.ts`
+Run: `npm run test:file -- test/attachment-log-path.test.ts`
 Expected: FAIL — `attachmentLogPath` not exported.
 
 - [ ] **Step 3: Add the export** — in `packages/cli/src/gateway/session-store.ts`, near the other exported path helpers (`userCasesDir`/`channelCasesDir`):
@@ -798,7 +798,7 @@ export function attachmentLogPath(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachment-log-path.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachment-log-path.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -861,7 +861,7 @@ describe("attachment store", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-store.test.ts`
+Run: `npm run test:file -- test/attachments-store.test.ts`
 Expected: FAIL — cannot find module `store`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/store.ts`
@@ -925,7 +925,7 @@ export function appendAttachment(key: ThreadKey, att: ExtractedAttachment): void
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-store.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-store.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -979,7 +979,7 @@ describe("assembleFromEntries", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-assemble.test.ts`
+Run: `npm run test:file -- test/attachments-assemble.test.ts`
 Expected: FAIL — cannot find module `assemble`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/assemble.ts`
@@ -1032,7 +1032,7 @@ export function loadAttachmentContext(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-assemble.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-assemble.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1130,7 +1130,7 @@ describe("ingestAttachments", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/attachments-ingest.test.ts`
+Run: `npm run test:file -- test/attachments-ingest.test.ts`
 Expected: FAIL — cannot find module `ingest`.
 
 - [ ] **Step 3: Write the implementation** — `packages/cli/src/gateway/attachments/ingest.ts`
@@ -1222,7 +1222,7 @@ export function summarize(statuses: FileStatus[]): string {
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/attachments-ingest.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/attachments-ingest.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -1272,7 +1272,7 @@ Expected: FAIL — type `"attachment"` not assignable to `"seed" | "mra-result"`
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/events-attachment-kind.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/events-attachment-kind.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1330,7 +1330,7 @@ describe("chatWithContextRetry onBeforeRetry", () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/context-retry-hook.test.ts`
+Run: `npm run test:file -- test/context-retry-hook.test.ts`
 Expected: FAIL — `onBeforeRetry` ignored, order is `["build", "build"]`.
 
 - [ ] **Step 4: Implement** — in `context-retry.ts`:
@@ -1344,7 +1344,7 @@ Expected: FAIL — `onBeforeRetry` ignored, order is `["build", "build"]`.
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/context-retry-hook.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/context-retry-hook.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -1471,7 +1471,7 @@ git commit -m "test(gateway): harness files payload + injectable attachmentInges
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run test:file -- test/slack-adapter.test.ts`
 Expected: FAIL — `attachment` context never reaches the call (run() doesn't accept/inject it yet).
 
 - [ ] **Step 4: Implement the fold in `free-chat-turn.ts`:**
@@ -1503,7 +1503,7 @@ Expected: FAIL — `attachment` context never reaches the call (run() doesn't ac
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/slack-adapter.test.ts`
 Expected: PASS (existing DM cases + the new one).
 
 - [ ] **Step 6: Commit**
@@ -1547,7 +1547,7 @@ git commit -m "feat(gateway): fold attachment context into ephemeralPrefix (firs
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run test:file -- test/slack-adapter.test.ts`
 Expected: FAIL — `h.llm.calls.length` is 0 (the `if (!text) return;` guard dropped the file-only message).
 
 - [ ] **Step 4: Implement:**
@@ -1584,7 +1584,7 @@ Expected: FAIL — `h.llm.calls.length` is 0 (the `if (!text) return;` guard dro
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/slack-adapter.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -1635,7 +1635,7 @@ git commit -m "feat(gateway): DM file attachments — guard bypass, synthetic pr
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run test:file -- test/slack-adapter.test.ts`
 Expected: FAIL — mention-only dropped (`calls.length` 0); ingest not yet wired.
 
 - [ ] **Step 4: Implement:**
@@ -1645,7 +1645,7 @@ Expected: FAIL — mention-only dropped (`calls.length` 0); ingest not yet wired
 
 - [ ] **Step 5: Run test to verify it passes**
 
-Run: `npm run typecheck:test && node --import tsx --test test/slack-adapter.test.ts`
+Run: `npm run typecheck:test && npm run test:file -- test/slack-adapter.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -1682,7 +1682,7 @@ describe("manifest", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --import tsx --test test/manifest-files-read.test.ts`
+Run: `npm run test:file -- test/manifest-files-read.test.ts`
 Expected: FAIL — `files:read` not in bot scopes.
 
 - [ ] **Step 3: Implement** — in `manifest.template.json`, add `"files:read"` to `oauth_config.scopes.bot` (keep the array sorted/grouped with the other read scopes).
@@ -1706,7 +1706,7 @@ retained for follow-ups); linked Google/Box files and Office formats aren't supp
 
 - [ ] **Step 5: Run test to verify it passes + full suite**
 
-Run: `cd packages/cli && npm run typecheck:test && node --import tsx --test test/manifest-files-read.test.ts && npm test`
+Run: `cd packages/cli && npm run typecheck:test && npm run test:file -- test/manifest-files-read.test.ts && npm test`
 Expected: PASS; full suite green.
 
 - [ ] **Step 6: Commit**

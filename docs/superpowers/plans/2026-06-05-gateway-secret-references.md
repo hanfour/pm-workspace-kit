@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, Node `node:test` + `node:assert/strict`, `node:child_process.execSync`. Spec: `docs/superpowers/specs/2026-06-05-gateway-secret-references-design.md`.
 
-**Run tests:** `cd packages/cli && npm test` (runs `typecheck:test` then the suite). Single file: `node --import tsx --test test/<file>.test.ts`.
+**Run tests:** `cd packages/cli && npm test` (runs `typecheck:test` then the suite). Single file: `npm run test:file -- test/<file>.test.ts`.
 
 ---
 
@@ -124,7 +124,7 @@ describe("secretDiskLabel", () => {
 
 - [ ] **Step 2: Run it to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/secret-source.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/secret-source.test.ts`
 Expected: FAIL — cannot find module `../src/gateway/secret-source`.
 
 - [ ] **Step 3: Write the implementation**
@@ -241,7 +241,7 @@ export function secretDiskLabel(src: SecretSource | undefined): string {
 
 - [ ] **Step 4: Run it to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/secret-source.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/secret-source.test.ts`
 Expected: PASS (all `secret-source` tests).
 
 - [ ] **Step 5: Commit**
@@ -294,7 +294,7 @@ git commit -m "feat(gateway): SecretSource type + resolveSecret (cmd/env, no-lea
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway.test.ts`
 Expected: FAIL — `normaliseRawConfigForTest` is not exported.
 
 - [ ] **Step 3: Implement**
@@ -384,7 +384,7 @@ export function normaliseRawConfigForTest(raw: unknown): RawGatewayConfig {
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway.test.ts`
 Expected: PASS the new case. NOTE: `loadGatewayConfig`/`applyEnvOverrides`/`saveGatewayConfig` now type-mismatch (they expect resolved). That is fixed in Task 3 — run `npx tsc -p tsconfig.json --noEmit` and expect errors confined to those three; do not commit yet.
 
 - [ ] **Step 5: Proceed to Task 3 before committing** (config.ts must typecheck as a unit).
@@ -482,7 +482,7 @@ Add `loadRawGatewayConfig`, `saveGatewayConfig`, `resolveGatewayApiKey` to the e
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway.test.ts`
 Expected: FAIL — `loadRawGatewayConfig` / `resolveGatewayApiKey` not exported (and the save round-trip materialises).
 
 - [ ] **Step 3: Implement** — replace `applyEnvOverrides` + `loadGatewayConfig` (lines 257-284) and `saveGatewayConfig`:
@@ -654,7 +654,7 @@ export function audienceSetForTest(userId: string, key: AudienceKey): void {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway.test.ts`
 Expected: FAIL — appToken materialised to the plaintext string `xapp-...`, or the seam is missing.
 
 - [ ] **Step 3: Implement** — in each file, change the import on the `config` line to include `loadRawGatewayConfig`, and replace every `const cfg = loadGatewayConfig();` that is followed by a `saveGatewayConfig(cfg)` with `const cfg = loadRawGatewayConfig();`. Exact sites:
@@ -734,7 +734,7 @@ export function buildInitConfigForTest(args: {
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway.test.ts`
 Expected: FAIL — `buildInitConfigForTest` not exported.
 
 - [ ] **Step 3: Implement**

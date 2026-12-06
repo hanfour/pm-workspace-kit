@@ -98,7 +98,7 @@ describe("atom-telemetry sidecar", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/atom-telemetry'`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -219,7 +219,7 @@ export function bumpQuestioned(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: PASS (5 tests).
 
 - [ ] **Step 5: Commit**
@@ -267,7 +267,7 @@ it("turn.processed round-trips the optional citation fields", async () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: FAIL — `typecheck:test` or the test errors because `atomIds` / `replyTs` are not on `TurnProcessedEvent`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -291,7 +291,7 @@ In `packages/cli/src/gateway/events.ts`, replace the `TurnProcessedEvent` interf
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: PASS (all existing + the new case).
 
 - [ ] **Step 5: Commit**
@@ -319,7 +319,7 @@ Add to `packages/cli/test/gateway-atom-telemetry.test.ts` a `describe("free-chat
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: FAIL — `reuseCount` is `undefined` (atom entry absent) because the runner doesn't bump yet.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -378,7 +378,7 @@ import { bumpReuse, bumpQuestioned } from "../atom-telemetry";
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: PASS (module + wiring cases).
 
 - [ ] **Step 5: Commit**
@@ -402,7 +402,7 @@ In `packages/cli/test/slack-adapter.test.ts`, add a case in the reaction-handlin
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/slack-adapter.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/slack-adapter.test.ts`
 Expected: FAIL — `questionedCount` is `undefined` (handler returns at the `!found` branch without bumping).
 
 - [ ] **Step 3: Write minimal implementation**
@@ -448,7 +448,7 @@ import { readGatewayEvents } from "../events";
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/slack-adapter.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/slack-adapter.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -494,7 +494,7 @@ it("buildAtomTelemetryReport sorts weakest-first and flags dead-weight", async (
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: FAIL — `buildAtomTelemetryReport` is not exported.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -593,7 +593,7 @@ export function buildAtomTelemetryReport(
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-atom-telemetry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-atom-telemetry.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Manual smoke + Commit**

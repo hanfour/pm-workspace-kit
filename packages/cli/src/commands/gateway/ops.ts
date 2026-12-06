@@ -38,6 +38,7 @@ import { readRunStateFile, realPs, realServiceDeps, withRealControlLock } from "
 import { lastHeartbeatAt } from "../../gateway/heartbeat";
 import { readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../../gateway/events";
 import { verdict, type Verdict, type VerdictLevel } from "../../gateway/health-verdict";
+import { homeDir } from "../../home";
 
 /**
  * `pmk gateway demo <seed|unseed>` — smoke-test data for onboarding.
@@ -275,7 +276,7 @@ export async function initCmd(): Promise<void> {
     ).trim();
     const mraWorkspace = mraWorkspaceRaw
       ? path.resolve(
-          mraWorkspaceRaw.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"),
+          mraWorkspaceRaw.replace(/^~(?=$|\/)/, homeDir()),
         )
       : suggestion || undefined;
     if (

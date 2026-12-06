@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
 import type { ChatMessage } from "@pmk/shared";
+import { homeDir } from "./home";
 
 export interface ParkedSession {
   version: 1;
@@ -15,7 +15,7 @@ export interface ParkedSession {
 
 /** Directory where `pmk park` stores named session snapshots. */
 export function parksDir(): string {
-  return path.join(os.homedir(), ".pmk", "parks");
+  return path.join(homeDir(), ".pmk", "parks");
 }
 
 export function parkPath(name: string): string {

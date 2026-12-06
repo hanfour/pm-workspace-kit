@@ -39,7 +39,7 @@
 ## Conventions
 
 - TDD: write failing test → run (FAIL) → minimal impl → run (PASS) → commit.
-- Single-file run: `cd packages/cli && node --import tsx --test test/<file>.test.ts`.
+- Single-file run: `cd packages/cli && npm run test:file -- test/<file>.test.ts`.
 - Full suite: `npm --workspace packages/cli test`.
 - Commit style: `<type>(<scope>): <description>`, no Co-Authored-By trailer.
 - Each commit must leave the suite green.

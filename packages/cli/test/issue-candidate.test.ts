@@ -14,6 +14,9 @@ import {
   type IssueCandidate,
 } from "../src/gateway/issue-candidate";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 const sample = (over: Partial<IssueCandidate> = {}): IssueCandidate => ({
   channelId: "C1",
   threadTs: "100.1",
@@ -28,14 +31,13 @@ const sample = (over: Partial<IssueCandidate> = {}): IssueCandidate => ({
 
 describe("issue-candidate store", () => {
   let home: string;
-  const orig = process.env.HOME;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-issue-cand-"));
     process.env.HOME = home;
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
-    if (orig !== undefined) process.env.HOME = orig;
+    process.env.HOME = SAFE_HOME;
   });
 
   it("save round-trips and writes mode 0600", () => {

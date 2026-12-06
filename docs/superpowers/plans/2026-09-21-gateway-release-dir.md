@@ -14,7 +14,7 @@
 
 - Work on branch `feat/gateway-release-dir`. All paths below are relative to `packages/cli/` unless they start with `docs/` or `apps/`.
 - **Never run `npm run build`, `npm run cli:build`, or any workspace `build` script in this checkout.** The live gateway still runs this checkout's `dist` until Task 9 completes. Tests do not need a build: they run from source through `tsx`.
-- Run one test file: `node --import tsx --test test/<file>.test.ts` (from `packages/cli/`). Run everything: `npm test --workspace=packages/cli` (from the repo root; includes `typecheck:test`).
+- Run one test file: `npm run test:file -- test/<file>.test.ts` (from `packages/cli/`). Run everything: `npm test --workspace=packages/cli` (from the repo root; includes `typecheck:test`).
 - Any test that touches the filesystem under `~` must call `useIsolatedHome()` from `test/helpers/isolated-home.ts`. Never set `process.env.HOME` back to the real home.
 - Every external command goes through `execFile`/`execFileSync` with an argument array. No shell strings.
 - No mutation of inputs; return new objects. Files stay under 200 lines, functions under 50.
@@ -164,7 +164,7 @@ describe("deploy paths", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-paths.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-paths.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/deploy/paths'`
 
 - [ ] **Step 3: Write the implementation**
@@ -292,7 +292,7 @@ export function listReleases(root: string): string[] {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-paths.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-paths.test.ts`
 Expected: PASS, 10 tests.
 
 Then: `npm run typecheck:test --workspace=packages/cli` (from the repo root). Expected: no errors.
@@ -438,7 +438,7 @@ describe("buildRelease", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-build.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-build.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/deploy/build'`
 
 - [ ] **Step 3: Write the implementation**
@@ -546,7 +546,7 @@ export function buildRelease(a: { repo: string; ref: string; root: string }, d: 
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-build.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-build.test.ts`
 Expected: PASS, 9 tests.
 
 - [ ] **Step 5: Commit**
@@ -743,7 +743,7 @@ describe("rollbackRelease", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-activate.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-activate.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/deploy/activate'`
 
 - [ ] **Step 3: Write the implementation**
@@ -856,7 +856,7 @@ export async function rollbackRelease(root: string, d: ActivateDeps): Promise<Ac
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-activate.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-activate.test.ts`
 Expected: PASS, 11 tests. (The stale-pid test loops 120 fake sleeps; it should still finish in milliseconds.)
 
 - [ ] **Step 5: Commit**
@@ -939,7 +939,7 @@ describe("pruneReleases", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-prune.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-prune.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/deploy/prune'`
 
 - [ ] **Step 3: Write the implementation**
@@ -968,7 +968,7 @@ export function pruneReleases(root: string, keep: number = DEFAULT_KEEP): string
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-prune.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-prune.test.ts`
 Expected: PASS, 4 tests.
 
 - [ ] **Step 5: Commit**
@@ -1005,7 +1005,7 @@ Add to `test/gateway-events.test.ts`, inside the outermost `describe`, reusing t
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: FAIL on the new test (assertion `false == true`); all others pass.
 
 - [ ] **Step 3: Write the implementation**
@@ -1042,7 +1042,7 @@ Add to `EVENT_TYPE_TABLE` directly after `"gateway.offline": true,`:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-events.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-events.test.ts`
 Expected: PASS, including the existing "every declared event type survives a write→read round trip".
 
 Then from the repo root: `npm run typecheck:test --workspace=packages/cli`
@@ -1185,7 +1185,7 @@ describe("runDeploy", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-cmd.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-cmd.test.ts`
 Expected: FAIL — `Cannot find module '../src/commands/gateway/deploy'`
 
 - [ ] **Step 3: Export `restartGateway` from ops.ts**
@@ -1223,7 +1223,7 @@ export async function restartCmd(): Promise<void> {
 }
 ```
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-ops.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-ops.test.ts`
 Expected: PASS (behaviour unchanged).
 
 - [ ] **Step 4: Write `src/commands/gateway/deploy.ts`**
@@ -1424,7 +1424,7 @@ Replace the usage string with:
 
 - [ ] **Step 6: Run tests to verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-deploy-cmd.test.ts test/gateway-ops.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-deploy-cmd.test.ts test/gateway-ops.test.ts`
 Expected: PASS.
 
 Then from the repo root: `npm run typecheck:test --workspace=packages/cli`
@@ -1494,7 +1494,7 @@ describe("install-service entry point", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-install-service.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-install-service.test.ts`
 Expected: FAIL — `resolveServiceEntry` is not exported.
 
 - [ ] **Step 3: Write the implementation**
@@ -1572,7 +1572,7 @@ The existing `fs.existsSync(distEntry)` warning below it stays as is.
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-install-service.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-install-service.test.ts`
 Expected: PASS (existing tests plus 4 new).
 
 - [ ] **Step 5: Commit**
@@ -1660,7 +1660,7 @@ describe("releaseStatusLine", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-doctor-release-entry.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-doctor-release-entry.test.ts`
 Expected: FAIL — `Cannot find module '../src/gateway/doctor-checks/release-entry'`
 
 - [ ] **Step 3: Write the implementation**
@@ -1747,7 +1747,7 @@ In `src/commands/gateway/ops.ts`: add `import { releaseStatusLine } from "../../
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd packages/cli && node --import tsx --test test/gateway-doctor-release-entry.test.ts test/gateway-doctor.test.ts test/gateway-ops.test.ts`
+Run: `cd packages/cli && npm run test:file -- test/gateway-doctor-release-entry.test.ts test/gateway-doctor.test.ts test/gateway-ops.test.ts`
 Expected: PASS. If a test in `gateway-doctor.test.ts` asserts the exact number or order of `DEFAULT_CHECKS`, update it to include `release-entry` before `audit-log`.
 
 - [ ] **Step 5: Commit**

@@ -1,4 +1,3 @@
-import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -41,6 +40,7 @@ import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { makeTerminate } from "./terminate";
 import { sweepClosedEscalations } from "./session-store";
 import { releaseContaining } from "./deploy/paths";
+import { homeDir } from "../home";
 
 /**
  * Rotate a gateway log once it passes this. 32 MB keeps a normal week of
@@ -158,7 +158,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   // Left unbounded these only grow — one socket-churn episode put 151 MB of
   // repeated rate-limit warnings into gateway.err.log.
   for (const name of ["gateway.out.log", "gateway.err.log"]) {
-    const file = path.join(os.homedir(), ".pmk", "logs", name);
+    const file = path.join(homeDir(), ".pmk", "logs", name);
     const res = rotateLogIfLarge(file, {
       maxBytes: GATEWAY_LOG_MAX_BYTES,
       keep: GATEWAY_LOG_KEEP,

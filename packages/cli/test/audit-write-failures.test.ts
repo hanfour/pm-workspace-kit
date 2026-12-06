@@ -4,6 +4,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 /**
  * `appendJsonl` swallows filesystem failures on purpose — blocking the gateway
  * on a broken audit log would be worse than the missing line. The gap was that
@@ -134,7 +137,6 @@ describe("audit-log doctor check", () => {
   // The check must read what the DAEMON persisted, not this process's memory —
   // doctor always runs somewhere else.
   it("reports drops recorded by another process", async () => {
-    const ORIG = process.env.HOME;
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-audit-doc-"));
     process.env.HOME = home;
     try {
@@ -161,7 +163,7 @@ describe("audit-log doctor check", () => {
       assert.ok(res.hint, "an operator needs a next step");
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
-      if (ORIG !== undefined) process.env.HOME = ORIG;
+      process.env.HOME = SAFE_HOME;
     }
   });
 });

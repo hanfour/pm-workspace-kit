@@ -7,7 +7,8 @@ import { ingestAttachments } from "../src/gateway/attachments/ingest";
 import { loadAttachments } from "../src/gateway/attachments/store";
 import type { ThreadKey, SlackFile } from "../src/gateway/attachments/types";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 const KEY: ThreadKey = { kind: "dm", userId: "U1", threadTs: "1.2" };
 const f = (over: Partial<SlackFile>): SlackFile => ({ id: "F1", name: "a.md", mimetype: "text/markdown", size: 10, url_private_download: "https://files.slack.com/a.md", ...over });
 
@@ -26,7 +27,7 @@ function deps(over: any = {}) {
 describe("ingestAttachments", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-ing-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("downloads, extracts, stores, and reports ok", async () => {
     const r = await ingestAttachments({ files: [f({})], threadKey: KEY, botToken: "t", ...deps() });
