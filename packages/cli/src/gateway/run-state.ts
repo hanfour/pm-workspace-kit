@@ -37,6 +37,21 @@ export const SERVICE_LABEL = "com.pmk.gateway";
  */
 export const SERVICE_EXIT_TIMEOUT_S = 60;
 
+/** Who supervises this process: the generated plist sets PMK_SERVICE=launchd. */
+export function supervisorFromEnv(env: NodeJS.ProcessEnv): "launchd" | null {
+  return env.PMK_SERVICE === "launchd" ? "launchd" : null;
+}
+
+/**
+ * The environment for a gateway started outside launchd: without the
+ * variables that say launchd supervises it, so it does not take launchd's
+ * shorter exit budget when started from a launchd-supervised process.
+ */
+export function standaloneEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { PMK_SERVICE: _s, PMK_SERVICE_LABEL: _l, XPC_SERVICE_NAME: _x, ...rest } = env;
+  return rest;
+}
+
 /** How long a graceful drain waits for queued turns, and when the process is gone whatever hangs. */
 export interface ExitBudget {
   drainMs: number;

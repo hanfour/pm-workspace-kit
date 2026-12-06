@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { exitBudget, SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S } from "../src/gateway/run-state";
+import { exitBudget, SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S, standaloneEnv, supervisorFromEnv } from "../src/gateway/run-state";
 import { buildPlist } from "../src/commands/gateway/service";
 
 /**
@@ -40,5 +40,21 @@ describe("a standalone gateway keeps the drain it always had", () => {
 
   it("stop and restart wait past its deadline, so a restart never starts a second gateway beside it", () => {
     assert.ok(STANDALONE_STOP_WAIT_S * 1000 > b.deadlineMs, `${STANDALONE_STOP_WAIT_S} s ≤ ${b.deadlineMs} ms`);
+  });
+});
+
+describe("which budget a process takes", () => {
+  it("the generated plist's PMK_SERVICE=launchd means launchd; anything else is standalone", () => {
+    assert.equal(supervisorFromEnv({ PMK_SERVICE: "launchd" }), "launchd");
+    assert.equal(supervisorFromEnv({}), null);
+    assert.equal(supervisorFromEnv({ PMK_SERVICE: "other" }), null);
+  });
+
+  it("a gateway restart starts outside launchd is standalone even when launched from a launchd process", () => {
+    const fromLaunchd = { PMK_SERVICE: "launchd", PMK_SERVICE_LABEL: "com.pmk.gateway", XPC_SERVICE_NAME: "com.pmk.gateway", PATH: "/bin", HOME: "/h" };
+    const env = standaloneEnv(fromLaunchd);
+    assert.equal(supervisorFromEnv(env), null);
+    assert.deepEqual(env, { PATH: "/bin", HOME: "/h" });
+    assert.equal(fromLaunchd.PMK_SERVICE, "launchd", "the caller's environment is not changed");
   });
 });

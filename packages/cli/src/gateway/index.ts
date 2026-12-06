@@ -9,6 +9,7 @@ import {
 } from "./config";
 import {
   exitBudget,
+  supervisorFromEnv,
   writeRunState,
   removeRunState,
   readGatewayRunStateRaw,
@@ -181,7 +182,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
   const dryRunStats = opts.dryRun ? createDryRunStats() : undefined;
   // Nothing calls terminate before the adapter below exists: the signal and
   // crash handlers are installed after it, and its watchdog starts in start().
-  const budget = exitBudget(process.env.PMK_SERVICE === "launchd" ? "launchd" : null);
+  const budget = exitBudget(supervisorFromEnv(process.env));
   const terminate = makeTerminate({
     log,
     closeAdmission: () => adapter.closeAdmission(),
@@ -224,7 +225,7 @@ export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
     onWatchdogExit: () => void terminate("watchdog", "socket watchdog gave up"),
   });
 
-  const supervised: "launchd" | null = process.env.PMK_SERVICE === "launchd" ? "launchd" : null;
+  const supervised = supervisorFromEnv(process.env);
   const serviceLabel = process.env.PMK_SERVICE_LABEL;
   // Node resolves the main module to its real path, so this is the versioned
   // release directory even when launchd started releases/current.

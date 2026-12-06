@@ -38,6 +38,7 @@ import {
   loadedService,
   serviceLabelValid,
   STANDALONE_STOP_WAIT_S,
+  standaloneEnv,
   SERVICE_LABEL,
   runningRelease,
   type GatewayRunState,
@@ -693,7 +694,7 @@ export async function restartGateway(): Promise<string> {
       const child = spawn(
         process.execPath,
         [path.resolve(__dirname, "../../index.js"), "gateway", "start"],
-        { detached: true, stdio: ["ignore", out, err] },
+        { detached: true, stdio: ["ignore", out, err], env: standaloneEnv(process.env) },
       );
       child.unref();
       fs.closeSync(out);

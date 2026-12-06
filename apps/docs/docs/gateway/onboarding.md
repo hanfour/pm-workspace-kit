@@ -271,7 +271,7 @@ pmk gateway stop
    with no side effects.
 3. **Standalone process** → sends `SIGTERM` then polls every second for
    up to 95 seconds, confirming the pid is gone. A standalone gateway
-   drains in-flight turns for up to 90 s and is forced to exit at 94 s.
+   drains in-flight turns for up to 90 s; a timer forces the exit at 94 s.
 
 If a plist is installed on disk but is already booted-out, `stop` does
 not issue a redundant `bootout`.
@@ -384,7 +384,7 @@ service is installed but not loaded, and when the plist sets no
 - `~/Library/LaunchAgents/com.pmk.gateway.plist` with `KeepAlive: true`
   and `RunAtLoad: true`.
 - `ExitTimeOut: 60`, so launchd lets the gateway finish its drain (50 s
-  under launchd; the process is forced to exit at 58 s).
+  under launchd; a timer forces the exit at 58 s).
   Unset, launchd loads 5 s and kills it mid-drain; it loads any value
   above 60 as 60. A service installed by an
   older build picks this up only after `install-service --force` and one
