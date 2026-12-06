@@ -50,6 +50,7 @@ function makeOkRunners(): DoctorRunners {
     // Default: local `claude` present, so the OAuth/claude-agent path
     // is available when no API key is set.
     claudeCli: async () => ({ available: true, path: "/usr/local/bin/claude" }),
+    knowledgeReadCheck: async () => ({ ok: true, checked: "replies" }),
   };
 }
 
@@ -877,8 +878,8 @@ describe("doctor — allowWhenNoReviewGate", () => {
 });
 
 describe("doctor — DEFAULT_CHECKS shape", () => {
-  it("exports exactly 16 checks (FR2 + secret-sources + bot-scopes + github-token + review + audio + release-entry + service-definition + audit-log)", () => {
-    assert.equal(DEFAULT_CHECKS.length, 16);
+  it("exports exactly 17 checks (FR2 + secret-sources + bot-scopes + github-token + review + audio + release-entry + service-definition + setup + audit-log)", () => {
+    assert.equal(DEFAULT_CHECKS.length, 17);
     const names = DEFAULT_CHECKS.map((c) => c.name);
     assert.deepEqual(names, [
       "configFileCheck",
@@ -896,6 +897,7 @@ describe("doctor — DEFAULT_CHECKS shape", () => {
       "audioDoctorCheck",
       "releaseEntryCheck",
       "serviceDefinitionCheck",
+      "setupCheck",
       // Last on purpose: it reports lines this process failed to persist,
       // including any produced while the checks above were running.
       "auditLogCheck",

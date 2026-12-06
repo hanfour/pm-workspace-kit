@@ -15,6 +15,7 @@ import { audioDoctorCheck } from "./audio";
 import { releaseEntryCheck } from "./release-entry";
 import { serviceDefinitionCheck } from "../service-definition";
 import { auditLogCheck } from "./audit-log";
+import { setupCheck } from "./setup";
 
 export {
   configFileCheck,
@@ -33,6 +34,7 @@ export {
   releaseEntryCheck,
   serviceDefinitionCheck,
   auditLogCheck,
+  setupCheck,
 };
 
 // Order matters for output legibility: config-file first (blocks
@@ -60,6 +62,8 @@ export const DEFAULT_CHECKS: DoctorCheck[] = [
   releaseEntryCheck,
   // Local, read-only (`launchctl print`): does launchd run the plist on disk?
   serviceDefinitionCheck,
+  // Everything still waiting on the operator, in one list; warns, never fails.
+  setupCheck,
   // Last: reports what this process failed to record, including failures
   // produced by the checks above.
   auditLogCheck,

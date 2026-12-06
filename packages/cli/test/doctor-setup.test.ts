@@ -1,0 +1,101 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { useIsolatedHome } from "./helpers/isolated-home";
+import { buildDoctorContext, formatDoctorReport, runDoctor, type DoctorRunners } from "../src/gateway/doctor";
+import { DEFAULT_CHECKS, setupCheck } from "../src/gateway/doctor-checks";
+
+const home = useIsolatedHome("pmk-doctor-setup-");
+
+function ctxWith(config: Record<string, unknown>, runners: Partial<DoctorRunners> = {}) {
+  const file = path.join(home.dir(), ".pmk", "gateway.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, admins: [], slack: { botToken: "xoxb-test" }, ...config }, null, 2));
+  const seen: string[] = [];
+  const ctx = buildDoctorContext({
+    home: home.dir(),
+    runners: {
+      slackBotAuth: async () => ({ ok: true, user: "pmk", scopes: ["chat:write", "channels:history"] }),
+      mraList: async () => ({ ok: true, repos: ["acme-ads"] }),
+      knowledgeReadCheck: async (_token, channel) => {
+        seen.push(channel);
+        if (channel === "C0999ZZZZ") return { ok: false, failure: { kind: "platform", error: "not_in_channel" } };
+        if (channel === "G0777PRIV") return { ok: false, failure: { kind: "platform", error: "missing_scope", needed: "groups:history" } };
+        return { ok: true, checked: "replies" };
+      },
+      ...runners,
+    },
+  });
+  return { ctx, seen };
+}
+
+describe("doctor setup section", () => {
+  it("is in the default checks", () => {
+    assert.ok(DEFAULT_CHECKS.includes(setupCheck));
+  });
+
+  it("passes when nothing is configured and calls nothing", async () => {
+    const { ctx, seen } = ctxWith({});
+    const r = await setupCheck(ctx);
+    assert.equal(r.severity, "pass");
+    assert.equal(r.name, "setup");
+    assert.deepEqual(seen, []);
+  });
+
+  it("lists each setting waiting on the operator once, with its exact action, as a warning", async () => {
+    const { ctx } = ctxWith({
+      mraWorkspace: "/work/mra",
+      knowledge: {
+        threadChannels: [
+          { channel: "C0123ABCD", project: "acme-ads" },
+          { channel: "C0999ZZZZ", project: "acme-ads" },
+          { channel: "G0777PRIV", project: "acme-web" },
+          { channel: "nope", project: "acme-ads" },
+        ],
+      },
+    });
+    const r = await setupCheck(ctx);
+    assert.equal(r.severity, "warn");
+    assert.equal(r.message, "4 settings wait on you");
+    assert.deepEqual(r.items, [
+      'gateway.json knowledge: threadChannels entry "nope" is not a channel id (C… or G…): fix or remove the entry',
+      "the Slack app lacks `groups:history`, needed to read threads in private channels (G0777PRIV): add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app",
+      "channel C0999ZZZZ (project acme-ads): the bot is not in C0999ZZZZ: type `/invite @pmk` in that channel",
+      "project acme-web has no repository named acme-web in the mra workspace /work/mra: add the repo to the mra workspace",
+    ]);
+  });
+
+  it("asks only for scopes the configured channels need", async () => {
+    const { ctx } = ctxWith({
+      mraWorkspace: "/work/mra",
+      knowledge: { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] },
+    }, { slackBotAuth: async () => ({ ok: true, user: "pmk", scopes: ["chat:write"] }) });
+    const r = await setupCheck(ctx);
+    assert.deepEqual(r.items, [
+      "the Slack app lacks `channels:history`, needed to read threads in public channels (C0123ABCD): add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app",
+    ]);
+    assert.doesNotMatch(JSON.stringify(r), /channels:read|groups:read|groups:history/);
+  });
+
+  it("says where to set the workspace when none is configured", async () => {
+    const { ctx } = ctxWith({ knowledge: { threadChannels: [{ channel: "C0123ABCD", project: "acme-ads" }] } });
+    const r = await setupCheck(ctx);
+    assert.deepEqual(r.items, [
+      "project acme-ads needs its repository in an mra workspace: set mraWorkspace in ~/.pmk/gateway.json to the directory holding .collab/repos.json",
+    ]);
+  });
+
+  it("never fails the run, and the report prints every item", async () => {
+    const { ctx } = ctxWith({
+      knowledge: { threadChannels: [{ channel: "C0999ZZZZ", project: "acme-ads" }] },
+    }, { slackBotAuth: async () => ({ ok: false, error: "invalid_auth" }) });
+    const report = await runDoctor(ctx, [setupCheck]);
+    assert.equal(report.failed, 0);
+    assert.equal(report.warned, 1);
+    const text = formatDoctorReport(report);
+    assert.match(text, /\[WARN\] setup — \d+ settings? waits? on you/);
+    assert.match(text, /\n {8}- channel C0999ZZZZ \(project acme-ads\): /);
+    assert.match(text, /\n {8}- Slack refused the bot token \(invalid_auth\)/);
+  });
+});

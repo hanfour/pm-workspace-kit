@@ -21,6 +21,8 @@ import { loadConfig } from "../config";
 import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";
 import { homeDir } from "../home";
+import { checkChannelReadable, type ReadCheck } from "./knowledge-threads/read-check";
+import { createKnowledgeWebClient } from "./knowledge-threads/slack-api";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -29,6 +31,8 @@ export interface DoctorCheckResult {
   severity: DoctorSeverity;
   message: string;
   hint?: string;
+  /** One line per thing to act on, each with its exact action. */
+  items?: readonly string[];
 }
 
 export interface DoctorRunners {
@@ -64,6 +68,8 @@ export interface DoctorRunners {
   // to it (claude-agent SDK / OAuth) when no API key is set, so the
   // llm-provider check must know about it to avoid a false FAIL.
   claudeCli: () => Promise<{ available: boolean; path?: string }>;
+  // Can the bot read threads in this channel? (history, then replies)
+  knowledgeReadCheck: (token: string, channel: string) => Promise<ReadCheck>;
 }
 
 export interface DoctorContext {
@@ -143,6 +149,7 @@ export function formatDoctorReport(
           ? "[WARN]"
           : "[PASS]";
     lines.push(`${tag} ${r.name} — ${r.message}`);
+    for (const item of r.items ?? []) lines.push(`        - ${item}`);
     if (r.hint && r.severity !== "pass") {
       lines.push(`        hint: ${r.hint}`);
     }
@@ -220,6 +227,8 @@ export function buildDoctorContext(opts: {
     mraList: opts.runners?.mraList ?? defaultMraList,
     atomCount: opts.runners?.atomCount ?? defaultAtomCount,
     claudeCli: opts.runners?.claudeCli ?? defaultClaudeCli,
+    knowledgeReadCheck: opts.runners?.knowledgeReadCheck ??
+      ((token, channel) => checkChannelReadable(createKnowledgeWebClient(token), channel)),
   };
   return {
     home,
