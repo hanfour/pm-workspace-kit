@@ -6,6 +6,7 @@
  */
 import { appendAdminLog } from "../admin-log";
 import type { ConnState } from "../socket-health";
+import type { KnowledgeWebClient } from "../knowledge-threads/slack-api";
 
 /** Live snapshot injected by the SlackAdapter via a provider closure. */
 export interface RuntimeHealthSnapshot {
@@ -25,6 +26,10 @@ export interface AdminSlashArgs {
    * Absent in CLI-only contexts (e.g., `pmk gateway status`).
    */
   getRuntimeHealthSnapshot?: () => RuntimeHealthSnapshot;
+  /** Where the command was typed; `knowledge channel` acts on this channel. */
+  channelId?: string;
+  /** Slack client for knowledge reads; absent outside the live daemon. */
+  knowledgeClient?: () => KnowledgeWebClient;
 }
 
 export interface AdminSlashResult {

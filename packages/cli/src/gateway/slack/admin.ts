@@ -54,6 +54,9 @@ import {
 } from "./admin-shared";
 import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
+import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
+import { shareableReason } from "../shareable-error";
+import { configErrorAnswer, GatewayConfigError } from "../config-error";
 
 // Re-exported for back-compat: slash-command.ts imports the type and the tests
 // import the mention parsers; all three lived here before the domain split.
@@ -88,8 +91,22 @@ export async function handleAdminSlash(
         text: ":warning: 設定在這個指令執行期間被其他人改動，為避免覆蓋掉對方的變更，這次沒有寫入。請重新執行一次這個指令。",
       };
     }
-    throw err;
+    logAdmin(args.actor, `${args.tokens.slice(0, 2).join(".") || "admin"}`, false, args.tokens.join(" "), shareableReason(err));
+    return { text: `:x: \`/pmk admin ${args.tokens.slice(0, 2).join(" ")}\` 沒有完成：${failureStep(err)}` };
   }
+}
+
+const FILE_ERRORS = new Set(["EACCES", "EEXIST", "ENOENT", "EPERM", "ENOSPC", "EROFS", "EISDIR", "ENOTDIR", "EIO", "EMFILE", "ENFILE"]);
+
+/** What went wrong and what the admin does next, for an error no command turned into an answer. */
+function failureStep(err: unknown): string {
+  const e = (err ?? {}) as NodeJS.ErrnoException;
+  if (err instanceof GatewayConfigError) return configErrorAnswer(err);
+  if (typeof e.code === "string" && FILE_ERRORS.has(e.code)) {
+    return `could not use ${e.path ?? "a file under ~/.pmk"} (${e.code}): check that path, and that ~/.pmk is writable by the gateway's user and has free space, then run it again`;
+  }
+  const message = shareableReason(err);
+  return `${message}\n照上面的說明處理後再執行一次；看不出原因時，在主機上執行 \`pmk gateway doctor\`。`;
 }
 
 async function dispatchAdminSlash(
@@ -116,6 +133,8 @@ async function dispatchAdminSlash(
       return adminAudit(args.actor, rest);
     case "doctor":
       return adminDoctor(args);
+    case "knowledge":
+      return adminKnowledge({ actor: args.actor, tokens: rest, channelId: args.channelId, client: args.knowledgeClient });
     default:
       return {
         text: `:question: 未知的 admin 子指令 \`${head}\`。\n${helpText()}`,
@@ -148,6 +167,7 @@ function helpText(): string {
     "• `/pmk admin admins remove @user`",
     "• `/pmk admin audit [N]` — last N admin actions (default 20)",
     "• `/pmk admin doctor` — live runtime health report",
+    KNOWLEDGE_USAGE,
   ].join("\n");
 }
 

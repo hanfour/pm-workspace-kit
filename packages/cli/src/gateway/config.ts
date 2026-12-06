@@ -8,14 +8,17 @@ import {
 } from "@pmk/shared";
 import {
   type SecretSource,
+  SecretResolutionError,
   validateSecretSource,
   resolveSecret,
 } from "./secret-source";
+import { configErrorAnswer, GatewayConfigError } from "./config-error";
 import {
   acquireAuthorizationLockSync,
   releaseAuthorizationLock,
 } from "./authorization-lock";
 import { homeDir } from "../home";
+import { writeJsonFile } from "./json-store";
 
 /**
  * Gateway config — what the host configures once, before
@@ -219,6 +222,12 @@ export interface GatewayConfig {
   review?: Partial<ReviewConfig>;
   /** Configuration for audio (voice message) transcription feature. */
   audio?: AudioConfig;
+  /**
+   * Incident-thread capture: kept as written and validated at each use by
+   * `resolveKnowledgeConfig`, so an entry that fails validation is reported
+   * there instead of being dropped by an unrelated admin save.
+   */
+  knowledge?: unknown;
   slack: SlackConfig;
 }
 
@@ -300,6 +309,21 @@ const isAudienceKey = (v: unknown): v is AudienceKey =>
 const asString = (v: unknown): string | undefined =>
   typeof v === "string" ? v : undefined;
 
+const FIX_ON_HOST = "fix it on the host, then run `pmk gateway doctor`";
+
+/** A secret field of gateway.json, refused by field name only: its value may be the secret. */
+function secretField(v: unknown, field: string): SecretSource | undefined {
+  try {
+    return validateSecretSource(v, field);
+  } catch (err) {
+    if (!(err instanceof SecretResolutionError)) throw err;
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} field ${field} is not a string or one {env} or {cmd} reference: ${FIX_ON_HOST}`,
+      err.message,
+    );
+  }
+}
+
 /**
  * Coerce an untrusted parsed config into a valid, fully-populated
  * `GatewayConfig`. The file on disk is external data we never trust
@@ -317,8 +341,9 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     unknown
   >;
   if (r.version !== GATEWAY_CONFIG_VERSION) {
-    throw new Error(
-      `gateway config has version ${r.version}, this build expects ${GATEWAY_CONFIG_VERSION}`,
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} field version is not ${GATEWAY_CONFIG_VERSION}: this build reads only version ${GATEWAY_CONFIG_VERSION} configs; ${FIX_ON_HOST}`,
+      `gateway config has version ${String(r.version)}, this build expects ${GATEWAY_CONFIG_VERSION}`,
     );
   }
   const aRaw = (
@@ -358,8 +383,8 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
     r.slack && typeof r.slack === "object" ? r.slack : {}
   ) as Record<string, unknown>;
   const slack: RawSlackConfig = {
-    appToken: validateSecretSource(sRaw.appToken, "slack.appToken"),
-    botToken: validateSecretSource(sRaw.botToken, "slack.botToken"),
+    appToken: secretField(sRaw.appToken, "slack.appToken"),
+    botToken: secretField(sRaw.botToken, "slack.botToken"),
     botUserId: asString(sRaw.botUserId),
     workspaceName: asString(sRaw.workspaceName),
   };
@@ -376,7 +401,7 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
       : undefined;
   const githubToken =
     rawGithub && typeof rawGithub === "object"
-      ? validateSecretSource(
+      ? secretField(
           (rawGithub as { token?: unknown }).token,
           "github.token",
         )
@@ -419,10 +444,11 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
         ? { model: (r.answerGrounding as { model: string }).model } : {}),
     } : undefined,
     mraWorkspace: asString(r.mraWorkspace),
-    apiKey: validateSecretSource(r.apiKey, "apiKey"),
+    apiKey: secretField(r.apiKey, "apiKey"),
     github,
     review,
     audio: r.audio as AudioConfig | undefined,
+    knowledge: r.knowledge,
   };
 }
 
@@ -485,9 +511,18 @@ function normaliseReviewConfig(raw: unknown): Partial<ReviewConfig> | undefined 
     out.providerMode = o.providerMode;
   if (typeof o.expectedGhUser === "string")
     out.expectedGhUser = o.expectedGhUser;
-  const ghToken = validateSecretSource(o.ghToken, "review.ghToken");
+  const ghToken = secretField(o.ghToken, "review.ghToken");
   if (ghToken !== undefined) out.ghToken = ghToken;
   return out;
+}
+
+/**
+ * Throws the GatewayConfigError that loading `doc` as gateway.json would, so
+ * a command that rewrites the file as plain JSON refuses a config the
+ * gateway could not load.
+ */
+export function checkGatewayConfig(doc: unknown): void {
+  normaliseRawConfig(doc);
 }
 
 /** Test seam — exercises normaliseRawConfig without touching disk. */
@@ -727,6 +762,42 @@ export function isAdmin(cfg: GatewayConfig, userId: string): boolean {
   return Array.isArray(cfg.admins) && cfg.admins.includes(userId);
 }
 
+export type AdminCheck = { ok: true; admin: boolean } | { ok: false; reason: string };
+
+/**
+ * Whether `userId` is an admin in gateway.json as it is now, so removing an
+ * admin takes effect on their next command without a restart. A file that
+ * cannot be read or parsed admits no one, and says why.
+ */
+export function isAdminNow(userId: string): AdminCheck {
+  const file = gatewayConfigPath();
+  if (!fs.existsSync(file)) return { ok: false, reason: `${file} does not exist; run \`pmk gateway init\` on the host` };
+  try {
+    return { ok: true, admin: loadRawGatewayConfig().admins.includes(userId) };
+  } catch (err) {
+    if (err instanceof GatewayConfigError) return { ok: false, reason: configErrorAnswer(err) };
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code) return { ok: false, reason: `could not read ${file} (${code}): check that file on the host, then run \`pmk gateway doctor\`` };
+    console.warn(`[pmk] ${file}: ${(err as Error).message}`);
+    return { ok: false, reason: `could not use ${file} (${(err as Error).name}): check that file on the host, then run \`pmk gateway doctor\`` };
+  }
+}
+
+/**
+ * The parsed text of gateway.json. The parser's message quotes the text it
+ * failed on, which can hold a token, so it is only the error's detail.
+ */
+export function parseGatewayJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    throw new GatewayConfigError(
+      `${gatewayConfigPath()} is not valid JSON (SyntaxError): fix the JSON on the host, then run \`pmk gateway doctor\``,
+      (err as Error).message,
+    );
+  }
+}
+
 /**
  * Raised when a save would overwrite a config that changed after the snapshot
  * being saved was read. Distinct from AuthorizationLockBusyError: the lock says
@@ -790,7 +861,7 @@ function onDiskDigest(file: string): string {
  * compares equal and silently overwrites that writer's change.
  */
 function snapshotFromText(text: string): RawGatewayConfig {
-  const cfg = normaliseRawConfig(JSON.parse(text) as unknown);
+  const cfg = normaliseRawConfig(parseGatewayJson(text));
   configSnapshotDigests.set(cfg, digestOfText(text));
   return cfg;
 }
@@ -800,7 +871,12 @@ export function snapshotConfigFromTextForTest(text: string): RawGatewayConfig {
   return snapshotFromText(text);
 }
 
-export function saveGatewayConfig(cfg: RawGatewayConfig): string {
+/**
+ * `basedOn` names the loaded snapshot a newly built config came from (init
+ * builds a fresh object from what it read before its prompts), so the save
+ * is refused when the file changed since that read.
+ */
+export function saveGatewayConfig(cfg: RawGatewayConfig, opts: { basedOn?: RawGatewayConfig } = {}): string {
   // #90: every config write serializes with the GitHub-approve POST critical
   // section via the shared authorization lock. While an approve is in flight
   // this throws AuthorizationLockBusyError instead of writing around it —
@@ -813,23 +889,18 @@ export function saveGatewayConfig(cfg: RawGatewayConfig): string {
     // Conflict check inside the lock: between the caller's read and here,
     // another process may have committed. Refuse rather than clobber — a
     // silent lost update is indistinguishable from the change never happening.
-    const expected = configSnapshotDigests.get(cfg);
+    const expected = configSnapshotDigests.get(opts.basedOn ?? cfg);
     if (expected !== undefined && onDiskDigest(file) !== expected) {
       throw new GatewayConfigConflictError();
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    // Temp file in the same directory, fsynced, renamed over the target with
+    // mode 0600: a crash mid-write leaves the old config whole, never a
+    // truncated one the gateway cannot start from.
+    writeJsonFile(file, cfg, { mode: 0o600 });
     // Re-baseline: admin commands save the same loaded object once per switch
     // branch, and each write is legitimately built on the one before it.
     if (expected !== undefined) {
       configSnapshotDigests.set(cfg, onDiskDigest(file));
-    }
-    // Tighten existing-file permissions in case the file was created with
-    // the umask default.
-    try {
-      fs.chmodSync(file, 0o600);
-    } catch {
-      /* non-POSIX or permission issue — best-effort */
     }
     return file;
   } finally {

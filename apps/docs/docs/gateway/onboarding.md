@@ -693,6 +693,44 @@ the bot posts under its pinned gh identity (`expectedGhUser` guards against post
 as the wrong account). Private-repo default-deny and the allowlist are checked
 **before** any work starts.
 
+## Knowledge threads
+
+Resolved incident threads ("fixed in the new version, reports from 07/14
+are correct") hold answers that are in no pull request. The gateway can keep
+them verbatim, from channels you list. This release sets up and captures;
+answering from them comes later.
+
+List a channel, in Slack or from the host:
+
+```text
+/invite @pmk                                   (in the channel)
+/pmk admin knowledge channel acme-ads          (in the same channel; the answer arrives in your DM)
+pmk knowledge channel add C0123ABCD --project acme-ads
+pmk knowledge channel list
+```
+
+Adding reads a thread in the channel first and saves only when that works.
+If it cannot, it names the one step: invite the bot, add the scope Slack
+named (`channels:history` for public channels, `groups:history` for private
+ones), or check the channel id.
+
+Capture threads by link, or a file of links (one per line, `#` comments):
+
+```text
+pmk knowledge capture-thread https://acme.slack.com/archives/C0123ABCD/p1700000000000100
+pmk knowledge capture-thread --from eval-sources.txt --project acme-ads
+/pmk admin knowledge capture <link> <link>
+```
+
+Each link gets one line: `captured C0123ABCD/1700000000.000100: 12 messages, complete`,
+or `blocked …` with the step that blocks it. `--project` adds a channel that
+is not listed yet, after the same read check. `pmk knowledge forget-thread
+<link>` (or `/pmk admin knowledge forget <link>`) deletes a capture.
+
+`pmk gateway doctor` lists under `setup` everything still waiting on you:
+listed channels the bot cannot read, scopes they need, and projects with no
+repository of that name in the mra workspace.
+
 ## Where this sits in the 30-day path
 
 Onboarding is the **Week 1** milestone in the README adoption path.

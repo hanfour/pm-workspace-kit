@@ -10,6 +10,7 @@ import type {
   DoctorCheck,
 } from "../src/gateway/doctor";
 import {
+  buildDoctorContext,
   formatDoctorReport,
   runDoctor,
 } from "../src/gateway/doctor";
@@ -50,6 +51,7 @@ function makeOkRunners(): DoctorRunners {
     // Default: local `claude` present, so the OAuth/claude-agent path
     // is available when no API key is set.
     claudeCli: async () => ({ available: true, path: "/usr/local/bin/claude" }),
+    knowledgeReadCheck: async () => ({ ok: true, checked: "replies" }),
   };
 }
 
@@ -98,6 +100,16 @@ describe("doctor — config-file check (FR2 #1)", () => {
     const r = await configFileCheck(makeCtx({ config: null }));
     assert.equal(r.severity, "fail");
     assert.match(r.message, /could not be parsed/);
+  });
+
+  it("names where gateway.json stops being JSON", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-doctor-json-"));
+    fs.mkdirSync(path.join(home, ".pmk"));
+    fs.writeFileSync(path.join(home, ".pmk", "gateway.json"), '{"version": 1,\n "slack": {', { mode: 0o600 });
+    const r = await configFileCheck(buildDoctorContext({ home }));
+    assert.equal(r.severity, "fail");
+    assert.match(r.message, /could not be parsed: /);
+    assert.match(r.message, jsonParseDetail('{"version": 1,\n "slack": {'));
   });
 
   it("WARNs when mode is not 0600", async () => {
@@ -877,8 +889,8 @@ describe("doctor — allowWhenNoReviewGate", () => {
 });
 
 describe("doctor — DEFAULT_CHECKS shape", () => {
-  it("exports exactly 16 checks (FR2 + secret-sources + bot-scopes + github-token + review + audio + release-entry + service-definition + audit-log)", () => {
-    assert.equal(DEFAULT_CHECKS.length, 16);
+  it("exports exactly 17 checks (FR2 + secret-sources + bot-scopes + github-token + review + audio + release-entry + service-definition + setup + audit-log)", () => {
+    assert.equal(DEFAULT_CHECKS.length, 17);
     const names = DEFAULT_CHECKS.map((c) => c.name);
     assert.deepEqual(names, [
       "configFileCheck",
@@ -896,9 +908,20 @@ describe("doctor — DEFAULT_CHECKS shape", () => {
       "audioDoctorCheck",
       "releaseEntryCheck",
       "serviceDefinitionCheck",
+      "setupCheck",
       // Last on purpose: it reports lines this process failed to persist,
       // including any produced while the checks above were running.
       "auditLogCheck",
     ]);
   });
 });
+
+/** The message this Node version's JSON parser gives for `text`, as a literal pattern. */
+function jsonParseDetail(text: string): RegExp {
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    return new RegExp((err as Error).message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  }
+  throw new Error("expected broken JSON");
+}

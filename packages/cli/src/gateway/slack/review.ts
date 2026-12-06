@@ -21,6 +21,7 @@ import {
   resolveReviewGhToken,
   isAdmin,
 } from "../config";
+import { localErrorText } from "../config-error";
 import { appendGatewayEvent } from "../events";
 import { parsePrRefs } from "../pr-ref";
 import {
@@ -189,7 +190,7 @@ export class ReviewCoordinator {
         review: loaded.review,
       };
     } catch (err) {
-      this.opts.onLog(`review: live config reload failed: ${(err as Error).message}`);
+      this.opts.onLog(`review: live config reload failed: ${localErrorText(err)}`);
       if (!this.opts.strictLiveConfigReload) return this.opts.config;
       return { ...this.opts.config, github: undefined, review: undefined };
     }

@@ -1924,6 +1924,8 @@ describe("SlackAdapter integration: envelope dedup", () => {
     // the next `buildHarness` snapshots HOME after our swap).
     h.cleanup();
     h = buildHarness({ config: { admins: ["U-HOST"] } });
+    // The admin list is read from gateway.json on each command.
+    saveGatewayConfig({ ...loadGatewayConfig(), admins: ["U-HOST"] });
     await h.adapter.start();
 
     const payload = slashCommandPayload({

@@ -7,7 +7,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { WebClient } from "@slack/web-api";
 
 import {
   type GatewayConfig,
@@ -20,7 +19,10 @@ import { approvedAtomCount } from "./atom-index";
 import { loadConfig } from "../config";
 import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";
+import { localErrorText } from "./config-error";
 import { homeDir } from "../home";
+import { checkChannelReadable, type ReadCheck } from "./knowledge-threads/read-check";
+import { defaultDeadline, doctorKnowledgeClient, doctorSlackCall, type SlackDeadline } from "./doctor-slack";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -29,14 +31,18 @@ export interface DoctorCheckResult {
   severity: DoctorSeverity;
   message: string;
   hint?: string;
+  /** One line per thing to act on, each with its exact action. */
+  items?: readonly string[];
 }
 
 export interface DoctorRunners {
   slackAppAuth: (
     token: string,
+    deadline?: SlackDeadline,
   ) => Promise<{ ok: boolean; teamId?: string; error?: string }>;
   slackBotAuth: (
     token: string,
+    deadline?: SlackDeadline,
   ) => Promise<{
     ok: boolean;
     team?: string;
@@ -64,6 +70,8 @@ export interface DoctorRunners {
   // to it (claude-agent SDK / OAuth) when no API key is set, so the
   // llm-provider check must know about it to avoid a false FAIL.
   claudeCli: () => Promise<{ available: boolean; path?: string }>;
+  // Can the bot read threads in this channel? (history, then replies)
+  knowledgeReadCheck: (token: string, channel: string, deadline?: SlackDeadline) => Promise<ReadCheck>;
 }
 
 export interface DoctorContext {
@@ -71,6 +79,8 @@ export interface DoctorContext {
   configPath: string;
   config: GatewayConfig | null;
   configFileStat: { exists: boolean; mode?: number };
+  /** Why gateway.json could not be loaded, detail included: the doctor prints on the host only. */
+  configError?: string;
   envAnthropicKey?: string;
   // Effective LLM provider, resolved the same way the runtime does:
   // PMK_PROVIDER env → CLI config.provider → "auto".
@@ -105,7 +115,7 @@ export async function runDoctor(
     try {
       results.push(await check(ctx));
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = localErrorText(err);
       results.push({
         name: check.name || "unknown",
         severity: "fail",
@@ -143,6 +153,7 @@ export function formatDoctorReport(
           ? "[WARN]"
           : "[PASS]";
     lines.push(`${tag} ${r.name} — ${r.message}`);
+    for (const item of r.items ?? []) lines.push(`        - ${item}`);
     if (r.hint && r.severity !== "pass") {
       lines.push(`        hint: ${r.hint}`);
     }
@@ -154,10 +165,14 @@ export function formatDoctorReport(
   return lines.join("\n");
 }
 
+export { DOCTOR_SLACK_LIMITS } from "./doctor-slack";
+
 export function buildDoctorContext(opts: {
   home?: string;
   runners?: Partial<DoctorRunners>;
   manifestRepoPath?: string;
+  /** Where the default runners send Slack requests; tests point it at a local server. */
+  slackApiUrl?: string;
 } = {}): DoctorContext {
   const home = opts.home ?? homeDir();
   const configPath =
@@ -167,6 +182,7 @@ export function buildDoctorContext(opts: {
   let exists = false;
   let mode: number | undefined;
   let config: GatewayConfig | null = null;
+  let configError: string | undefined;
   let secretSources: DoctorContext["secretSources"] = {};
   if (fs.existsSync(configPath)) {
     exists = true;
@@ -192,14 +208,14 @@ export function buildDoctorContext(opts: {
         } catch {
           // malformed reference in fixture — leave secretSources empty
         }
-      } catch {
-        // malformed JSON — config-file check will report
+      } catch (err) {
+        configError = localErrorText(err);
       }
     } else {
       try {
         config = loadGatewayConfig();
-      } catch {
-        // loadGatewayConfig throws on version mismatch — config-file check will surface it
+      } catch (err) {
+        configError = localErrorText(err);
       }
       try {
         const rawCfg = loadRawGatewayConfig();
@@ -214,18 +230,22 @@ export function buildDoctorContext(opts: {
     }
   }
   const runners: DoctorRunners = {
-    slackAppAuth: opts.runners?.slackAppAuth ?? defaultSlackAppAuth,
-    slackBotAuth: opts.runners?.slackBotAuth ?? defaultSlackBotAuth,
+    slackAppAuth: opts.runners?.slackAppAuth ?? ((token, deadline) => defaultSlackAppAuth(token, opts.slackApiUrl, deadline)),
+    slackBotAuth: opts.runners?.slackBotAuth ?? ((token, deadline) => defaultSlackBotAuth(token, opts.slackApiUrl, deadline)),
     anthropicEcho: opts.runners?.anthropicEcho ?? defaultAnthropicEcho,
     mraList: opts.runners?.mraList ?? defaultMraList,
     atomCount: opts.runners?.atomCount ?? defaultAtomCount,
     claudeCli: opts.runners?.claudeCli ?? defaultClaudeCli,
+    knowledgeReadCheck: opts.runners?.knowledgeReadCheck ??
+      ((token, channel, deadline = defaultDeadline()) =>
+        checkChannelReadable(doctorKnowledgeClient(token, opts.slackApiUrl, deadline), channel)),
   };
   return {
     home,
     configPath,
     config,
     configFileStat: { exists, mode },
+    ...(configError ? { configError } : {}),
     envAnthropicKey: process.env.ANTHROPIC_API_KEY,
     llmProvider: resolveEffectiveProvider(),
     manifestRepoPath:
@@ -251,13 +271,15 @@ function resolveEffectiveProvider(): string {
 
 async function defaultSlackAppAuth(
   token: string,
+  slackApiUrl?: string,
+  deadline: SlackDeadline = defaultDeadline(),
 ): Promise<{ ok: boolean; teamId?: string; error?: string }> {
   if (!token) return { ok: false, error: "no app-level token configured" };
   // App-Level Token (xapp-...) verified via apps.connections.open. The
   // bot tokens (xoxb-...) can't call this endpoint — only app-level
   // tokens with connections:write can.
   try {
-    const res = await new WebClient(token).apps.connections.open();
+    const res = await doctorSlackCall(token, slackApiUrl, deadline, (c) => c.apps.connections.open());
     if (!res.ok) return { ok: false, error: res.error ?? "unknown" };
     return { ok: true };
   } catch (err) {
@@ -270,6 +292,8 @@ async function defaultSlackAppAuth(
 
 async function defaultSlackBotAuth(
   token: string,
+  slackApiUrl?: string,
+  deadline: SlackDeadline = defaultDeadline(),
 ): Promise<{
   ok: boolean;
   team?: string;
@@ -280,7 +304,7 @@ async function defaultSlackBotAuth(
 }> {
   if (!token) return { ok: false, error: "no bot token configured" };
   try {
-    const res = await new WebClient(token).auth.test();
+    const res = await doctorSlackCall(token, slackApiUrl, deadline, (c) => c.auth.test());
     if (!res.ok) return { ok: false, error: res.error ?? "unknown" };
     const granted = (res.response_metadata as { scopes?: string[] } | undefined)?.scopes;
     return {

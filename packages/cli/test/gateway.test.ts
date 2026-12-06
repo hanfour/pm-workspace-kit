@@ -300,7 +300,7 @@ describe("gateway config", () => {
           version: 1,
           slack: { appToken: { env: "X", cmd: "y" } },
         }),
-      /cannot have both|exactly one of/,
+      { name: "GatewayConfigError", message: /field slack\.appToken is not a string or one \{env\} or \{cmd\} reference/, detail: /cannot have both/ },
     );
   });
 

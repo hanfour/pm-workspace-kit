@@ -15,7 +15,7 @@ export async function configFileCheck(
     return {
       name: "config-file",
       severity: "fail",
-      message: `gateway config at ${ctx.configPath} could not be parsed`,
+      message: `gateway config at ${ctx.configPath} could not be parsed${ctx.configError ? `: ${ctx.configError}` : ""}`,
       hint: "delete and re-run: pmk gateway init",
     };
   }
