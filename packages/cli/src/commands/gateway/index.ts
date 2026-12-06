@@ -37,7 +37,7 @@ export async function dispatchGateway(
         return undefined;
       } catch (error) {
         const reason = localErrorText(error);
-        deps.print(chalk.red(`${command} ${action}: ${reason.split("\n")[0]}`));
+        deps.print(chalk.red(`${command} ${action}: ${reason.replace(/\r?\n/g, "\\n")}`));
         return 1;
       }
   }

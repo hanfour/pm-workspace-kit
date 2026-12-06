@@ -11,6 +11,7 @@ import {
   type GatewayAction,
 } from "../src/commands/gateway/actions";
 import { dispatchGateway } from "../src/commands/gateway";
+import { GatewayConfigError } from "../src/gateway/config-error";
 
 const home = useIsolatedHome("pmk-gateway-actions-");
 
@@ -248,6 +249,18 @@ describe("gateway handler failures", () => {
     assert.equal(out.length, 1);
     assert.match(out[0], /pmk gateway restart: launchctl exploded/);
     assert.doesNotMatch(out[0], /\n|at .*\(/);
+  });
+
+  it("a gateway.json error prints its whole local detail, newlines shown, on one line", async () => {
+    const out: string[] = [];
+    const detail = '{"version":1,\n"slack": SECRET_TOKEN}';
+    const table = GATEWAY_ACTIONS.map((a) => ({ ...a, run: async () => { throw new GatewayConfigError("~/.pmk/gateway.json is not valid JSON", detail); } }));
+    const code = await dispatchGateway("restart", [], { table, print: (l) => { out.push(l); } });
+    assert.equal(code, 1);
+    assert.equal(out.length, 1);
+    assert.match(out[0], /is not valid JSON/);
+    assert.match(out[0], /\{"version":1,\\n"slack": SECRET_TOKEN\}/);
+    assert.doesNotMatch(out[0], /\n/);
   });
 
   it("waits for an async handler before returning", async () => {
