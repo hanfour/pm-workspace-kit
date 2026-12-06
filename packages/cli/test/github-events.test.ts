@@ -5,16 +5,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { appendGatewayEvent, readGatewayEvents } from "../src/gateway/events";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 describe("github issue events", () => {
   let home: string;
-  const orig = process.env.HOME;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-ghev-"));
     process.env.HOME = home;
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
-    if (orig !== undefined) process.env.HOME = orig;
+    process.env.HOME = SAFE_HOME;
   });
 
   it("round-trips created + failed through the reader", () => {

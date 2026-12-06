@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { saveAtom, loadAtoms, findAtomByThreadKey, formatAtomsForInjection, type KnowledgeAtom } from "../src/gateway/knowledge";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 const atom = (over: Partial<KnowledgeAtom> = {}): KnowledgeAtom => ({
   id: "20260629T000000-aaaa-meeting", createdAt: 1, scope: "general",
   question: "Q2 認證方案決議", answer: "決議採用 OAuth。", tags: ["auth"],
@@ -15,7 +16,7 @@ const atom = (over: Partial<KnowledgeAtom> = {}): KnowledgeAtom => ({
 describe("knowledge atom permalink + flagged + dedup", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-k-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("round-trips source.permalink and flagged through save/load", () => {
     saveAtom(atom({ source: { threadKey: "C1:111.222", contributorUserId: "U1", permalink: "https://x.slack.com/archives/C1/p111222" }, flagged: true }));

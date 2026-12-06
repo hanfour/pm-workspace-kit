@@ -5,12 +5,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { reserveAudioQuota, releaseAudioQuota } from "../src/gateway/audio/quota";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 describe("reserveAudioQuota", () => {
   let tmp: string;
   const fixedNow = () => Date.parse("2026-06-26T10:00:00Z");
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-q-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("allows within both caps and accrues", () => {
     const a = reserveAudioQuota({ userId: "U1", minutes: 50, perUserDailyMinutes: 120, globalDailyMinutes: 600, now: fixedNow });
@@ -29,7 +30,7 @@ describe("releaseAudioQuota", () => {
   let tmp: string;
   const fixedNow = () => Date.parse("2026-06-26T10:00:00Z");
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-q-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("reserve 50 then release 50: next reserve of 120 succeeds", () => {
     reserveAudioQuota({ userId: "U1", minutes: 50, perUserDailyMinutes: 120, globalDailyMinutes: 600, now: fixedNow });
@@ -57,7 +58,7 @@ describe("reserveAudioQuota — global MONTHLY cap", () => {
   const day2 = () => Date.parse("2026-06-27T10:00:00Z"); // different day, same month
   const HIGH = { perUserDailyMinutes: 9999, globalDailyMinutes: 9999 };
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-qm-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("enforces the monthly cap independent of the daily reset", () => {
     // Daily caps are generous; only the monthly cap binds. Spend on two

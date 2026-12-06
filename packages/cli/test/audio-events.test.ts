@@ -6,11 +6,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { appendGatewayEvent, readGatewayEvents } from "../src/gateway/events";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 describe("audio.* events round-trip", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-aev-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("writes and reads audio.transcribed/summarized/failed", () => {
     // `as never` casts below are TDD-RED-phase artifacts: audio event types are

@@ -334,16 +334,19 @@ export interface BuildHarnessOptions {
   github?: unknown;
 }
 
+// Where cleanup() leaves HOME: a throwaway directory, never the value HOME had
+// before the harness ran. See test/safe-home.test.ts for why.
+const RESTING_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+
 /**
  * Build a SlackAdapter wired to fakes, with `$HOME` pointed at a
  * fresh tmp dir so all `~/.pmk/` writes (sessions, atoms,
  * events-YYYY-MM.log, admin.log) stay isolated. Caller MUST invoke
- * `cleanup()` (typically in `afterEach`) to restore `$HOME` and
- * remove the scratch dir.
+ * `cleanup()` (typically in `afterEach`) to point `$HOME` at a throwaway
+ * resting directory and remove the scratch dir.
  */
 export function buildHarness(opts: BuildHarnessOptions = {}): Harness {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-slack-harness-"));
-  const origHome = process.env.HOME;
   process.env.HOME = home;
   let restored = false;
 
@@ -394,11 +397,7 @@ export function buildHarness(opts: BuildHarnessOptions = {}): Harness {
     cleanup: () => {
       if (restored) return;
       restored = true;
-      if (origHome !== undefined) {
-        process.env.HOME = origHome;
-      } else {
-        delete process.env.HOME;
-      }
+      process.env.HOME = RESTING_HOME;
       try {
         fs.rmSync(home, { recursive: true, force: true });
       } catch {

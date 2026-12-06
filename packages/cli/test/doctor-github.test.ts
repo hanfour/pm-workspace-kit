@@ -7,6 +7,9 @@ import { githubTokenCheck } from "../src/gateway/doctor-checks/github-token";
 import type { DoctorContext } from "../src/gateway/doctor";
 import { GATEWAY_CONFIG_VERSION, type GatewayConfig } from "../src/gateway/config";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 const cfg = (over: Partial<GatewayConfig> = {}): GatewayConfig => ({
   version: GATEWAY_CONFIG_VERSION,
   admins: [],
@@ -22,14 +25,13 @@ const ctx = (config: GatewayConfig | null): DoctorContext =>
 
 describe("github-token doctor check", () => {
   let home: string;
-  const orig = process.env.HOME;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-doc-gh-"));
     process.env.HOME = home;
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
-    if (orig !== undefined) process.env.HOME = orig;
+    process.env.HOME = SAFE_HOME;
   });
 
   it("passes when github is unconfigured", async () => {

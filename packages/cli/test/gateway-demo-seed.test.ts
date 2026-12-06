@@ -12,18 +12,18 @@ import {
 } from "../src/gateway/demo-seed";
 import { saveAtom, loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 let tmpHome: string;
-let savedHome: string | undefined;
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-demo-seed-"));
-  savedHome = process.env.HOME;
   process.env.HOME = tmpHome;
 });
 
 afterEach(() => {
-  if (savedHome === undefined) delete process.env.HOME;
-  else process.env.HOME = savedHome;
+  process.env.HOME = SAFE_HOME;
   fs.rmSync(tmpHome, { recursive: true, force: true });
 });
 

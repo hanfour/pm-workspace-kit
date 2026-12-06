@@ -6,14 +6,15 @@ import * as path from "node:path";
 import { appendAttachment, loadAttachments, hasAttachment } from "../src/gateway/attachments/store";
 import type { ThreadKey } from "../src/gateway/attachments/types";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 const KEY: ThreadKey = { kind: "dm", userId: "U1", threadTs: "1.2" };
 const att = (id: string) => ({ fileId: id, name: "a.md", mimetype: "text/markdown", text: "hello", at: 1 });
 
 describe("attachment store", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-store-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("append + load round-trips", () => {
     appendAttachment(KEY, att("F1"));

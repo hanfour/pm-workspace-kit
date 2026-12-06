@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { writeAtomMarker, readAtomMarker, acquireAtomMarker, deleteAtomMarker, sweepStaleAtomMarkers, type AtomMarker } from "../src/gateway/audio/atom-marker";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 const mk = (over: Partial<AtomMarker> = {}): AtomMarker => ({
   threadKey: "C1:1.1", channelId: "C1", summaryTs: "9.9", uploaderId: "U1",
   scope: "general", title: "t", tags: ["a"], summaryText: "s", at: 1000, ...over,
@@ -14,7 +15,7 @@ const mk = (over: Partial<AtomMarker> = {}): AtomMarker => ({
 describe("atom-marker", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-am-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("write/read round-trips", () => {
     writeAtomMarker(mk());

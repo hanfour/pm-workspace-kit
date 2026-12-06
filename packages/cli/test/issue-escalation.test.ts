@@ -9,6 +9,9 @@ import { loadIssueCandidate } from "../src/gateway/issue-candidate";
 import { GATEWAY_CONFIG_VERSION, type GatewayConfig } from "../src/gateway/config";
 import type { LlmProvider } from "../src/llm";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 const baseConfig = (): GatewayConfig => ({
   version: GATEWAY_CONFIG_VERSION,
   admins: [],
@@ -46,14 +49,13 @@ const coord = (web: WebClient) =>
 
 describe("escalate writes an issue-candidate", () => {
   let home: string;
-  const orig = process.env.HOME;
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-iss-esc-"));
     process.env.HOME = home;
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
-    if (orig !== undefined) process.env.HOME = orig;
+    process.env.HOME = SAFE_HOME;
   });
 
   it("with a repo: stores snapshot (diagnosis+permalink) and appends 🎫 via chat.update", async () => {

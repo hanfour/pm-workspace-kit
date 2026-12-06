@@ -16,6 +16,9 @@ import {
   readGatewayEvents,
 } from "../src/gateway/events";
 
+const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = SAFE_HOME;
+
 // Minimal WebClient fake — just the surface the proxy will touch.
 class WriteRecorder {
   posted: unknown[] = [];
@@ -230,18 +233,15 @@ describe("dry-run wrapper — isDryRunActive env probe", () => {
 
 describe("events partition — dryrun- prefix when env=1", () => {
   let tmpHome: string;
-  let savedHome: string | undefined;
   let savedDryRun: string | undefined;
   beforeEach(() => {
     tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-dryrun-events-"));
-    savedHome = process.env.HOME;
     savedDryRun = process.env.PMK_DRY_RUN;
     process.env.HOME = tmpHome;
     delete process.env.PMK_DRY_RUN;
   });
   afterEach(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
+    process.env.HOME = SAFE_HOME;
     if (savedDryRun === undefined) delete process.env.PMK_DRY_RUN;
     else process.env.PMK_DRY_RUN = savedDryRun;
     fs.rmSync(tmpHome, { recursive: true, force: true });

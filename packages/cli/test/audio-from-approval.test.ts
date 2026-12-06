@@ -7,7 +7,8 @@ import { AudioCoordinator, type AudioCoordinatorDeps } from "../src/gateway/audi
 import { writeAtomMarker, readAtomMarker } from "../src/gateway/audio/atom-marker";
 import { loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge";
 
-const ORIG = process.env.HOME;
+const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
+process.env.HOME = ORIG;
 function coord(opts: { admins?: string[]; getPermalink?: () => Promise<unknown>; posts: string[]; ephem: string[]; deps?: AudioCoordinatorDeps }) {
   const web = {
     chat: {
@@ -23,7 +24,7 @@ const marker = () => writeAtomMarker({ threadKey: "C1:1.1", channelId: "C1", sum
 describe("AudioCoordinator.fromApproval", () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-fa-")); process.env.HOME = tmp; });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); if (ORIG) process.env.HOME = ORIG; });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); process.env.HOME = ORIG; });
 
   it("uploader 📚 → saves an approved atom with permalink + id in reply", async () => {
     const posts: string[] = [], ephem: string[] = [];
