@@ -19,6 +19,7 @@ import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
 import { scrubForAudit } from "../crash-guard";
 import type { PrRef } from "../pr-ref";
+import { redactSecrets } from "../redact";
 import {
   claimReview, forceClaimReview, finalizeReview, markReviewUnconfirmed, readFinalizedReview, readReviewClaimState,
   releaseReview, setRunPhase, settleRunClaim, type ReviewRef, type ReviewRun, type RunOutcome, type RunPhase,
@@ -542,7 +543,7 @@ export class ReviewRunner {
       if (!prep.ok) {
         await skip(
           "prepare-failed",
-          `:warning: PR #${ref.number} 準備失敗（${prep.reason}），略過`,
+          `:warning: PR #${ref.number} 準備失敗（${redactSecrets(prep.reason)}），略過`,
         );
         return;
       }
@@ -712,7 +713,7 @@ export class ReviewRunner {
         // would post a second one.
         onLog(`review: ${slug}#${ref.number} posted, but follow-up failed: ${(err as Error).message}`);
         await deliver(
-          `:warning: ${slug}#${ref.number} 的 review 已貼到 GitHub：${ref.url}\nPMK 在後續記錄時出錯（${(err as Error).message}），這個 thread 可能無法直接 approve。`,
+          `:warning: ${slug}#${ref.number} 的 review 已貼到 GitHub：${ref.url}\nPMK 在後續記錄時出錯（${redactSecrets((err as Error).message ?? String(err))}），這個 thread 可能無法直接 approve。`,
         );
         return;
       }

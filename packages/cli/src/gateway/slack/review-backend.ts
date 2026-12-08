@@ -25,6 +25,7 @@ import {
   type GatewayConfig,
 } from "../config";
 import type { PrRef } from "../pr-ref";
+import { redactSecrets } from "../redact";
 import { ghRequestRefused, reviewRunMarker, type PrDiscussionItem } from "../../adapters/github";
 import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-review-protocol";
 
@@ -257,7 +258,7 @@ export async function postProtocolV1Review(
       return {
         ok: false,
         reason: "post-unconfirmed",
-        message: `:warning: PR #${ref.number} 的 review 送出時出錯（${(err as Error).message}），也無法向 GitHub 確認是否已貼出。為避免重複，這個 commit 暫時不重跑；請到 PR 上確認。`,
+        message: `:warning: PR #${ref.number} 的 review 送出時出錯（${redactSecrets((err as Error).message ?? String(err))}），也無法向 GitHub 確認是否已貼出。為避免重複，這個 commit 暫時不重跑；請到 PR 上確認。`,
       };
     }
     throw err;
