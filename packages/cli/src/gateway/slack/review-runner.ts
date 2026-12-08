@@ -37,12 +37,14 @@ import {
   priorRunUnreadableMessage,
   canConfirmApproveFromReview,
   reviewResultText,
+  reviewOutOfTimeMessage,
   describeMraFailure,
 } from "./review-messages";
 import {
   buildReviewMraArgs,
   runMraReviewWithRetry,
   postProtocolV1Review,
+  reviewRanOutOfTime,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
 import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
@@ -614,9 +616,12 @@ export class ReviewRunner {
       if (!res.ok) {
         const { detail, logDump } = describeMraFailure(res);
         onLog(`mra review ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
+        const outOfTime = reviewRanOutOfTime(res);
         await skip(
-          "mra-failed",
-          `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
+          outOfTime ? "review-out-of-time" : "mra-failed",
+          outOfTime
+            ? reviewOutOfTimeMessage({ slug, pr: ref.number, url: ref.url, reason: res.reason })
+            : `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
           [res.reason ?? "unknown", detail].filter(Boolean).join(" | "),
         );
         return;

@@ -35,6 +35,7 @@ import {
   type ProtocolArtifact,
   parseReviewStdout,
   reviewEnv,
+  type MraChildResult,
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
@@ -727,17 +728,12 @@ function spawnMraCommand(
   onProgress: ((line: string) => void) | undefined,
   /** When aborted (gateway shutdown / drain), stop the child's process group and settle. */
   signal?: AbortSignal,
-): Promise<{ ok: boolean; stdout: string; stderr: string; reason?: string }> {
+): Promise<MraChildResult> {
   return new Promise((resolve) => {
     let timeoutHandle: NodeJS.Timeout | undefined;
     let settled = false;
     let onAbort: (() => void) | undefined;
-    const settle = (r: {
-      ok: boolean;
-      stdout: string;
-      stderr: string;
-      reason?: string;
-    }): void => {
+    const settle = (r: MraChildResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutHandle);
@@ -843,7 +839,8 @@ function spawnMraCommand(
           signal ? ` signal=${signal}` : ""
         }${stderr.trim() ? `: ${lastStderrLine}` : ""}`;
       }
-      settle({ ok: false, stdout, stderr, reason });
+      const ranOutOfTime = timedOut && !aborted && !stdoutOverflowed;
+      settle({ ok: false, stdout, stderr, reason, ...(ranOutOfTime ? { timedOut: true as const } : {}) });
     }));
   });
 }

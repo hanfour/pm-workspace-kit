@@ -110,21 +110,33 @@ describe("the gateway's time limit for a review run", () => {
   });
 
   /** Runs a review against a fake mra that never finishes, and returns how it ended. */
-  async function reasonWhenStopped(args: Partial<Parameters<typeof runMraReview>[0]>): Promise<string> {
+  async function whenStopped(args: Partial<Parameters<typeof runMraReview>[0]>): Promise<Awaited<ReturnType<typeof runMraReview>>> {
     // Only setTimeout is faked: the run's own limit and the stop that follows
     // it fire by ticking, while the child process runs for real.
     mock.timers.enable({ apis: ["setTimeout"] });
-    let reason: string | undefined;
+    let ended: Awaited<ReturnType<typeof runMraReview>> | undefined;
     const run = runMraReview({ workspace: tmp, project: "widgets", pr: 7, strategy: "standard", cwd: tmp, ...args })
-      .then((res) => { reason = res.reason ?? "(no reason)"; });
-    for (let i = 0; i < 2000 && reason === undefined; i += 1) {
+      .then((res) => (ended = res));
+    for (let i = 0; i < 2000 && ended === undefined; i += 1) {
       mock.timers.tick(30_000);
       await new Promise((r) => setImmediate(r));
     }
     mock.timers.reset();
-    await run;
-    return reason ?? "";
+    return run;
   }
+  const reasonWhenStopped = async (args: Partial<Parameters<typeof runMraReview>[0]>): Promise<string> =>
+    (await whenStopped(args)).reason ?? "(no reason)";
+
+  it("a run the gateway stopped at its limit says so in a flag, on both paths", { timeout: 60_000 }, async () => {
+    installMra(describeJson());
+    for (const args of [
+      { providerMode: "codex", path: "protocol", expectedHeadSha: SHA, baseSha: BASE, timeoutMs: 45_000 },
+      { providerMode: "claude", path: "legacy", expectedHeadSha: SHA, timeoutMs: 45_000 },
+    ] as const) {
+      const res = await whenStopped(args);
+      assert.deepEqual([res.ok, res.timedOut], [false, true], args.path);
+    }
+  });
 
   it("a protocol run is stopped at mra's bound plus the margin", { timeout: 60_000 }, async () => {
     installMra(describeJson({ reviewMaxRunSeconds: 5409 }));

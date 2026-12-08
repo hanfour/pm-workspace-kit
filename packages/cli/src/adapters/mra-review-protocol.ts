@@ -31,9 +31,27 @@ export interface MraReviewResult {
    * the caller's usual retry policy applies.
    */
   retryable?: false;
+  /** Why mra says the analysis did not complete, when it gave a code it documents. */
+  failureCode?: MraFailureCode;
+  /**
+   * The gateway stopped the run at its own time limit. Set by the adapter
+   * alone, never read out of `reason`: mra's last error line ends up there,
+   * and a provider request that timed out is not a run out of time.
+   */
+  timedOut?: true;
   stdout: string;
   stderr: string;
   reason?: string;
+}
+
+/** How an mra child process ended, before its output is read as a review. */
+export interface MraChildResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  reason?: string;
+  /** See {@link MraReviewResult.timedOut}. */
+  timedOut?: true;
 }
 
 export type ReviewStrategy = "debate" | "personas" | "standard";
@@ -157,7 +175,7 @@ export function reviewEnv(
  * approval eligibility, so blockerCount and protocolVersion stay undefined.
  */
 export function legacyReviewResult(
-  raw: { ok: boolean; stdout: string; stderr: string; reason?: string },
+  raw: MraChildResult,
   parsed: Partial<ReturnType<typeof parseReviewStdout>>,
 ): MraReviewResult {
   const incomplete = raw.ok && (parsed.incomplete === true || !parsed.status);
@@ -220,6 +238,18 @@ export interface ProtocolArtifact {
   summary?: unknown;
 }
 
+/** The failure codes `mra review` documents for an analysis that did not complete. */
+const MRA_FAILURE_CODES = [
+  "out_of_time", "input_too_large", "provider_account",
+  "provider_unavailable", "analysis_incomplete", "invalid_output",
+] as const;
+export type MraFailureCode = (typeof MRA_FAILURE_CODES)[number];
+
+/** `code` when it is one mra documents. Any other value is text a run produced, not a code. */
+function knownMraFailureCode(code: string | undefined): MraFailureCode | undefined {
+  return MRA_FAILURE_CODES.find((known) => known === code);
+}
+
 /**
  * What a non-retryable mra failure code means for the person who asked.
  * Kept here, next to the protocol, so the wording follows the codes mra emits.
@@ -227,6 +257,7 @@ export interface ProtocolArtifact {
 const NON_RETRYABLE_REASON: Record<string, string> = {
   input_too_large: "PR 的 diff 太大，超過模型單次能讀的上限，無法自動 review；請拆小 PR 或改由人工 review",
   provider_account: "codex 帳號目前無法使用（額度、權限或金鑰），需要 host 處理",
+  out_of_time: "review 在 mra 的時間上限內沒有完成",
 };
 
 const findingIsValid = (f: unknown): f is ProtocolFinding => {
@@ -250,7 +281,7 @@ const findingIsValid = (f: unknown): f is ProtocolFinding => {
  * nor a diff over the model's input limit.
  */
 export function evaluateProtocolArtifact(
-  raw: { ok: boolean; stdout: string; stderr: string; reason?: string },
+  raw: MraChildResult,
   artifact: ProtocolArtifact,
   expected: { requestId: string; requestSha256: string; headSha: string; baseSha: string },
 ): MraReviewResult {
@@ -282,11 +313,20 @@ export function evaluateProtocolArtifact(
     const failure = ((artifact.errors as unknown[])[0] ?? {}) as { code?: unknown; retryable?: unknown; message?: unknown };
     const detail = typeof failure.message === "string" ? failure.message.slice(0, 300) : undefined;
     const code = typeof failure.code === "string" ? failure.code : undefined;
+    const failureCode = knownMraFailureCode(code);
     if (failure.retryable === false) {
       const why = (code && NON_RETRYABLE_REASON[code]) ?? `mra 回報無法完成分析（${code ?? "unknown"}）`;
-      return { ...raw, ok: false, incomplete: false, retryable: false, reason: detail ? `${why}（mra: ${detail}）` : why };
+      return {
+        ...raw, ok: false, incomplete: false, retryable: false,
+        ...(failureCode ? { failureCode } : {}),
+        reason: detail ? `${why}（mra: ${detail}）` : why,
+      };
     }
-    return { ...raw, ok: false, incomplete: true, reason: detail ?? raw.reason ?? "mra protocol analysis incomplete" };
+    return {
+      ...raw, ok: false, incomplete: true,
+      ...(failureCode ? { failureCode } : {}),
+      reason: detail ?? raw.reason ?? "mra protocol analysis incomplete",
+    };
   }
 
   const status = artifact.analysis?.verdict === "block" ? "CHANGES_REQUESTED" : "COMMENT";

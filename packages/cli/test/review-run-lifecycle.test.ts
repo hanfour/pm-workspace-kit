@@ -239,7 +239,7 @@ describe("legacy path: a run asks GitHub, as the account mra posts as, before it
       findMraReviewOnCommit: gh.findMraReviewOnCommit as never,
       runMraReview: (async () => {
         gh.post("review-bot");
-        return { ok: false, reason: "mra timed out after 1200000ms", stdout: "", stderr: "" };
+        return { ok: false, timedOut: true, reason: "mra timed out after 1200000ms", stdout: "", stderr: "" };
       }) as never,
     })));
     assert.equal(readReviewClaimState(REF).kind, "finalized");

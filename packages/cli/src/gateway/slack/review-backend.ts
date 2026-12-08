@@ -75,6 +75,16 @@ export function buildReviewMraArgs(params: {
 }
 
 /**
+ * True when a review ended because its time ran out: the gateway stopped the
+ * run at its own limit, or mra reports that the run used its whole allowance.
+ * Never decided from `reason`: an mra failure that quotes a provider request
+ * timing out is an ordinary failure, retried like any other.
+ */
+export function reviewRanOutOfTime(res: Pick<MraReviewResult, "ok" | "timedOut" | "failureCode">): boolean {
+  return !res.ok && (res.timedOut === true || res.failureCode === "out_of_time");
+}
+
+/**
  * Invoke the mra review, retrying once on a transient failure (res.ok=false,
  * e.g. provider overload surfacing as `exited with code=1`) OR a REVIEW_INCOMPLETE
  * (mra EXITs 0 but posts a neutral placeholder). Both routinely recover on re-run.
@@ -103,10 +113,9 @@ export async function runMraReviewWithRetry(
   // A timeout already cost the full review budget; a second attempt at the same
   // PR would double the wait for the same likely outcome (mra-ask skips its
   // retry on a timeout for the same reason).
-  const timedOut = !res.ok && (res.reason ?? "").includes("timed out");
   // mra can say outright that a second run would end the same way (diff over
   // the input limit, unusable provider account).
-  const hopeless = timedOut || res.retryable === false;
+  const hopeless = reviewRanOutOfTime(res) || res.retryable === false;
   if ((!res.ok || res.incomplete) && !hopeless && !opts.signal.aborted) {
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
