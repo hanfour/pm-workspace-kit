@@ -103,6 +103,9 @@ export async function runMraWhyCapture(args: {
   if (!baseSha) return failed("cannot resolve the review's base SHA");
 
   const env = strippedChildEnv();
+  // The capture is the online step: an inherited MRA_WHY_OFFLINE would make it
+  // read nothing and report every PR as not captured.
+  delete env.MRA_WHY_OFFLINE;
   env.MRA_WORKSPACE = args.cwd;
   if (args.token !== undefined) env.GH_TOKEN = args.token;
   const raw = await spawnMraCommand(

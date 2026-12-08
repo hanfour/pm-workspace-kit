@@ -20,7 +20,7 @@ const DESCRIBE_JSON = JSON.stringify({
   providers: ["codex"],
 });
 
-type WhyBehaviour = "json" | "bad-json" | "wrong-schema" | "exit-2" | "hang";
+type WhyBehaviour = "json" | "bad-json" | "wrong-schema" | "exit-2" | "hang" | "needs-online";
 
 describe("mra why --capture-diff before a review", () => {
   let tmp: string;
@@ -47,6 +47,7 @@ describe("mra why --capture-diff before a review", () => {
       "wrong-schema": `echo '{"schema":"io.mra.other/v1","captured":1,"prs":1,"stopped":null}'; exit 0`,
       "exit-2": "echo 'unknown project: secret-ish stderr' >&2; exit 2",
       hang: "exec sleep 60",
+      "needs-online": `if [ -n "$MRA_WHY_OFFLINE" ]; then exit 3; fi; cat "${bin}/capture.json"; exit 0`,
     }[why];
     const topHelp = opts.topHelpFails ? "exit 1" : `echo "  review <project> --pr <n> --provider <p>"; ${opts.topHelpHasWhy === false ? "" : 'echo "  why <project> <path>[:<start>-<end>] [--json]";'} exit 0`;
     fs.writeFileSync(
@@ -79,6 +80,7 @@ describe("mra why --capture-diff before a review", () => {
       PMK_SKIP_MRA_PROBE: process.env.PMK_SKIP_MRA_PROBE,
       MRA_REVIEW_WHY: process.env.MRA_REVIEW_WHY,
       MRA_WORKSPACE: process.env.MRA_WORKSPACE,
+      MRA_WHY_OFFLINE: process.env.MRA_WHY_OFFLINE,
     };
     delete process.env.PMK_SKIP_MRA_PROBE;
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pmk-why-capture-")));
@@ -108,6 +110,13 @@ describe("mra why --capture-diff before a review", () => {
     const [call] = whyCalls();
     assert.ok(call, `a capture call was made: ${calls().join(" / ")}`);
     assert.equal(call, `${tmp}|${tmp}|pinned-token|why widgets --capture-diff ${BASE}...${HEAD} --json`);
+  });
+
+  it("captures online even when the gateway's own env says MRA_WHY_OFFLINE", async () => {
+    process.env.MRA_WHY_OFFLINE = "1";
+    installMra({ why: "needs-online" });
+    const res = await capture({});
+    assert.equal(res.ok, true, JSON.stringify(res));
   });
 
   it("reads a capture that stopped at its budget", async () => {
