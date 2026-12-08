@@ -260,6 +260,11 @@ const NON_RETRYABLE_REASON: Record<string, string> = {
   out_of_time: "review 在 mra 的時間上限內沒有完成",
 };
 
+/** The fixed meaning of a documented code, for a reply that must not quote mra. */
+export function mraFailureCodeMeaning(code: MraFailureCode): string | undefined {
+  return NON_RETRYABLE_REASON[code];
+}
+
 const findingIsValid = (f: unknown): f is ProtocolFinding => {
   if (!f || typeof f !== "object") return false;
   const v = f as Record<string, unknown>;

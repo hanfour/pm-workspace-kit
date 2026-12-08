@@ -17,7 +17,7 @@ import {
   runMraReview as runMraReviewImpl,
 } from "../../adapters/mra";
 import type { ReviewGateway } from "./review";
-import { describeMraFailure } from "./review-messages";
+import { mraFailureLogLine } from "./review-messages";
 import {
   resolveReviewConfig,
   resolveReviewGhToken,
@@ -120,7 +120,7 @@ export async function runMraReviewWithRetry(
   if ((!res.ok || res.incomplete) && !hopeless && !opts.signal.aborted) {
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
-      : `失敗 — ${describeMraFailure(res).logDump}`;
+      : `失敗 — ${mraFailureLogLine(res)}`;
     opts.onLog(
       `mra ${opts.label} 第一次${why}，${MRA_RETRY_BACKOFF_MS / 1000}s 後重試一次`,
     );
