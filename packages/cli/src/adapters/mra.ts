@@ -120,9 +120,13 @@ export function reviewRunTimeoutMs(binary: string, explicitMs?: number): number 
   return seconds === undefined ? DEFAULT_REVIEW_RUN_TIMEOUT_MS : (seconds + REVIEW_RUN_MARGIN_SECONDS) * 1000;
 }
 
+/** How long a probe of an mra's abilities answers before it is asked again. */
+export const MRA_PROBE_TTL_MS = 60_000;
+
 const integrationCapabilityCache = new Map<string, { expiresAt: number; value?: MraIntegrationCapabilities }>();
 
-function integrationCacheKey(binary: string): string {
+/** One mra install: a new key when the binary is replaced or edited in place. */
+export function mraBinaryCacheKey(binary: string): string {
   try {
     const real = realpathSync(binary);
     const st = statSync(real);
@@ -133,7 +137,7 @@ function integrationCacheKey(binary: string): string {
 }
 
 export function mraIntegrationCapabilities(binary: string, fresh = false): MraIntegrationCapabilities | undefined {
-  const key = integrationCacheKey(binary);
+  const key = mraBinaryCacheKey(binary);
   const cached = integrationCapabilityCache.get(key);
   if (!fresh && cached && cached.expiresAt > Date.now()) return cached.value;
   let value: MraIntegrationCapabilities | undefined;
@@ -158,7 +162,7 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
       };
     }
   } catch { /* legacy or unavailable */ }
-  integrationCapabilityCache.set(key, { expiresAt: Date.now() + 60_000, value });
+  integrationCapabilityCache.set(key, { expiresAt: Date.now() + MRA_PROBE_TTL_MS, value });
   return value;
 }
 

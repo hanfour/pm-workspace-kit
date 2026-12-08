@@ -9,7 +9,7 @@
  */
 import { execFileSync } from "node:child_process";
 import * as path from "node:path";
-import { findMraBinary, resolveReviewBaseSha, spawnMraCommand, strippedChildEnv } from "./mra";
+import { findMraBinary, MRA_PROBE_TTL_MS, mraBinaryCacheKey, resolveReviewBaseSha, spawnMraCommand, strippedChildEnv } from "./mra";
 
 /** mra's own bound is 90 s; this leaves it room to stop by itself and report. */
 export const WHY_CAPTURE_TIMEOUT_MS = 150_000;
@@ -20,7 +20,10 @@ export type WhyCaptureResult =
   | { ok: true; captured: number; prs: number; stopped: WhyCaptureStop | null; ms: number }
   | { ok: false; reason: string; ms: number };
 
-const captureSupport = new Map<string, boolean>();
+// Keyed by install, so an mra replaced or edited in place is asked again. A
+// "no" also expires: a shim's file stays the same when the mra behind it is
+// upgraded.
+const captureSupport = new Map<string, { supported: boolean; expiresAt: number }>();
 
 function helpText(binary: string, argv: string[]): string | undefined {
   try {
@@ -37,8 +40,9 @@ function helpText(binary: string, argv: string[]): string | undefined {
  * older than the command could read `why --help` as project names to launch.
  */
 export function whyCaptureSupport(binary: string): "yes" | "no" | "unknown" {
-  const cached = captureSupport.get(binary);
-  if (cached !== undefined) return cached ? "yes" : "no";
+  const key = mraBinaryCacheKey(binary);
+  const cached = captureSupport.get(key);
+  if (cached !== undefined && (cached.supported || cached.expiresAt > Date.now())) return cached.supported ? "yes" : "no";
   const top = helpText(binary, ["--help"]);
   if (top === undefined) return "unknown";
   let supported = false;
@@ -47,7 +51,7 @@ export function whyCaptureSupport(binary: string): "yes" | "no" | "unknown" {
     if (why === undefined) return "unknown";
     supported = /--capture-diff\b/.test(why);
   }
-  captureSupport.set(binary, supported);
+  captureSupport.set(key, { supported, expiresAt: Date.now() + MRA_PROBE_TTL_MS });
   return supported ? "yes" : "no";
 }
 

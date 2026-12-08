@@ -157,6 +157,31 @@ describe("mra why --capture-diff before a review", () => {
     assert.equal((await capture()).ok, true);
   });
 
+  it("an mra upgraded in place to take --capture-diff is asked again", async () => {
+    installMra({ capture: false });
+    assert.equal((await capture()).ok, false);
+    const bin = path.join(tmp, `bin-${installs}`, "mra");
+    fs.writeFileSync(bin, fs.readFileSync(bin, "utf8").replace('"usage: mra why <project> <path> [--json]";', '"usage: mra why <project> <path> [--json]"; echo "  --capture-diff";'));
+    const res = await capture();
+    assert.equal(res.ok, true, JSON.stringify(res));
+  });
+
+  it("an mra behind an unchanged shim that gains --capture-diff is asked again after 60 seconds", async () => {
+    installMra({ capture: false });
+    const dir = path.join(tmp, `bin-${installs}`);
+    fs.renameSync(path.join(dir, "mra"), path.join(dir, "mra-real"));
+    fs.writeFileSync(path.join(dir, "mra"), `#!/bin/sh\nexec "${dir}/mra-real" "$@"\n`, { mode: 0o755 });
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    assert.equal((await capture()).ok, false);
+    const real = path.join(dir, "mra-real");
+    fs.writeFileSync(real, fs.readFileSync(real, "utf8").replace('"usage: mra why <project> <path> [--json]";', '"usage: mra why <project> <path> [--json]"; echo "  --capture-diff";'));
+    mock.timers.tick(30_000);
+    assert.equal((await capture()).ok, false, "a fresh no still answers within 60 s");
+    mock.timers.tick(31_000);
+    const res = await capture();
+    assert.equal(res.ok, true, JSON.stringify(res));
+  });
+
   it("without a base SHA, captures from the merge base of the head and the base branch in the project's checkout", async () => {
     installMra();
     const repo = path.join(tmp, "widgets");
