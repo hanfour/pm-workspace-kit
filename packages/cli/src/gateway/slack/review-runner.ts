@@ -603,8 +603,10 @@ export class ReviewRunner {
       });
       // Incomplete is checked first: the adapter reports it with ok=false, so the
       // failure branch below would otherwise swallow it and tell the user the run
-      // crashed when it only needs a retry.
-      if (res.incomplete) {
+      // crashed when it only needs a retry. A run that ran out of time is not
+      // one of those, even when mra had already written a partial result: the
+      // same run would end the same way, so it gets the out-of-time answer below.
+      if (res.incomplete && !reviewRanOutOfTime(res)) {
         // Still REVIEW_INCOMPLETE after the retry: mra only posted a neutral
         // placeholder, so the PR was never actually evaluated. Do NOT finalize the
         // per-commit claim (that would reject a same-commit retry as "already

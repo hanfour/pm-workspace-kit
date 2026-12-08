@@ -2256,6 +2256,8 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
   for (const [name, result] of [
     ["mra says the run used its whole time allowance", { retryable: false, failureCode: "out_of_time", reason: "review 在 mra 的時間上限內沒有完成（mra: codex ran out of time after 2700s on 12000 changed lines）" }],
     ["the gateway stopped the run at its limit", { timedOut: true, reason: "mra timed out after 5529000ms" }],
+    // mra had written a partial artifact before the gateway's timer fired.
+    ["the gateway stopped a run that had already reported itself incomplete", { timedOut: true, incomplete: true, failureCode: "provider_unavailable", reason: "mra timed out after 5529000ms" }],
   ] as const) {
     it(`when ${name}, the thread is told so and what to do, and the review is not run again`, async () => {
       let ran = 0;
