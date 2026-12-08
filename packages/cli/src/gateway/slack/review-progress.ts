@@ -3,8 +3,6 @@ import type { ReviewStrategy } from "../../adapters/mra";
 
 export type Phase = "prepare" | "history" | "pkb" | "analyze" | "posting" | "done";
 
-// `history` shares prepare's floor: the review starts again from prepare once
-// the capture ends, and the bar must not move backwards.
 const PHASE_FLOOR: Record<Phase, number> = {
   prepare: 5, history: 5, pkb: 20, analyze: 35, posting: 90, done: 100,
 };
@@ -83,6 +81,8 @@ interface ProgressDeps {
 export class ReviewProgress {
   private phase: Phase = "prepare";
   private phaseStart: number;
+  /** The bar never moves backwards: a later phase can start below it. */
+  private peakPct = 0;
   private lastRender = "";
   private timer?: ReturnType<typeof setInterval>;
   private finished = false;
@@ -156,7 +156,8 @@ export class ReviewProgress {
     if (this.finished) return;
     this.maybeAutoAdvance();
     if (this.phase === "done") return;
-    const pct = computePct(this.phase, this.now() - this.phaseStart, this.d.strategy);
+    const pct = Math.max(this.peakPct, computePct(this.phase, this.now() - this.phaseStart, this.d.strategy));
+    this.peakPct = pct;
     const text = renderBar(pct, PHASE_LABEL[this.phase], this.d.headline);
     if (text === this.lastRender) return;
     await this.queueUpdate(text, false);
