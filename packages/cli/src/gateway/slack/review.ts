@@ -31,6 +31,7 @@ import {
   runMraAnalyze as runMraAnalyzeImpl,
   readMraPkbStatus as readMraPkbStatusImpl,
 } from "../../adapters/mra";
+import { runMraWhyCapture as runMraWhyCaptureImpl } from "../../adapters/mra-why-capture";
 import { effectiveMraReviewStrategy } from "../review-policy";
 export { effectiveMraReviewStrategy } from "../review-policy";
 // protectionNotReadyMessage moved to the leaf review-policy module so
@@ -94,6 +95,8 @@ export type MessageTextRead =
 export interface ReviewGateway {
   resolveProjectByRemote: typeof resolveProjectByRemoteImpl;
   runMraReview: typeof runMraReviewImpl;
+  /** Capture the history of a review's changed lines before the review (`review.history`). */
+  runMraWhyCapture: typeof runMraWhyCaptureImpl;
   /** Who will post a review with this provider: PMK (`protocol`) or mra (`legacy`). */
   resolveReviewPath: typeof resolveReviewPathImpl;
   runMraAnalyze: typeof runMraAnalyzeImpl;
@@ -118,6 +121,7 @@ export interface ReviewGateway {
 export const realReviewGateway: ReviewGateway = {
   resolveProjectByRemote: resolveProjectByRemoteImpl,
   runMraReview: runMraReviewImpl,
+  runMraWhyCapture: runMraWhyCaptureImpl,
   resolveReviewPath: resolveReviewPathImpl,
   runMraAnalyze: runMraAnalyzeImpl,
   resolveRepoSlug: resolveRepoSlugImpl,

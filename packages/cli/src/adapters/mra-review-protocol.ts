@@ -143,6 +143,8 @@ export function reviewEnv(
   opts: {
     providerMode?: ReviewProviderMode;
     expectedHeadSha?: string;
+    /** `MRA_REVIEW_WHY=1`: review with the history of the changed lines. */
+    history?: boolean;
   } = {},
 ): NodeJS.ProcessEnv {
   const env = strippedChildEnv();
@@ -155,6 +157,8 @@ export function reviewEnv(
   delete env.MRA_REVIEW_PROVIDER;
   delete env.MRA_REVIEW_ADMIN_OVERRIDE;
   delete env.MRA_REVIEW_EXPECTED_HEAD_SHA;
+  delete env.MRA_REVIEW_WHY;
+  if (opts.history) env.MRA_REVIEW_WHY = "1";
   if (strategy === "personas") env.MRA_REVIEW_PERSONAS = "true";
   if (opts.providerMode) {
     env.MRA_REVIEW_PROVIDER = opts.providerMode;
