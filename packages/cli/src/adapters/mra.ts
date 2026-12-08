@@ -934,6 +934,8 @@ export async function runMraReview(
       ok: false,
       stdout: "",
       stderr: "",
+      retryable: false,
+      mraOutdated: true,
       reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent before using PMK review provider selection",
     };
   }

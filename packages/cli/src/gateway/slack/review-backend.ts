@@ -99,6 +99,8 @@ export async function runMraReviewWithRetry(
     onLog: (m: string) => void;
     backoff: (ms: number, signal: AbortSignal) => Promise<void>;
     signal: AbortSignal;
+    /** Called right before the second attempt starts, so a throw from it still counts as retried. */
+    onRetry?: () => void;
     /** `${verb} ${slug}#${pr}` — used in the retry log line. */
     label: string;
     /**
@@ -129,6 +131,7 @@ export async function runMraReviewWithRetry(
       opts.onLog(`mra ${opts.label} 不重試：GitHub 上可能已有這次的 review，或無法確認`);
     } else if (!opts.signal.aborted) {
       retried = true;
+      opts.onRetry?.();
       res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
     }
   }

@@ -2372,6 +2372,32 @@ describe("ReviewCoordinator failure replies and failure records", () => {
     });
   }
 
+  it("a second attempt that throws is recorded as retried", async () => {
+    let ran = 0;
+    await runCr({ runMraReview: async () => {
+      ran += 1;
+      if (ran === 1) return { ok: false, incomplete: false, stdout: "", stderr: "overloaded\n", reason: "mra exited with code=1" };
+      throw new Error("Unexpected end of JSON input");
+    } } as unknown as Partial<ReviewGateway>);
+    assert.equal(ran, 2);
+    const [skip] = await skippedEvents();
+    assert.equal(skip?.failureClass, "other");
+    assert.equal(skip?.retried, true);
+  });
+
+  it("an mra too old for the review settings says to upgrade it, and is not retried", async () => {
+    let ran = 0;
+    const { last } = await runCr({ runMraReview: async () => {
+      ran += 1;
+      return { ok: false, stdout: "", stderr: "", retryable: false, mraOutdated: true,
+        reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent" };
+    } } as unknown as Partial<ReviewGateway>);
+    assert.equal(ran, 1);
+    assert.match(last, /升級 multi-repo-agent/);
+    assert.ok(last.includes(PR_URL), last);
+    assert.ok(!last.includes("review --provider"), `mra's text reached Slack: ${last}`);
+  });
+
   it("an ordinary mra failure is answered with a fixed line and the code mra gave", async () => {
     const { last } = await runCr(mraEnds({ retryable: false, failureCode: "input_too_large", reason: `PR 的 diff 太大（mra: ${LEAK}）` }));
     assert.match(last, /PR #12 review 失敗/);

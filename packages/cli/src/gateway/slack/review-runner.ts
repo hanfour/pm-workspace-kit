@@ -628,6 +628,7 @@ export class ReviewRunner {
         label: `review ${slug}#${ref.number}`,
         // A failed child may have posted before it failed; a second one would post again.
         mayRetry: async () => (await this.reconcile(thisRun(), ctx.token)).kind === "none",
+        onRetry: () => { retried = true; },
       });
       const { res } = attempt;
       retried = attempt.retried;
@@ -653,7 +654,7 @@ export class ReviewRunner {
           await fail(res.timedOut ? "timeout" : "out_of_time",
             reviewOutOfTimeMessage({ slug, pr: ref.number, url: ref.url, failureCode }), failureCode);
         } else {
-          await fail("mra_failed", mraFailedMessage({ pr: ref.number, url: ref.url, retried, failureCode }), failureCode);
+          await fail("mra_failed", mraFailedMessage({ pr: ref.number, url: ref.url, retried, failureCode, mraOutdated: res.mraOutdated }), failureCode);
         }
         return;
       }

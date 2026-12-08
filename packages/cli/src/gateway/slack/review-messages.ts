@@ -39,7 +39,10 @@ const SEE_GATEWAY_LOG = "詳細原因記在 gateway log，可請 host 查看";
  * The reply when mra ended without a review. mra's reason and stderr stay in
  * the gateway log: they can quote a provider response or a credential.
  */
-export function mraFailedMessage(input: { pr: number; url: string; retried: boolean; failureCode?: MraFailureCode }): string {
+export function mraFailedMessage(input: { pr: number; url: string; retried: boolean; failureCode?: MraFailureCode; mraOutdated?: boolean }): string {
+  if (input.mraOutdated) {
+    return `:warning: PR #${input.pr} review 沒有執行：安裝的 mra 版本不支援目前的 review 設定，請 host 升級 multi-repo-agent 後再重試：${input.url}`;
+  }
   const meaning = input.failureCode ? mraFailureCodeMeaning(input.failureCode) : undefined;
   return (
     `:warning: PR #${input.pr} review 失敗${input.retried ? "（已重試）" : ""}：mra 沒有正常結束${codeNote(input.failureCode)}。` +

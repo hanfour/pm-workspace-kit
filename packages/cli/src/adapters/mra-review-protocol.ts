@@ -39,6 +39,8 @@ export interface MraReviewResult {
    * and a provider request that timed out is not a run out of time.
    */
   timedOut?: true;
+  /** The installed mra cannot run this review at all; nothing was started. */
+  mraOutdated?: true;
   stdout: string;
   stderr: string;
   reason?: string;
