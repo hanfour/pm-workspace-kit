@@ -27,8 +27,9 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LABELS = ['accepted', 'rejected', 'disputed-scope', 'other', 'unanswered'];
 const SMALL = '樣本不足，只看方向';
 
-// Unlisted reasons are "other": a new reason shows up by name instead of
-// silently inflating the failure count.
+// A skip that carries a failureClass is a failure, whatever its reason. Older
+// events have none and are sorted by reason. Unlisted reasons are "other": a
+// new reason shows up by name instead of silently inflating the failure count.
 const SKIP_CATEGORY = {
   'mra-failed': 'failure',
   error: 'failure',
@@ -99,7 +100,7 @@ const roundInt = (x) => (x === null ? null : Math.round(x));
 function categorize(skips) {
   const empty = () => ({ total: 0, reasons: {} });
   return skips.reduce((acc, e) => {
-    const key = SKIP_CATEGORY[e.reason] ?? 'other';
+    const key = typeof e.failureClass === 'string' ? 'failure' : SKIP_CATEGORY[e.reason] ?? 'other';
     const bucket = acc[key];
     return {
       ...acc,
