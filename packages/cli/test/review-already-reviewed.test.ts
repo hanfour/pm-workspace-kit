@@ -7,7 +7,7 @@
 // one sentence they got sent them off to push a commit that did not exist.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { alreadyReviewedMessage, reviewInProgressMessage } from "../src/gateway/slack/review-messages";
+import { alreadyReviewedMessage, reviewInProgressMessage, reviewOutOfTimeMessage } from "../src/gateway/slack/review-messages";
 
 const base = {
   slug: "onead/finance-system",
@@ -102,5 +102,36 @@ describe("reviewInProgressMessage", () => {
     const text = reviewInProgressMessage({ ...input, phase: "settling", isAdmin: true });
     assert.match(text, /20 分鐘/);
     assert.doesNotMatch(text, /`rerun/);
+  });
+});
+
+describe("reviewOutOfTimeMessage", () => {
+  const input = { slug: "acme/api", pr: 7, url: "https://github.com/acme/api/pull/7" };
+
+  it("says the review ran out of time, to look at the PR before running it again, and what to do next", () => {
+    const text = reviewOutOfTimeMessage({ ...input, reason: "codex ran out of time after 2700s on 12000 changed lines" });
+    assert.match(text, /acme\/api#7/);
+    assert.match(text, /時間上限/);
+    assert.match(text, /先到 PR 上確認/);
+    assert.doesNotMatch(text, /沒有貼到|未貼|沒有產生/);
+    assert.match(text, /拆/);
+    assert.match(text, /host/);
+    assert.match(text, /`retry`/);
+    assert.match(text, /人工 review/);
+    assert.match(text, /2700s on 12000 changed lines/);
+    assert.match(text, /https:\/\/github\.com\/acme\/api\/pull\/7/);
+  });
+
+  it("never shows a secret that the reason happens to carry, and bounds its length", () => {
+    const text = reviewOutOfTimeMessage({ ...input, reason: `token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 ${"x".repeat(2000)}` });
+    assert.doesNotMatch(text, /ghp_abcdefghijklmnopqrstuvwxyz0123456789/);
+    assert.equal(/x{300}/.test(text), false);
+    assert.ok(text.length < 1000, String(text.length));
+  });
+
+  it("reads complete without a reason", () => {
+    const text = reviewOutOfTimeMessage(input);
+    assert.match(text, /時間上限/);
+    assert.doesNotMatch(text, /undefined/);
   });
 });

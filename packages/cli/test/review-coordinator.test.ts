@@ -2253,6 +2253,47 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
     assert.match(String(skipped?.type === "review.skipped" && skipped.detail), /code=1.*provider overloaded: 529/);
   });
 
+  for (const [name, result] of [
+    ["mra says the run used its whole time allowance", { retryable: false, failureCode: "out_of_time", reason: "review 在 mra 的時間上限內沒有完成（mra: codex ran out of time after 2700s on 12000 changed lines）" }],
+    ["the gateway stopped the run at its limit", { timedOut: true, reason: "mra timed out after 5529000ms" }],
+    // mra had written a partial artifact before the gateway's timer fired.
+    ["the gateway stopped a run that had already reported itself incomplete", { timedOut: true, incomplete: true, failureCode: "provider_unavailable", reason: "mra timed out after 5529000ms" }],
+  ] as const) {
+    it(`when ${name}, the thread is told so and what to do, and the review is not run again`, async () => {
+      let ran = 0;
+      const web = new FakeWebClient();
+      const gateway = gw({ runMraReview: async () => { ran += 1; return { ok: false, incomplete: false, stdout: "", stderr: "", ...result }; } } as unknown as Partial<ReviewGateway>);
+      await cr(coord(web, gateway));
+      const last = [...web.posted, ...web.updated].map((m) => m.text ?? "").at(-1) ?? "";
+      assert.equal(ran, 1);
+      assert.match(last, /#12 的 review/);
+      assert.match(last, /時間上限/);
+      assert.match(last, /先到 PR 上確認/);
+      assert.match(last, /`retry`/);
+      assert.ok(last.includes(result.reason.slice(-20)), last);
+      assert.doesNotMatch(last, /review 失敗/);
+      const skipped = (await events()).filter((e) => e.type === "review.skipped");
+      assert.deepEqual(skipped.map((e) => e.type === "review.skipped" && e.reason), ["review-out-of-time"]);
+      assert.ok(String(skipped[0]?.type === "review.skipped" && skipped[0].detail).includes(result.reason.slice(-20)));
+    });
+  }
+
+  it("an mra failure whose text says a request timed out is an ordinary failure: retried, and answered as one", async () => {
+    let ran = 0;
+    const web = new FakeWebClient();
+    const gateway = gw({ runMraReview: async () => {
+      ran += 1;
+      return { ok: false, incomplete: false, stdout: "", stderr: "", reason: "mra exited with code=1: provider request timed out after 10s" };
+    } } as unknown as Partial<ReviewGateway>);
+    await cr(coord(web, gateway));
+    const last = [...web.posted, ...web.updated].map((m) => m.text ?? "").at(-1) ?? "";
+    assert.equal(ran, 2);
+    assert.match(last, /review 失敗（已重試）/);
+    assert.doesNotMatch(last, /時間上限/);
+    const skipped = (await events()).filter((e) => e.type === "review.skipped");
+    assert.deepEqual(skipped.map((e) => e.type === "review.skipped" && e.reason), ["mra-failed"]);
+  });
+
   it("an unexpected error records its message, with secrets scrubbed", async () => {
     const gateway = gw({ runMraReview: async () => { throw new Error("boom token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"); } } as unknown as Partial<ReviewGateway>);
     await cr(coord(new FakeWebClient(), gateway));

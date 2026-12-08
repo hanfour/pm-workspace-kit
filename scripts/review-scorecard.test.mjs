@@ -157,6 +157,22 @@ test('sorts skip reasons into failure, capacity, and other', () => {
   });
 });
 
+test('counts a review that ran out of time as a failure', () => {
+  const dir = tmp();
+  writeLines(path.join(dir, 'events-2026-07.log'), [
+    posted('2026-07-04T01:00:00.000Z', 10_000, 0),
+    skipped('2026-07-07T01:00:00.000Z', 'mra-failed'),
+    skipped('2026-07-07T02:00:00.000Z', 'review-out-of-time'),
+    skipped('2026-07-07T03:00:00.000Z', 'review-out-of-time'),
+  ]);
+  const july = monthOf(scorecard({ events: dir, out: tmp(), date: '2026-08-10' }).snapshot, '2026-07');
+  assert.deepEqual(july.skipped, {
+    failure: { total: 3, reasons: { 'mra-failed': 1, 'review-out-of-time': 2 } },
+    capacity: { total: 0, reasons: {} },
+    other: { total: 0, reasons: {} },
+  });
+});
+
 const codeChanged = (changed, unchanged, unknown) => ({
   comments: changed + unchanged + unknown, changed, unchanged, unknown,
   rate: changed + unchanged ? changed / (changed + unchanged) : null,

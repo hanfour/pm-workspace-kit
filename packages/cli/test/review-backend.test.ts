@@ -4,6 +4,7 @@ import {
   buildReviewMraArgs,
   runMraReviewWithRetry,
   postProtocolV1Review,
+  reviewRanOutOfTime,
 } from "../src/gateway/slack/review-backend";
 import type { MraReviewResult } from "../src/adapters/mra";
 
@@ -119,13 +120,30 @@ describe("runMraReviewWithRetry", () => {
 describe("runMraReviewWithRetry and timeouts", () => {
   it("does not run a second full review after the first one timed out", async () => {
     let calls = 0;
-    const gateway = { runMraReview: async () => { calls++; return failRes({ reason: "mra timed out after 1200000ms" }); } } as never;
+    const gateway = { runMraReview: async () => { calls++; return failRes({ timedOut: true, reason: "mra timed out after 1200000ms" }); } } as never;
     const { res, retried } = await runMraReviewWithRetry(gateway, {} as never, {
       onProgress: () => {}, onLog: () => {}, backoff: async () => {}, signal: new AbortController().signal, label: "review o/r#1",
     });
     assert.equal(calls, 1);
     assert.equal(retried, false);
     assert.equal(res.ok, false);
+  });
+});
+
+describe("reviewRanOutOfTime", () => {
+  it("is true when the gateway stopped the run at its limit", () => {
+    assert.equal(reviewRanOutOfTime(failRes({ timedOut: true, reason: "mra timed out after 1200000ms" })), true);
+  });
+  it("is false when mra's own failure text says that something timed out", () => {
+    assert.equal(reviewRanOutOfTime(failRes({ reason: "mra exited with code=1: provider request timed out after 10s" })), false);
+  });
+  it("is true when mra says the run used its whole allowance", () => {
+    assert.equal(reviewRanOutOfTime(failRes({ retryable: false, failureCode: "out_of_time", reason: "codex ran out of time" })), true);
+  });
+  it("is false for any other failure, and for a review that finished", () => {
+    assert.equal(reviewRanOutOfTime(failRes()), false);
+    assert.equal(reviewRanOutOfTime(failRes({ retryable: false, failureCode: "input_too_large" })), false);
+    assert.equal(reviewRanOutOfTime(okRes()), false);
   });
 });
 

@@ -6,6 +6,7 @@
 import type { PrRef } from "../pr-ref";
 import type { FinalizedReview } from "../review-claim";
 import type { SaveOfferResult } from "../review-approval";
+import { redactSecrets } from "../redact";
 
 /** Fields of an mra review result that shape the Slack result line. */
 export interface ReviewOutcome {
@@ -66,6 +67,26 @@ export function reviewResultText(
     return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則）。這個結果沒有 HIGH/CRITICAL blocker，可進一步 approve（仍須通過核准前檢查），但 \`:${origin}:\` 不會主動 approve；請由 PMK admin 在此 channel thread @PMK 回覆 \`approve\` 授權（DM 可直接回覆）${exemptNote}：${ref.url}`;
   }
   return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則；未執行 GitHub approve）：${ref.url}`;
+}
+
+/** Enough for mra's one-line reason; keeps a runaway message out of the thread. */
+const MAX_OUT_OF_TIME_REASON_CHARS = 300;
+
+/**
+ * The reply when a review used its whole time allowance. A second run of the
+ * same change would most likely end the same way, so the reply names what
+ * changes the outcome: a smaller change, a higher limit on the host, or a
+ * human reviewer. It claims nothing about what GitHub holds, because the run
+ * may have posted before its time ran out; it asks the reader to look.
+ * `reason` is the run's own account of how it ended.
+ */
+export function reviewOutOfTimeMessage(input: { slug: string; pr: number; url: string; reason?: string }): string {
+  const reason = input.reason ? `\n> ${redactSecrets(input.reason).slice(0, MAX_OUT_OF_TIME_REASON_CHARS)}` : "";
+  return (
+    `:hourglass: ${input.slug}#${input.pr} 的 review 在時間上限內沒有完成。這通常是因為這個 PR 的變更量太大。${reason}\n` +
+    "重跑前請先到 PR 上確認是否已有 review。可以這樣處理：把 PR 拆小後重新發 `:cr:`；或請 host 調高 mra 的 review 時間上限後，在本 thread 回 `retry` 重跑；急件請改由人工 review。" +
+    `\n${input.url}`
+  );
 }
 
 /** Taipei-local `MM/DD HH:mm` — the zone everyone reading the thread is in. */

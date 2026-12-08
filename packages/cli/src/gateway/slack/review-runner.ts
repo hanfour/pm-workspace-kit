@@ -19,6 +19,7 @@ import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
 import { scrubForAudit } from "../crash-guard";
 import type { PrRef } from "../pr-ref";
+import { redactSecrets } from "../redact";
 import {
   claimReview, forceClaimReview, finalizeReview, markReviewUnconfirmed, readFinalizedReview, readReviewClaimState,
   releaseReview, setRunPhase, settleRunClaim, type ReviewRef, type ReviewRun, type RunOutcome, type RunPhase,
@@ -37,12 +38,14 @@ import {
   priorRunUnreadableMessage,
   canConfirmApproveFromReview,
   reviewResultText,
+  reviewOutOfTimeMessage,
   describeMraFailure,
 } from "./review-messages";
 import {
   buildReviewMraArgs,
   runMraReviewWithRetry,
   postProtocolV1Review,
+  reviewRanOutOfTime,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
 import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
@@ -540,7 +543,7 @@ export class ReviewRunner {
       if (!prep.ok) {
         await skip(
           "prepare-failed",
-          `:warning: PR #${ref.number} 準備失敗（${prep.reason}），略過`,
+          `:warning: PR #${ref.number} 準備失敗（${redactSecrets(prep.reason)}），略過`,
         );
         return;
       }
@@ -600,8 +603,10 @@ export class ReviewRunner {
       });
       // Incomplete is checked first: the adapter reports it with ok=false, so the
       // failure branch below would otherwise swallow it and tell the user the run
-      // crashed when it only needs a retry.
-      if (res.incomplete) {
+      // crashed when it only needs a retry. A run that ran out of time is not
+      // one of those, even when mra had already written a partial result: the
+      // same run would end the same way, so it gets the out-of-time answer below.
+      if (res.incomplete && !reviewRanOutOfTime(res)) {
         // Still REVIEW_INCOMPLETE after the retry: mra only posted a neutral
         // placeholder, so the PR was never actually evaluated. Do NOT finalize the
         // per-commit claim (that would reject a same-commit retry as "already
@@ -614,9 +619,12 @@ export class ReviewRunner {
       if (!res.ok) {
         const { detail, logDump } = describeMraFailure(res);
         onLog(`mra review ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
+        const outOfTime = reviewRanOutOfTime(res);
         await skip(
-          "mra-failed",
-          `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
+          outOfTime ? "review-out-of-time" : "mra-failed",
+          outOfTime
+            ? reviewOutOfTimeMessage({ slug, pr: ref.number, url: ref.url, reason: res.reason })
+            : `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
           [res.reason ?? "unknown", detail].filter(Boolean).join(" | "),
         );
         return;
@@ -707,7 +715,7 @@ export class ReviewRunner {
         // would post a second one.
         onLog(`review: ${slug}#${ref.number} posted, but follow-up failed: ${(err as Error).message}`);
         await deliver(
-          `:warning: ${slug}#${ref.number} 的 review 已貼到 GitHub：${ref.url}\nPMK 在後續記錄時出錯（${(err as Error).message}），這個 thread 可能無法直接 approve。`,
+          `:warning: ${slug}#${ref.number} 的 review 已貼到 GitHub：${ref.url}\nPMK 在後續記錄時出錯（${redactSecrets((err as Error).message ?? String(err))}），這個 thread 可能無法直接 approve。`,
         );
         return;
       }

@@ -33,6 +33,7 @@ const SKIP_CATEGORY = {
   'mra-failed': 'failure',
   error: 'failure',
   'review-incomplete': 'failure',
+  'review-out-of-time': 'failure',
   busy: 'capacity',
 };
 

@@ -35,6 +35,7 @@ import {
   type ProtocolArtifact,
   parseReviewStdout,
   reviewEnv,
+  type MraChildResult,
   type MraReviewResult,
   type ReviewStrategy,
   type ReviewProviderMode,
@@ -87,6 +88,36 @@ export interface MraIntegrationCapabilities {
     resultArtifact: true;
   };
   providers: ["codex"];
+  /** Absent on an mra that states no bound, or states one that cannot be used. */
+  limits?: { reviewMaxRunSeconds: number };
+}
+
+/** The gateway's limit for one review run when mra states no bound of its own. */
+const DEFAULT_REVIEW_RUN_TIMEOUT_MS = 1_200_000;
+/** Waited beyond mra's own bound, so mra reports why it stopped before the gateway stops it. */
+const REVIEW_RUN_MARGIN_SECONDS = 120;
+/** A stated bound above this is taken as a mistake, not a bound. */
+const MAX_REVIEW_RUN_SECONDS = 6 * 60 * 60;
+
+/** `limits.reviewMaxRunSeconds` from `mra integration describe`, when it is a usable bound. */
+function parseReviewMaxRunSeconds(limits: unknown): number | undefined {
+  if (!limits || typeof limits !== "object") return undefined;
+  const seconds = (limits as { reviewMaxRunSeconds?: unknown }).reviewMaxRunSeconds;
+  return typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= MAX_REVIEW_RUN_SECONDS
+    ? seconds
+    : undefined;
+}
+
+/**
+ * How long the gateway lets one `mra` review run before stopping it. mra sizes
+ * its own time allowance from the change under review and states the most a
+ * run may take; the gateway waits that long plus a margin. An mra that states
+ * nothing keeps the fixed limit from before mra stated one.
+ */
+export function reviewRunTimeoutMs(binary: string, explicitMs?: number): number {
+  if (explicitMs !== undefined) return explicitMs;
+  const seconds = mraIntegrationCapabilities(binary)?.limits?.reviewMaxRunSeconds;
+  return seconds === undefined ? DEFAULT_REVIEW_RUN_TIMEOUT_MS : (seconds + REVIEW_RUN_MARGIN_SECONDS) * 1000;
 }
 
 const integrationCapabilityCache = new Map<string, { expiresAt: number; value?: MraIntegrationCapabilities }>();
@@ -113,12 +144,18 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
       stdio: ["ignore", "pipe", "pipe"],
       env: strippedChildEnv(),
     });
-    const parsed = JSON.parse(raw) as Partial<MraIntegrationCapabilities>;
+    const parsed = JSON.parse(raw) as Partial<Omit<MraIntegrationCapabilities, "limits">> & { limits?: unknown };
     const c = parsed.capabilities;
     if (parsed.protocolVersion === "1.0" && c?.analysisOnly === true && c.shaBinding === true &&
         c.sanitizedContext === true && c.blockerUnion === true && c.resultArtifact === true &&
         Array.isArray(parsed.providers) && parsed.providers.length === 1 && parsed.providers[0] === "codex") {
-      value = parsed as MraIntegrationCapabilities;
+      const reviewMaxRunSeconds = parseReviewMaxRunSeconds(parsed.limits);
+      value = {
+        protocolVersion: parsed.protocolVersion,
+        capabilities: c,
+        providers: ["codex"],
+        ...(reviewMaxRunSeconds === undefined ? {} : { limits: { reviewMaxRunSeconds } }),
+      };
     }
   } catch { /* legacy or unavailable */ }
   integrationCapabilityCache.set(key, { expiresAt: Date.now() + 60_000, value });
@@ -691,17 +728,12 @@ function spawnMraCommand(
   onProgress: ((line: string) => void) | undefined,
   /** When aborted (gateway shutdown / drain), stop the child's process group and settle. */
   signal?: AbortSignal,
-): Promise<{ ok: boolean; stdout: string; stderr: string; reason?: string }> {
+): Promise<MraChildResult> {
   return new Promise((resolve) => {
     let timeoutHandle: NodeJS.Timeout | undefined;
     let settled = false;
     let onAbort: (() => void) | undefined;
-    const settle = (r: {
-      ok: boolean;
-      stdout: string;
-      stderr: string;
-      reason?: string;
-    }): void => {
+    const settle = (r: MraChildResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutHandle);
@@ -807,7 +839,8 @@ function spawnMraCommand(
           signal ? ` signal=${signal}` : ""
         }${stderr.trim() ? `: ${lastStderrLine}` : ""}`;
       }
-      settle({ ok: false, stdout, stderr, reason });
+      const ranOutOfTime = timedOut && !aborted && !stdoutOverflowed;
+      settle({ ok: false, stdout, stderr, reason, ...(ranOutOfTime ? { timedOut: true as const } : {}) });
     }));
   });
 }
@@ -816,7 +849,7 @@ function spawnMraCommand(
  * Run `mra review <project> --pr <pr>` as a write-protected subprocess.
  * Secrets are stripped from the child env (see {@link REVIEW_SECRET_ENV_DENYLIST}).
  * No retry here; the coordinator owns retry policy.
- * Default timeout is 600s (reviews are substantially slower than asks).
+ * The run is stopped at {@link reviewRunTimeoutMs} unless `timeoutMs` is given.
  */
 export async function runMraReview(
   args: {
@@ -886,7 +919,7 @@ export async function runMraReview(
     const requestSha256 = createHash("sha256").update(requestJson).digest("hex");
     writeFileSync(requestPath, requestJson, { mode: 0o600 });
     const env = strippedChildEnv();
-    const timeoutMs = args.timeoutMs ?? 1_200_000;
+    const timeoutMs = reviewRunTimeoutMs(binary, args.timeoutMs);
     try {
       const raw = await spawnMraCommand(binary, ["integration", "review", "--request", requestPath, "--result", resultPath, "--events", eventsPath], args.cwd, env, timeoutMs, opts.onProgress, args.signal);
       if (!existsSync(resultPath)) return { ...raw, ok: false, reason: raw.reason ?? "mra protocol result artifact missing" };
@@ -904,10 +937,7 @@ export async function runMraReview(
       reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent before using PMK review provider selection",
     };
   }
-  // 20 min: the debate pipeline runs sequential multi-agent stages (round 1 →
-  // mailbox voting → synthesis); on a large PR (many files / >5 findings) that
-  // legitimately exceeds 10 min even with a PKB, so 600s timed out mid-pipeline.
-  const timeoutMs = args.timeoutMs ?? 1_200_000;
+  const timeoutMs = reviewRunTimeoutMs(binary, args.timeoutMs);
   const argv = buildReviewArgv(args.project, args.pr, args.strategy, args.providerMode);
   const env = reviewEnv(args.strategy, {
     providerMode: args.providerMode,

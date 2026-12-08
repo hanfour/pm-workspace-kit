@@ -338,6 +338,7 @@ describe("evaluateProtocolArtifact", () => {
     assert.equal(res.incomplete, true);
     assert.notEqual(res.retryable, false);
     assert.match(res.reason ?? "", /503/);
+    assert.equal(res.failureCode, "provider_unavailable");
   });
 
   it("an old-style partial artifact without a code is still incomplete", async () => {
@@ -356,6 +357,41 @@ describe("evaluateProtocolArtifact", () => {
     assert.deepEqual([account.ok, account.incomplete, account.retryable], [false, false, false]);
     assert.match(account.reason ?? "", /host/);
     assert.match(account.reason ?? "", /INSUFFICIENT_BALANCE/);
+  });
+});
+
+describe("evaluateProtocolArtifact and mra's failure code", () => {
+  const expected = { requestId: "req-1", requestSha256: "r".repeat(64), headSha: "h".repeat(40), baseSha: "b".repeat(40) };
+  const failedWith = async (error: { code: string; retryable?: false; message: string }) => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const { createHash } = await import("node:crypto");
+    const body = {
+      schema: "io.mra.integration.review-result/v1", protocolVersion: "1.0",
+      requestId: expected.requestId, requestSha256: expected.requestSha256,
+      subject: { headSha: expected.headSha, baseSha: expected.baseSha },
+      producer: { product: "multi-repo-agent" },
+      context: { mode: "sanitized-untrusted", nativeRepositoryInstructions: false },
+      providers: [{ provider: "codex", status: "partial" }],
+      analysis: { status: "partial", verdict: "inconclusive" },
+      findings: [], blockerLedger: [], summary: "Review incomplete",
+      errors: [{ category: "provider", phase: "analysis", ...error }],
+    };
+    const artifact = { ...body, artifactSha256: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
+    return evaluateProtocolArtifact({ ok: false, stdout: "", stderr: "", reason: "mra exited with code=1" }, artifact, expected);
+  };
+
+  it("names a run that used its whole time allowance, so a caller need not read the wording", async () => {
+    const res = await failedWith({ code: "out_of_time", retryable: false, message: "codex ran out of time after 2700s on 12000 changed lines" });
+    assert.deepEqual([res.ok, res.incomplete, res.retryable, res.failureCode], [false, false, false, "out_of_time"]);
+    assert.match(res.reason ?? "", /時間上限/);
+    assert.match(res.reason ?? "", /2700s on 12000 changed lines/);
+  });
+
+  it("carries no code for one mra does not document", async () => {
+    for (const retryable of [false, undefined] as const) {
+      const res = await failedWith({ code: "out_of_time because the provider said so", retryable, message: "something else" });
+      assert.deepEqual([res.ok, res.failureCode], [false, undefined]);
+    }
   });
 });
 
