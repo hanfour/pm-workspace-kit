@@ -164,6 +164,13 @@ export interface ReviewConfig {
    * no active-account switch). Unset → host ambient gh (default).
    */
   ghToken?: SecretSource;
+  /**
+   * Review with the history of the changed lines: which pull requests wrote
+   * them and what people said there, so a change that undoes a recorded
+   * decision can be told. Adds a capture step of up to 150 s before each
+   * protocol review. Off when absent.
+   */
+  history: boolean;
 }
 
 export interface GatewayConfig {
@@ -511,6 +518,7 @@ function normaliseReviewConfig(raw: unknown): Partial<ReviewConfig> | undefined 
     out.providerMode = o.providerMode;
   if (typeof o.expectedGhUser === "string")
     out.expectedGhUser = o.expectedGhUser;
+  if (typeof o.history === "boolean") out.history = o.history;
   const ghToken = secretField(o.ghToken, "review.ghToken");
   if (ghToken !== undefined) out.ghToken = ghToken;
   return out;
@@ -651,6 +659,7 @@ export function resolveReviewConfig(raw?: Partial<ReviewConfig>): ReviewConfig {
       : raw?.providerMode === "dual" ? "dual" : "codex",
     expectedGhUser: raw?.expectedGhUser,
     ghToken: raw?.ghToken,
+    history: raw?.history === true,
   };
 }
 

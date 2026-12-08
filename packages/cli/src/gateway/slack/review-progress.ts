@@ -1,17 +1,17 @@
 import type { WebClient } from "@slack/web-api";
 import type { ReviewStrategy } from "../../adapters/mra";
 
-export type Phase = "prepare" | "pkb" | "analyze" | "posting" | "done";
+export type Phase = "prepare" | "history" | "pkb" | "analyze" | "posting" | "done";
 
 const PHASE_FLOOR: Record<Phase, number> = {
-  prepare: 5, pkb: 20, analyze: 35, posting: 90, done: 100,
+  prepare: 5, history: 5, pkb: 20, analyze: 35, posting: 90, done: 100,
 };
 const ANALYZE_CAP = 85;
 const EXPECTED_ANALYZE_MS: Record<ReviewStrategy, number> = {
   debate: 210_000, personas: 210_000, standard: 90_000,
 };
 export const PHASE_LABEL: Record<Phase, string> = {
-  prepare: "準備工作區", pkb: "建立/載入知識庫", analyze: "分析中",
+  prepare: "準備工作區", history: "讀取相關 PR 歷史", pkb: "建立/載入知識庫", analyze: "分析中",
   posting: "貼上 review", done: "完成",
 };
 
@@ -81,6 +81,8 @@ interface ProgressDeps {
 export class ReviewProgress {
   private phase: Phase = "prepare";
   private phaseStart: number;
+  /** The bar never moves backwards: a later phase can start below it. */
+  private peakPct = 0;
   private lastRender = "";
   private timer?: ReturnType<typeof setInterval>;
   private finished = false;
@@ -98,13 +100,16 @@ export class ReviewProgress {
   }
 
   onLine(line: string): void {
-    if (this.finished) return;
     const next = phaseFromLine(line);
-    if (next && next !== this.phase) {
-      this.phase = next;
-      this.phaseStart = this.now();
-      void this.tick();
-    }
+    if (next) this.enter(next);
+  }
+
+  /** Move to a phase the gateway runs itself, such as the history capture. */
+  enter(next: Phase): void {
+    if (this.finished || next === this.phase) return;
+    this.phase = next;
+    this.phaseStart = this.now();
+    void this.tick();
   }
 
   /**
@@ -151,7 +156,8 @@ export class ReviewProgress {
     if (this.finished) return;
     this.maybeAutoAdvance();
     if (this.phase === "done") return;
-    const pct = computePct(this.phase, this.now() - this.phaseStart, this.d.strategy);
+    const pct = Math.max(this.peakPct, computePct(this.phase, this.now() - this.phaseStart, this.d.strategy));
+    this.peakPct = pct;
     const text = renderBar(pct, PHASE_LABEL[this.phase], this.d.headline);
     if (text === this.lastRender) return;
     await this.queueUpdate(text, false);

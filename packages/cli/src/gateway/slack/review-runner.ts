@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
-import { appendGatewayEvent, type ReviewDedupedEvent, type ReviewFailureClass, type ReviewSkippedEvent } from "../events";
+import { appendGatewayEvent, type ReviewDedupedEvent, type ReviewFailureClass, type ReviewHistoryRecord, type ReviewSkippedEvent } from "../events";
 import type { MraFailureCode } from "../../adapters/mra-review-protocol";
 import type { PrRef } from "../pr-ref";
 import { redactSecrets } from "../redact";
@@ -45,6 +45,7 @@ import {
 } from "./review-messages";
 import {
   buildReviewMraArgs,
+  captureReviewHistory,
   runMraReviewWithRetry,
   postProtocolV1Review,
   reviewRanOutOfTime,
@@ -98,6 +99,8 @@ interface InFlightReview {
   threadTs: string;
   actorUserId: string;
   projectKey: string;
+  /** How the run's history capture went, once it has run. */
+  history: () => ReviewHistoryRecord | undefined;
 }
 
 interface WaitingTrigger {
@@ -154,6 +157,7 @@ export class ReviewRunner {
       } catch {
         /* best-effort */
       }
+      const history = e.history();
       log(`review: interrupted ${e.label} by shutdown — mra told to stop; claim released once it exits`);
       // Recorded here, synchronously: the run's own failure path may never get
       // to execute before the process exits.
@@ -163,6 +167,7 @@ export class ReviewRunner {
         repo: `${e.claimRef.owner}/${e.claimRef.repo}`,
         pr: e.claimRef.pr,
         reason: "shutdown",
+        ...(history === undefined ? {} : { history }),
       });
       // B: tell the thread its review was cut short + how to re-run. reply() is
       // best-effort (swallows its own errors), so a notice never rejects.
@@ -317,6 +322,9 @@ export class ReviewRunner {
       await this.deps.reply(ctx.channelId, ctx.threadTs, text);
     };
 
+    // How the history capture went, once it has run; recorded on this run's event.
+    let history: ReviewHistoryRecord | undefined;
+
     const skip = async (reason: string, msg: string, failure?: FailureFields): Promise<void> => {
       if (controller.signal.aborted) {
         // drainOnShutdown already recorded this run and told the thread how to
@@ -332,6 +340,7 @@ export class ReviewRunner {
         pr: ref.number,
         reason,
         ...failure,
+        ...(history === undefined ? {} : { history }),
       });
       await deliver(msg);
     };
@@ -502,6 +511,7 @@ export class ReviewRunner {
       threadTs: ctx.threadTs,
       actorUserId: ctx.reactorUserId,
       projectKey,
+      history: () => history,
     };
     this.inFlight.add(inflight);
     // How far the run got, recorded in the claim before each step it names.
@@ -600,6 +610,21 @@ export class ReviewRunner {
         .then((items) => markPriorReviewComments(items, actor ?? undefined))
         .catch(() => []);
 
+      // The protocol review reads history offline, so it is captured first,
+      // online, under its own time bound. A legacy review looks it up itself.
+      if (ctx.review.history && reviewPath === "protocol") {
+        progress?.enter("history");
+        history = await captureReviewHistory(gateway, {
+          project,
+          cwd: reviewWorkspace,
+          headSha: head.sha,
+          baseRef: prep.baseRef,
+          token: ctx.token,
+          signal: controller.signal,
+        }, `${slug}#${ref.number}`, onLog);
+        progress?.enter("prepare");
+      }
+
       const t0 = Date.now();
       const mraArgs = buildReviewMraArgs({
         reviewWorkspace,
@@ -612,6 +637,7 @@ export class ReviewRunner {
         baseRef: prep.baseRef,
         signal: controller.signal,
         discussion,
+        history: ctx.review.history,
       });
       const onProgress = (line: string) => {
         onLog(`mra review ${slug}#${ref.number}: ${line}`);
@@ -710,6 +736,7 @@ export class ReviewRunner {
         headSha: head.sha,
         forced: forceRerun,
         durationMs: Date.now() - t0,
+        ...(history === undefined ? {} : { history }),
       });
       // Record the verdict, not just "done": a later trigger on this same commit
       // has to be able to say WHAT was decided, or its skip note reads as "your
