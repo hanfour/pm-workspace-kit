@@ -6,7 +6,7 @@
 import type { PrRef } from "../pr-ref";
 import type { FinalizedReview } from "../review-claim";
 import type { SaveOfferResult } from "../review-approval";
-import { redactSecrets } from "../redact";
+import { mraFailureCodeMeaning, type MraFailureCode } from "../../adapters/mra-review-protocol";
 
 /** Fields of an mra review result that shape the Slack result line. */
 export interface ReviewOutcome {
@@ -15,16 +15,44 @@ export interface ReviewOutcome {
   blockerCount?: number;
   /** mra posted a neutral REVIEW_INCOMPLETE placeholder — the review never evaluated the PR. */
   incomplete?: boolean;
-  /** Why, when mra said. Shown with the incomplete notice. */
-  reason?: string;
+  /** mra's documented failure code, named in the incomplete notice. */
+  failureCode?: MraFailureCode;
   protocolVersion?: "1.0";
   artifactSha256?: string;
   analyzedHeadSha?: string;
 }
 
-/** mra's own reason when it gave one; the old generic guess otherwise. */
+/**
+ * mra's code when it gave a documented one; the generic guess otherwise. Never
+ * mra's own words: they can quote a provider response or a credential.
+ */
 function incompleteCause(res: ReviewOutcome): string {
-  return res.reason ? `mra：${res.reason.slice(0, 200)}` : "mra 回報 REVIEW_INCOMPLETE，可能 max-turns 截斷或 provider 呼叫失敗";
+  return res.failureCode
+    ? `mra 回報 REVIEW_INCOMPLETE，代碼 \`${res.failureCode}\``
+    : "mra 回報 REVIEW_INCOMPLETE，可能 max-turns 截斷或 provider 呼叫失敗";
+}
+
+const codeNote = (code?: MraFailureCode): string => (code ? `（代碼 \`${code}\`）` : "");
+const SEE_GATEWAY_LOG = "詳細原因記在 gateway log，可請 host 查看";
+
+/**
+ * The reply when mra ended without a review. mra's reason and stderr stay in
+ * the gateway log: they can quote a provider response or a credential.
+ */
+export function mraFailedMessage(input: { pr: number; url: string; retried: boolean; failureCode?: MraFailureCode; mraOutdated?: boolean }): string {
+  if (input.mraOutdated) {
+    return `:warning: PR #${input.pr} review 沒有執行：安裝的 mra 版本不支援目前的 review 設定，請 host 升級 multi-repo-agent 後再重試：${input.url}`;
+  }
+  const meaning = input.failureCode ? mraFailureCodeMeaning(input.failureCode) : undefined;
+  return (
+    `:warning: PR #${input.pr} review 失敗${input.retried ? "（已重試）" : ""}：mra 沒有正常結束${codeNote(input.failureCode)}。` +
+    `${meaning ? `${meaning}。` : ""}${SEE_GATEWAY_LOG}：${input.url}`
+  );
+}
+
+/** The reply when the run threw. The exception's message stays in the gateway log. */
+export function reviewErrorMessage(input: { pr: number; url: string }): string {
+  return `:warning: PR #${input.pr} review 例外：處理過程中發生未預期的錯誤，${SEE_GATEWAY_LOG}：${input.url}`;
 }
 
 export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
@@ -69,21 +97,17 @@ export function reviewResultText(
   return `:mag: 已完成 ${slug}#${ref.number} review（GitHub action: ${status}；${count} 則；未執行 GitHub approve）：${ref.url}`;
 }
 
-/** Enough for mra's one-line reason; keeps a runaway message out of the thread. */
-const MAX_OUT_OF_TIME_REASON_CHARS = 300;
-
 /**
  * The reply when a review used its whole time allowance. A second run of the
  * same change would most likely end the same way, so the reply names what
  * changes the outcome: a smaller change, a higher limit on the host, or a
  * human reviewer. It claims nothing about what GitHub holds, because the run
  * may have posted before its time ran out; it asks the reader to look.
- * `reason` is the run's own account of how it ended.
+ * `failureCode` is mra's code when it gave a documented one.
  */
-export function reviewOutOfTimeMessage(input: { slug: string; pr: number; url: string; reason?: string }): string {
-  const reason = input.reason ? `\n> ${redactSecrets(input.reason).slice(0, MAX_OUT_OF_TIME_REASON_CHARS)}` : "";
+export function reviewOutOfTimeMessage(input: { slug: string; pr: number; url: string; failureCode?: MraFailureCode }): string {
   return (
-    `:hourglass: ${input.slug}#${input.pr} 的 review 在時間上限內沒有完成。這通常是因為這個 PR 的變更量太大。${reason}\n` +
+    `:hourglass: ${input.slug}#${input.pr} 的 review 在時間上限內沒有完成${codeNote(input.failureCode)}。這通常是因為這個 PR 的變更量太大。\n` +
     "重跑前請先到 PR 上確認是否已有 review。可以這樣處理：把 PR 拆小後重新發 `:cr:`；或請 host 調高 mra 的 review 時間上限後，在本 thread 回 `retry` 重跑；急件請改由人工 review。" +
     `\n${input.url}`
   );
@@ -268,25 +292,17 @@ function lastNonEmptyLine(s?: string): string | undefined {
 }
 
 /**
- * Turn an mra failure into something actionable. Older mra review paths ran
- * providers under `set -euo pipefail` with `2>/dev/null`, so a non-zero provider
- * exit can become a silent `mra exited with code=1` with no stderr — `detail`
- * then falls back to the last stdout phase so the Slack message says WHERE it
- * died; `logDump` records the full picture for the operator's gateway log.
+ * One gateway log line for an mra failure: its reason, last stderr line and
+ * last stdout line. Older mra review paths ran providers under
+ * `set -euo pipefail` with `2>/dev/null`, so a provider failure can surface as
+ * a bare `mra exited with code=1`; the last stdout line then says where it
+ * died. For the operator only: it can quote a provider response or a
+ * credential, so it never goes to Slack or the event log.
  */
-export function describeMraFailure(res: {
-  reason?: string;
-  stderr?: string;
-  stdout?: string;
-}): { detail: string; logDump: string } {
+export function mraFailureLogLine(res: { reason?: string; stderr?: string; stdout?: string }): string {
   const errTail = lastNonEmptyLine(res.stderr);
   const outTail = lastNonEmptyLine(res.stdout);
-  const detail = errTail
-    ? errTail.slice(0, 200)
-    : outTail
-      ? `最後階段：${outTail.slice(0, 140)}`
-      : "";
-  const logDump = [
+  return [
     `reason=${res.reason ?? "unknown"}`,
     errTail
       ? `stderr=${errTail}`
@@ -295,5 +311,4 @@ export function describeMraFailure(res: {
   ]
     .filter(Boolean)
     .join(" | ");
-  return { detail, logDump };
 }

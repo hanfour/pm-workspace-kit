@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
-import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, describeMraFailure, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
+import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, mraFailureLogLine, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
 import { ensureReviewWorkspaceMeta } from "../src/gateway/review-workspace";
 
@@ -2243,14 +2243,17 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
     text: ":cr: https://github.com/onead/OnePixel/pull/12",
   });
 
-  it("a failed mra run records its reason and the last stderr line", async () => {
+  it("a failed mra run records its class in the event, and its reason and last stderr line in the gateway log", async () => {
     const gateway = gw({ runMraReview: async () => ({
       ok: false, incomplete: false, stdout: "", stderr: "first\nprovider overloaded: 529\n", reason: "mra exited with code=1",
     }) } as unknown as Partial<ReviewGateway>);
-    await cr(coord(new FakeWebClient(), gateway));
+    const logs: string[] = [];
+    await cr(coord(new FakeWebClient(), gateway, (m) => logs.push(m)));
     const skipped = (await events()).find((e) => e.type === "review.skipped");
     assert.equal(skipped?.type === "review.skipped" && skipped.reason, "mra-failed");
-    assert.match(String(skipped?.type === "review.skipped" && skipped.detail), /code=1.*provider overloaded: 529/);
+    assert.equal(skipped?.type === "review.skipped" && skipped.failureClass, "mra_failed");
+    assert.doesNotMatch(String(skipped?.type === "review.skipped" && skipped.detail), /529/);
+    assert.ok(logs.some((l) => /code=1.*provider overloaded: 529/.test(l)), logs.join("\n"));
   });
 
   for (const [name, result] of [
@@ -2270,11 +2273,11 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
       assert.match(last, /時間上限/);
       assert.match(last, /先到 PR 上確認/);
       assert.match(last, /`retry`/);
-      assert.ok(last.includes(result.reason.slice(-20)), last);
+      assert.ok(!last.includes(result.reason.slice(-20)), last);
       assert.doesNotMatch(last, /review 失敗/);
       const skipped = (await events()).filter((e) => e.type === "review.skipped");
       assert.deepEqual(skipped.map((e) => e.type === "review.skipped" && e.reason), ["review-out-of-time"]);
-      assert.ok(String(skipped[0]?.type === "review.skipped" && skipped[0].detail).includes(result.reason.slice(-20)));
+      assert.ok(!String(skipped[0]?.type === "review.skipped" && skipped[0].detail).includes(result.reason.slice(-20)));
     });
   }
 
@@ -2294,13 +2297,14 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
     assert.deepEqual(skipped.map((e) => e.type === "review.skipped" && e.reason), ["mra-failed"]);
   });
 
-  it("an unexpected error records its message, with secrets scrubbed", async () => {
+  it("an unexpected error keeps its message out of the event and in the gateway log", async () => {
     const gateway = gw({ runMraReview: async () => { throw new Error("boom token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"); } } as unknown as Partial<ReviewGateway>);
-    await cr(coord(new FakeWebClient(), gateway));
+    const logs: string[] = [];
+    await cr(coord(new FakeWebClient(), gateway, (m) => logs.push(m)));
     const skipped = (await events()).find((e) => e.type === "review.skipped");
     const detail = String(skipped?.type === "review.skipped" && skipped.detail);
-    assert.match(detail, /boom/);
-    assert.doesNotMatch(detail, /ghp_abcdefghijklmnopqrstuvwxyz0123456789/);
+    assert.doesNotMatch(detail, /boom|ghp_/);
+    assert.ok(logs.some((l) => /boom/.test(l)), logs.join("\n"));
   });
 
   it("a trigger on an already reviewed commit is recorded as deduped, not skipped", async () => {
@@ -2324,6 +2328,151 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
     await cr(coord(new FakeWebClient(), gw()));
     const deduped = (await events()).find((e) => e.type === "review.deduped");
     assert.equal(deduped?.type === "review.deduped" && deduped.state, "running");
+  });
+});
+
+describe("ReviewCoordinator failure replies and failure records", () => {
+  const PR_URL = "https://github.com/acme/widgets/pull/12";
+  const FAKE_PAT = `github_pat_${"A1b2C3d4E5".repeat(8)}`;
+  const PROVIDER_BLOB = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+  const LEAK = `${FAKE_PAT} ${PROVIDER_BLOB}`;
+  const skippedEvents = async () =>
+    (await import("../src/gateway/events")).readGatewayEvents().flatMap((e) => (e.type === "review.skipped" ? [e] : []));
+  const eventLogText = () => {
+    const dir = path.join(tmp, ".pmk", "gateway");
+    return fs.readdirSync(dir).filter((f) => f.startsWith("events")).map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("");
+  };
+  const runCr = async (over: Partial<ReviewGateway>) => {
+    const web = new FakeWebClient();
+    const logs: string[] = [];
+    await coord(web, gw({ resolveRepoSlug: async () => "acme/widgets", ...over }), (m) => logs.push(m)).fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: `:cr: ${PR_URL}` });
+    return { texts: [...web.posted, ...web.updated].map((m) => m.text ?? ""), last: [...web.posted, ...web.updated].map((m) => m.text ?? "").at(-1) ?? "", logs };
+  };
+  const mraEnds = (result: Record<string, unknown>) =>
+    ({ runMraReview: async () => ({ ok: false, incomplete: false, stdout: `phase\n${LEAK}`, stderr: `first\n${LEAK}\n`, ...result }) }) as unknown as Partial<ReviewGateway>;
+
+  const leaking: Array<[string, Partial<ReviewGateway>]> = [
+    ["an ordinary mra failure", mraEnds({ reason: `mra exited with code=1: ${LEAK}` })],
+    ["a review mra left incomplete", mraEnds({ incomplete: true, failureCode: "analysis_incomplete", reason: LEAK })],
+    ["a review out of time", mraEnds({ retryable: false, failureCode: "out_of_time", reason: `review 在 mra 的時間上限內沒有完成（mra: ${LEAK}）` })],
+    ["an unexpected error", { runMraReview: async () => { throw new Error(`boom ${LEAK}`); } } as unknown as Partial<ReviewGateway>],
+  ];
+  for (const [name, over] of leaking) {
+    it(`${name}: the reply and the event carry no mra or provider text, the gateway log does`, async () => {
+      const { texts, last, logs } = await runCr(over);
+      for (const t of texts) {
+        assert.ok(!t.includes("github_pat_"), `a token reached Slack: ${t}`);
+        assert.ok(!t.includes("overloaded_error"), `provider output reached Slack: ${t}`);
+      }
+      assert.ok(last.includes(PR_URL), `the reply links the PR: ${last}`);
+      const log = eventLogText();
+      assert.ok(!log.includes("github_pat_") && !log.includes("overloaded_error"), log);
+      assert.equal((await skippedEvents()).length, 1);
+      assert.ok(logs.some((l) => l.includes(FAKE_PAT) && l.includes(PROVIDER_BLOB)), logs.join("\n"));
+    });
+  }
+
+  it("a second attempt that throws is recorded as retried", async () => {
+    let ran = 0;
+    await runCr({ runMraReview: async () => {
+      ran += 1;
+      if (ran === 1) return { ok: false, incomplete: false, stdout: "", stderr: "overloaded\n", reason: "mra exited with code=1" };
+      throw new Error("Unexpected end of JSON input");
+    } } as unknown as Partial<ReviewGateway>);
+    assert.equal(ran, 2);
+    const [skip] = await skippedEvents();
+    assert.equal(skip?.failureClass, "other");
+    assert.equal(skip?.retried, true);
+  });
+
+  it("an mra too old for the review settings says to upgrade it, and is not retried", async () => {
+    let ran = 0;
+    const { last } = await runCr({ runMraReview: async () => {
+      ran += 1;
+      return { ok: false, stdout: "", stderr: "", retryable: false, mraOutdated: true,
+        reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent" };
+    } } as unknown as Partial<ReviewGateway>);
+    assert.equal(ran, 1);
+    assert.match(last, /升級 multi-repo-agent/);
+    assert.ok(last.includes(PR_URL), last);
+    assert.ok(!last.includes("review --provider"), `mra's text reached Slack: ${last}`);
+  });
+
+  it("an ordinary mra failure is answered with a fixed line and the code mra gave", async () => {
+    const { last } = await runCr(mraEnds({ retryable: false, failureCode: "input_too_large", reason: `PR 的 diff 太大（mra: ${LEAK}）` }));
+    assert.match(last, /PR #12 review 失敗/);
+    assert.match(last, /`input_too_large`/);
+    assert.match(last, /拆小 PR/);
+  });
+
+  const RAW = "words-only-the-log-may-hold";
+  const classes: Array<[string, Partial<ReviewGateway>, { reason: string; failureClass: string; retried: boolean; failureCode?: string }]> = [
+    ["mra failed, and failed again on the retry", mraEnds({ reason: `mra exited with code=1: ${RAW}` }),
+      { reason: "mra-failed", failureClass: "mra_failed", retried: true }],
+    ["mra failed for good", mraEnds({ retryable: false, failureCode: "provider_account", reason: RAW }),
+      { reason: "mra-failed", failureClass: "mra_failed", retried: false, failureCode: "provider_account" }],
+    ["mra left the review incomplete twice", mraEnds({ incomplete: true, failureCode: "analysis_incomplete", reason: RAW }),
+      { reason: "review-incomplete", failureClass: "incomplete", retried: true, failureCode: "analysis_incomplete" }],
+    ["mra ran out of its own time", mraEnds({ retryable: false, failureCode: "out_of_time", reason: RAW }),
+      { reason: "review-out-of-time", failureClass: "out_of_time", retried: false, failureCode: "out_of_time" }],
+    ["the gateway stopped the run at its limit", mraEnds({ timedOut: true, reason: `mra timed out after 5529000ms ${RAW}` }),
+      { reason: "review-out-of-time", failureClass: "timeout", retried: false }],
+    ["the checkout could not be prepared", { prepareReviewClone: async () => ({ ok: false, reason: `git fetch failed ${RAW}` }) } as unknown as Partial<ReviewGateway>,
+      { reason: "prepare-failed", failureClass: "prepare_failed", retried: false }],
+    ["GitHub could not say whether the post landed", {
+      runMraReview: async () => eligibleReviewResult(),
+      createPullRequestReview: async () => { throw new Error(`socket hang up ${RAW}`); },
+      findReviewByRunId: async () => { throw new Error("lookup failed"); },
+    } as unknown as Partial<ReviewGateway>, { reason: "post-unconfirmed", failureClass: "post_failed", retried: false }],
+    ["an unexpected error", { runMraReview: async () => { throw new Error(`boom ${RAW}`); } } as unknown as Partial<ReviewGateway>,
+      { reason: "error", failureClass: "other", retried: false }],
+  ];
+  for (const [name, over, want] of classes) {
+    it(`when ${name}, one review.skipped records it as ${want.failureClass}`, async () => {
+      await runCr(over);
+      const skipped = await skippedEvents();
+      assert.equal(skipped.length, 1);
+      const [e] = skipped;
+      assert.deepEqual(
+        { reason: e!.reason, failureClass: e!.failureClass, retried: e!.retried, failureCode: e!.failureCode },
+        { reason: want.reason, failureClass: want.failureClass, retried: want.retried, failureCode: want.failureCode },
+      );
+      assert.ok(Number.isInteger(e!.durationMs) && e!.durationMs! >= 0, `durationMs: ${e!.durationMs}`);
+      assert.ok(e!.detail && !e!.detail.includes(RAW), `detail: ${e!.detail}`);
+    });
+  }
+
+  it("refusals record no failure class and keep their detail as it was", async () => {
+    const web = new FakeWebClient();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const c = coord(web, gw({
+      resolveRepoSlug: async () => "acme/widgets",
+      getPrHead: async ({ pr }: { pr: number }) => ({ sha: `head-${pr}`, baseRef: "main" }),
+      runMraReview: async () => {
+        calls++;
+        if (calls === 1) await gate;
+        return eligibleReviewResult(`head-${calls}`);
+      },
+    } as unknown as Partial<ReviewGateway>), () => {}, { maxConcurrent: 3, maxConcurrentPerUser: 1 });
+    const first = c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: `:cr: ${PR_URL}` });
+    await new Promise((resolve) => setImmediate(resolve));
+    await c.fromMessage({ channelId: "C1", threadTs: "1.2", userId: "U1", text: ":cr: https://github.com/acme/widgets/pull/13" });
+    release();
+    await first;
+    await c.fromMessage({ channelId: "C1", threadTs: "1.1", userId: "U1", text: `:cr: ${PR_URL}` });
+    c.closeAdmission();
+    await c.fromMessage({ channelId: "C1", threadTs: "1.3", userId: "U1", text: ":cr: https://github.com/acme/widgets/pull/14" });
+    const all = (await import("../src/gateway/events")).readGatewayEvents();
+    const skipped = all.flatMap((e) => (e.type === "review.skipped" ? [e] : []));
+    assert.deepEqual(skipped.map((e) => e.reason), ["busy", "shutdown"]);
+    for (const e of skipped) {
+      assert.deepEqual(Object.keys(e).sort(), ["actor", "at", "pr", "reason", "repo", "type"], JSON.stringify(e));
+    }
+    const deduped = all.filter((e) => e.type === "review.deduped");
+    assert.equal(deduped.length, 1);
+    assert.ok(!("failureClass" in deduped[0]!), JSON.stringify(deduped[0]));
   });
 });
 
@@ -2438,25 +2587,25 @@ describe("review/approve result text (pure)", () => {
   });
 });
 
-describe("describeMraFailure (pure)", () => {
-  it("uses the last non-empty stderr line (ANSI stripped, capped) as the detail", () => {
-    const { detail } = describeMraFailure({
+describe("mraFailureLogLine (pure)", () => {
+  it("names the reason and the last non-empty stderr line, ANSI stripped", () => {
+    const line = mraFailureLogLine({
       reason: "mra exited with code=1",
       stderr: "some warning\n\u001b[0;31mfatal: could not read Username\u001b[0m",
       stdout: "",
-    } as never);
-    assert.match(detail, /fatal: could not read Username/);
-    assert.ok(!detail.includes("\u001b"), "ANSI escape bytes must be stripped");
-    assert.ok(!/\[0;3\dm/.test(detail), "ANSI colour codes must be stripped");
+    });
+    assert.match(line, /reason=mra exited with code=1/);
+    assert.match(line, /stderr=fatal: could not read Username/);
+    assert.ok(!line.includes("\u001b"), "ANSI escape bytes must be stripped");
   });
-  it("falls back to the last stdout phase when stderr is empty (mra swallowed claude's error)", () => {
-    const { detail, logDump } = describeMraFailure({
+  it("says stderr was empty and names the last stdout phase (mra swallowed the provider error)", () => {
+    const line = mraFailureLogLine({
       reason: "mra exited with code=1",
       stderr: "",
-      stdout: "[1;37m[review] reviewing erp[0m\n[1;37m[review] running Claude (sonnet)...[0m",
-    } as never);
-    assert.match(detail, /最後階段.*running Claude/);
-    assert.match(logDump, /swallow|2>\/dev\/null|empty/i);
+      stdout: "[1;37m[review] reviewing erp[0m\n[1;37m[review] running the provider...[0m",
+    });
+    assert.match(line, /swallow|2>\/dev\/null|empty/i);
+    assert.match(line, /stdout\(last\)=.*running the provider/);
   });
 });
 
@@ -2483,7 +2632,7 @@ describe("ReviewCoordinator transient-failure retry", () => {
     assert.ok(!allTexts.some((t) => /失敗/.test(t)), "no failure message when the retry succeeds");
   });
 
-  it("after the retry also fails: posts an enriched failure (reason + detail) and logs a dump", async () => {
+  it("after the retry also fails: posts a fixed failure line and logs the reason and last phase", async () => {
     const web = new FakeWebClient();
     const logs: string[] = [];
     let calls = 0;
@@ -2492,7 +2641,7 @@ describe("ReviewCoordinator transient-failure retry", () => {
         calls++;
         return {
           ok: false, reason: "mra exited with code=1",
-          stdout: "[1;37m[review] running Claude (sonnet)...[0m", stderr: "",
+          stdout: "[1;37m[review] running the provider...[0m", stderr: "",
         };
       },
     } as unknown as Partial<ReviewGateway>);
@@ -2504,9 +2653,9 @@ describe("ReviewCoordinator transient-failure retry", () => {
     const allTexts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     const fail = allTexts.find((t) => /失敗/.test(t));
     assert.ok(fail, "a failure message must be posted");
-    assert.match(fail!, /mra exited with code=1/, "the reason is surfaced");
-    assert.match(fail!, /最後階段|running Claude/, "the last phase is surfaced so 'code=1' isn't a dead end");
-    assert.ok(logs.some((l) => /FAILED/.test(l)), "a full failure dump is logged for the operator");
+    assert.doesNotMatch(fail!, /code=1|running the provider/, "mra's own words stay out of the thread");
+    assert.match(fail!, /gateway log/, "the thread is told where the reason is");
+    assert.ok(logs.some((l) => /FAILED.*code=1.*running the provider/.test(l)), "the reason and the last phase are logged for the operator");
   });
 });
 

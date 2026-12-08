@@ -172,22 +172,31 @@ export function resolveReviewPath(providerMode?: ReviewProviderMode): ReviewPath
   return binary && protocolCapabilities(binary, providerMode) ? "protocol" : "legacy";
 }
 
-export function mraSupportsReviewProvider(binary: string): boolean {
+/**
+ * Whether the installed mra takes `review --provider`: "unknown" when `--help`
+ * could not be read (timeout, crash), which says nothing about its version.
+ * Only a definite answer is cached.
+ */
+export function reviewProviderSupport(binary: string): "yes" | "no" | "unknown" {
   const cached = reviewProviderCapability.get(binary);
-  if (cached !== undefined) return cached;
-  let supported = false;
+  if (cached !== undefined) return cached ? "yes" : "no";
+  let help: string;
   try {
-    const help = execFileSync(binary, ["--help"], {
+    help = execFileSync(binary, ["--help"], {
       encoding: "utf8",
       timeout: 5_000,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    supported = /--provider\b/.test(help);
   } catch {
-    supported = false;
+    return "unknown";
   }
+  const supported = /--provider\b/.test(help);
   reviewProviderCapability.set(binary, supported);
-  return supported;
+  return supported ? "yes" : "no";
+}
+
+export function mraSupportsReviewProvider(binary: string): boolean {
+  return reviewProviderSupport(binary) === "yes";
 }
 
 /** mra's own verdict on a PKB (`mra pkb-status`, io.mra.pkb-status/v1). */
@@ -929,13 +938,21 @@ export async function runMraReview(
       rmSync(runDir, { recursive: true, force: true });
     }
   }
-  if (args.providerMode && !mraSupportsReviewProvider(binary)) {
-    return {
-      ok: false,
-      stdout: "",
-      stderr: "",
-      reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent before using PMK review provider selection",
-    };
+  if (args.providerMode) {
+    const support = reviewProviderSupport(binary);
+    if (support === "no") {
+      return {
+        ok: false,
+        stdout: "",
+        stderr: "",
+        retryable: false,
+        mraOutdated: true,
+        reason: "installed `mra` does not support `review --provider`; upgrade multi-repo-agent before using PMK review provider selection",
+      };
+    }
+    if (support === "unknown") {
+      return { ok: false, stdout: "", stderr: "", reason: "could not read `mra --help` to check `review --provider` support" };
+    }
   }
   const timeoutMs = reviewRunTimeoutMs(binary, args.timeoutMs);
   const argv = buildReviewArgv(args.project, args.pr, args.strategy, args.providerMode);

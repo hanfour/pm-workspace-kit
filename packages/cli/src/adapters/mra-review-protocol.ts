@@ -39,6 +39,8 @@ export interface MraReviewResult {
    * and a provider request that timed out is not a run out of time.
    */
   timedOut?: true;
+  /** The installed mra cannot run this review at all; nothing was started. */
+  mraOutdated?: true;
   stdout: string;
   stderr: string;
   reason?: string;
@@ -259,6 +261,11 @@ const NON_RETRYABLE_REASON: Record<string, string> = {
   provider_account: "codex 帳號目前無法使用（額度、權限或金鑰），需要 host 處理",
   out_of_time: "review 在 mra 的時間上限內沒有完成",
 };
+
+/** The fixed meaning of a documented code, for a reply that must not quote mra. */
+export function mraFailureCodeMeaning(code: MraFailureCode): string | undefined {
+  return NON_RETRYABLE_REASON[code];
+}
 
 const findingIsValid = (f: unknown): f is ProtocolFinding => {
   if (!f || typeof f !== "object") return false;

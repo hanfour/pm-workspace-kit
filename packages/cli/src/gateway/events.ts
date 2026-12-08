@@ -18,6 +18,7 @@
  */
 
 import type { AudienceKey } from "@pmk/shared";
+import type { MraFailureCode } from "../adapters/mra-review-protocol";
 import { gatewayDir } from "./config";
 import { appendJsonl, monthlyPath, readJsonl } from "./monthly-jsonl";
 
@@ -357,9 +358,28 @@ export interface ReviewSkippedEvent {
   repo: string;
   pr: number;
   reason: string;
-  /** Why, in the failing component's own words. Scrubbed and bounded. */
+  /**
+   * A failure: one fixed text per failureClass, plus mra's failure code when
+   * known. Never mra's or the model's own words; those go to the gateway log.
+   */
   detail?: string;
+  /** Set when the run failed; absent on a refusal such as `busy` or `shutdown`. */
+  failureClass?: ReviewFailureClass;
+  /** mra's failure code, only when it is one mra documents. */
+  failureCode?: MraFailureCode;
+  /** From the claim to the failure. Set with failureClass. */
+  durationMs?: number;
+  /** Whether mra was run a second time before giving up. Set with failureClass. */
+  retried?: boolean;
 }
+
+/**
+ * How a claimed review run failed. `timeout`: the gateway stopped mra at its
+ * own time limit. `out_of_time`: mra reported it ran out of its time. Both
+ * share the skip reason `review-out-of-time`.
+ */
+export type ReviewFailureClass =
+  | "timeout" | "out_of_time" | "incomplete" | "mra_failed" | "prepare_failed" | "post_failed" | "other";
 
 /**
  * A trigger that started no review because this exact commit already has one.

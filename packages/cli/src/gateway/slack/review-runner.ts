@@ -16,8 +16,8 @@ import { randomUUID } from "node:crypto";
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
-import { appendGatewayEvent, type ReviewDedupedEvent } from "../events";
-import { scrubForAudit } from "../crash-guard";
+import { appendGatewayEvent, type ReviewDedupedEvent, type ReviewFailureClass, type ReviewSkippedEvent } from "../events";
+import type { MraFailureCode } from "../../adapters/mra-review-protocol";
 import type { PrRef } from "../pr-ref";
 import { redactSecrets } from "../redact";
 import {
@@ -39,7 +39,9 @@ import {
   canConfirmApproveFromReview,
   reviewResultText,
   reviewOutOfTimeMessage,
-  describeMraFailure,
+  mraFailureLogLine,
+  mraFailedMessage,
+  reviewErrorMessage,
 } from "./review-messages";
 import {
   buildReviewMraArgs,
@@ -53,8 +55,22 @@ import { mraChildGhEnv, reconcileRun } from "../review-reconcile";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";
-/** Enough for one error line; keeps a runaway stderr out of the event log. */
-const MAX_SKIP_DETAIL_CHARS = 300;
+/**
+ * The skip reason and the fixed event detail of each way a claimed run fails.
+ * The detail never quotes mra, the model or an exception: those can carry a
+ * provider response or a credential, and go to the gateway log instead.
+ */
+const REVIEW_FAILURES: Record<ReviewFailureClass, { reason: string; detail: string }> = {
+  timeout: { reason: "review-out-of-time", detail: "the gateway stopped mra at its time limit" },
+  out_of_time: { reason: "review-out-of-time", detail: "mra ran out of its time limit" },
+  incomplete: { reason: "review-incomplete", detail: "mra finished without a usable verdict" },
+  mra_failed: { reason: "mra-failed", detail: "mra exited without a review" },
+  prepare_failed: { reason: "prepare-failed", detail: "the review checkout could not be prepared" },
+  post_failed: { reason: "post-unconfirmed", detail: "the GitHub post failed and could not be confirmed" },
+  other: { reason: "error", detail: "unexpected error" },
+};
+
+type FailureFields = Pick<ReviewSkippedEvent, "detail" | "failureClass" | "failureCode" | "durationMs" | "retried">;
 
 export interface ReviewRunnerDeps {
   gateway: ReviewGateway;
@@ -301,7 +317,7 @@ export class ReviewRunner {
       await this.deps.reply(ctx.channelId, ctx.threadTs, text);
     };
 
-    const skip = async (reason: string, msg: string, detail?: string): Promise<void> => {
+    const skip = async (reason: string, msg: string, failure?: FailureFields): Promise<void> => {
       if (controller.signal.aborted) {
         // drainOnShutdown already recorded this run and told the thread how to
         // retry. The abort then surfaces here as a failed mra run; reporting it
@@ -315,7 +331,7 @@ export class ReviewRunner {
         repo: slugDisplay,
         pr: ref.number,
         reason,
-        ...(detail ? { detail: scrubForAudit(detail).slice(0, MAX_SKIP_DETAIL_CHARS) } : {}),
+        ...failure,
       });
       await deliver(msg);
     };
@@ -408,6 +424,18 @@ export class ReviewRunner {
     const runId = randomUUID();
     // No later than the claim's own time, so a legacy lookup window covers the run.
     const runClaimedAt = new Date().toISOString();
+    const runStartedMs = Date.now();
+    let retried = false;
+    const fail = (failureClass: ReviewFailureClass, msg: string, failureCode?: MraFailureCode): Promise<void> => {
+      const { reason, detail } = REVIEW_FAILURES[failureClass];
+      return skip(reason, msg, {
+        detail: failureCode ? `${detail} (${failureCode})` : detail,
+        failureClass,
+        ...(failureCode ? { failureCode } : {}),
+        durationMs: Date.now() - runStartedMs,
+        retried,
+      });
+    };
     const claimOpts = { run: { runId, path: reviewPath, ...(poster ? { poster } : {}) } };
     const claimed = forceRerun ? forceClaimReview(claimRef, claimOpts) : claimReview(claimRef, claimOpts);
     if (!claimed) {
@@ -541,8 +569,8 @@ export class ReviewRunner {
         signal: controller.signal,
       });
       if (!prep.ok) {
-        await skip(
-          "prepare-failed",
+        await fail(
+          "prepare_failed",
           `:warning: PR #${ref.number} 準備失敗（${redactSecrets(prep.reason)}），略過`,
         );
         return;
@@ -592,7 +620,7 @@ export class ReviewRunner {
       // Invoke the backend with the transient-failure / REVIEW_INCOMPLETE retry
       // policy; res.status may be reassigned below on the protocol-v1 path.
       advance("child-started");
-      const { res, retried } = await runMraReviewWithRetry(gateway, mraArgs, {
+      const attempt = await runMraReviewWithRetry(gateway, mraArgs, {
         onProgress,
         onLog,
         backoff: (ms, signal) => this.backoff(ms, signal),
@@ -600,7 +628,10 @@ export class ReviewRunner {
         label: `review ${slug}#${ref.number}`,
         // A failed child may have posted before it failed; a second one would post again.
         mayRetry: async () => (await this.reconcile(thisRun(), ctx.token)).kind === "none",
+        onRetry: () => { retried = true; },
       });
+      const { res } = attempt;
+      retried = attempt.retried;
       // Incomplete is checked first: the adapter reports it with ok=false, so the
       // failure branch below would otherwise swallow it and tell the user the run
       // crashed when it only needs a retry. A run that ran out of time is not
@@ -612,21 +643,19 @@ export class ReviewRunner {
         // per-commit claim (that would reject a same-commit retry as "already
         // reviewed" and make the "請重試" advice a dead end) — route through skip so
         // the finally releases the claim, and report honestly.
-        onLog(`mra review ${slug}#${ref.number} REVIEW_INCOMPLETE${retried ? "（重試後仍）" : ""} — 釋放 claim 供重試`);
-        await skip("review-incomplete", reviewResultText(slug, ref, res));
+        onLog(`mra review ${slug}#${ref.number} REVIEW_INCOMPLETE${retried ? "（重試後仍）" : ""} — 釋放 claim 供重試: ${mraFailureLogLine(res)}`);
+        await fail("incomplete", reviewResultText(slug, ref, res), res.failureCode);
         return;
       }
       if (!res.ok) {
-        const { detail, logDump } = describeMraFailure(res);
-        onLog(`mra review ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${logDump}`);
-        const outOfTime = reviewRanOutOfTime(res);
-        await skip(
-          outOfTime ? "review-out-of-time" : "mra-failed",
-          outOfTime
-            ? reviewOutOfTimeMessage({ slug, pr: ref.number, url: ref.url, reason: res.reason })
-            : `:warning: PR #${ref.number} review 失敗${retried ? "（已重試）" : ""}：${res.reason ?? "unknown"}${detail ? `\n> ${detail}` : ""}`,
-          [res.reason ?? "unknown", detail].filter(Boolean).join(" | "),
-        );
+        onLog(`mra review ${slug}#${ref.number} FAILED${retried ? " (after retry)" : ""}: ${mraFailureLogLine(res)}`);
+        const { failureCode } = res;
+        if (reviewRanOutOfTime(res)) {
+          await fail(res.timedOut ? "timeout" : "out_of_time",
+            reviewOutOfTimeMessage({ slug, pr: ref.number, url: ref.url, failureCode }), failureCode);
+        } else {
+          await fail("mra_failed", mraFailedMessage({ pr: ref.number, url: ref.url, retried, failureCode, mraOutdated: res.mraOutdated }), failureCode);
+        }
         return;
       }
 
@@ -649,6 +678,10 @@ export class ReviewRunner {
           // Only once: a branch under active pushing must not be chased.
           const rerun = posting.reason === "review-head-changed" && !ctx.headChangeRerun;
           if (rerun) rerunForNewHead = true;
+          if (posting.reason === "post-unconfirmed") {
+            await fail("post_failed", posting.message);
+            return;
+          }
           await skip(posting.reason, rerun
             ? `:arrows_counterclockwise: PR #${ref.number} 在分析期間有新的 commit，改為 review 最新的 commit。`
             : posting.message);
@@ -719,11 +752,8 @@ export class ReviewRunner {
         );
         return;
       }
-      await skip(
-        "error",
-        `:warning: PR #${ref.number} review 例外：${(err as Error).message}`,
-        (err as Error).message,
-      );
+      onLog(`review: ${slug}#${ref.number} failed with an unexpected error: ${(err as Error).message}`);
+      await fail("other", reviewErrorMessage({ pr: ref.number, url: ref.url }));
     } finally {
       progress?.dispose();
       this.inFlight.delete(inflight);

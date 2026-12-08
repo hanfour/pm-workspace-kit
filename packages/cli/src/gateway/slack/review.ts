@@ -78,7 +78,7 @@ export {
   type ReviewOutcome,
   canConfirmApproveFromReview,
   reviewResultText,
-  describeMraFailure,
+  mraFailureLogLine,
   threadReadFailedMessage,
 } from "./review-messages";
 
