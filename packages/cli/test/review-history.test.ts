@@ -146,6 +146,26 @@ describe("review.history on", () => {
     assert.deepEqual(skipped[0].history, { captured: 3, prs: 2, stopped: null, ms: 1234 });
   });
 
+  it("a shutdown during the review records the capture that had finished on its review.skipped", async () => {
+    const rec = recorder();
+    let started!: () => void;
+    const reviewStarted = new Promise<void>((r) => (started = r));
+    const review = ((args: ReviewArgs) => {
+      started();
+      return new Promise((resolve) => args.signal?.addEventListener("abort", () =>
+        resolve({ ok: false, stdout: "", stderr: "", reason: "aborted" })));
+    }) as ReviewGateway["runMraReview"];
+    const c = coord(new FakeWebClient(), gw(rec, { review }), { history: true });
+    const run = c.fromMessage(TRIGGER);
+    await reviewStarted;
+    await Promise.all(c.drainOnShutdown(() => {}));
+    await run;
+    const skipped = eventsOf("review.skipped");
+    assert.equal(skipped.length, 1);
+    assert.equal(skipped[0].reason, "shutdown");
+    assert.deepEqual(skipped[0].history, { captured: 3, prs: 2, stopped: null, ms: 1234 });
+  });
+
   it("on the legacy path, mra reads the history itself: no capture step, the review still gets the flag", async () => {
     const rec = recorder();
     await coord(new FakeWebClient(), gw(rec, { path: "legacy" }), { history: true, providerMode: "claude" }).fromMessage(TRIGGER);

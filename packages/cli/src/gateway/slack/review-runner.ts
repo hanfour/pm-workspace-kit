@@ -99,6 +99,8 @@ interface InFlightReview {
   threadTs: string;
   actorUserId: string;
   projectKey: string;
+  /** How the run's history capture went, once it has run. */
+  history: () => ReviewHistoryRecord | undefined;
 }
 
 interface WaitingTrigger {
@@ -155,6 +157,7 @@ export class ReviewRunner {
       } catch {
         /* best-effort */
       }
+      const history = e.history();
       log(`review: interrupted ${e.label} by shutdown — mra told to stop; claim released once it exits`);
       // Recorded here, synchronously: the run's own failure path may never get
       // to execute before the process exits.
@@ -164,6 +167,7 @@ export class ReviewRunner {
         repo: `${e.claimRef.owner}/${e.claimRef.repo}`,
         pr: e.claimRef.pr,
         reason: "shutdown",
+        ...(history === undefined ? {} : { history }),
       });
       // B: tell the thread its review was cut short + how to re-run. reply() is
       // best-effort (swallows its own errors), so a notice never rejects.
@@ -507,6 +511,7 @@ export class ReviewRunner {
       threadTs: ctx.threadTs,
       actorUserId: ctx.reactorUserId,
       projectKey,
+      history: () => history,
     };
     this.inFlight.add(inflight);
     // How far the run got, recorded in the claim before each step it names.
