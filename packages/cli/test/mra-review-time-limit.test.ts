@@ -185,4 +185,16 @@ describe("the gateway's time limit for a review run", () => {
     assert.equal(res.mraOutdated, true);
     assert.equal(res.retryable, false);
   });
+
+  it("an mra whose capability check fails is not called outdated", async () => {
+    const bin = path.join(tmp, `bin-broken-${(installs += 1)}`);
+    fs.mkdirSync(bin, { recursive: true });
+    const binary = path.join(bin, "mra");
+    fs.writeFileSync(binary, ["#!/bin/sh", 'if [ "$1" = integration ]; then exit 1; fi', 'if [ "$1" = --help ]; then exit 3; fi', "exit 1", ""].join("\n"), { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${oldEnv.PATH ?? ""}`;
+    const res = await runMraReview({ workspace: tmp, project: "widgets", pr: 7, strategy: "standard", cwd: tmp, providerMode: "codex", path: "legacy" });
+    assert.equal(res.ok, false);
+    assert.equal(res.mraOutdated, undefined);
+    assert.equal(res.retryable, undefined);
+  });
 });
