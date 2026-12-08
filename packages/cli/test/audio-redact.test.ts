@@ -15,6 +15,14 @@ describe("redactSecrets broadened", () => {
     assert.ok(!r.includes("glpat-abcdef1234567890ABCDEF"));
     assert.ok(r.includes("[gitlab-token]"));
   });
+  it("redacts every GitHub token form: fine-grained, classic, OAuth, user, server and refresh", () => {
+    const body = "Ab1".repeat(12);
+    const tokens = [`github_pat_${"A".repeat(22)}_${"b".repeat(59)}`, ...["ghp", "gho", "ghu", "ghs", "ghr"].map((prefix) => `${prefix}_${body}`)];
+    for (const token of tokens) {
+      const r = redactSecrets(`remote: token ${token} was refused`);
+      assert.equal(r, "remote: token [github-token] was refused", token.slice(0, 12));
+    }
+  });
   it("counts high-entropy tokens (possible secrets)", () => {
     assert.ok(countHighEntropyTokens("xQ7zP2bN8kL4mW9rT6yU3vC1sD5fG0hJ4kL") >= 1);
     assert.equal(countHighEntropyTokens("the quarterly roadmap review"), 0);

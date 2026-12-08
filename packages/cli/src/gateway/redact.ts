@@ -4,6 +4,8 @@ export function redactSecrets(s: string): string {
     .replace(/sk-[A-Za-z0-9_-]+/g, "[openai-key]")
     .replace(/xox[bpas]-[A-Za-z0-9-]+/g, "[slack-token]")
     .replace(/AKIA[0-9A-Z]{16}/g, "[aws-key]")
+    // Fine-grained tokens first: their body holds underscores the classic forms do not.
+    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, "[github-token]")
     .replace(/gh[opsru]_[A-Za-z0-9]{20,}/g, "[github-token]")
     .replace(/glpat-[A-Za-z0-9_-]{20,}/g, "[gitlab-token]")
     .replace(/AIza[0-9A-Za-z_-]{35}/g, "[google-key]")
