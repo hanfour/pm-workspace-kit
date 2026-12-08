@@ -20,9 +20,9 @@ export type WhyCaptureResult =
   | { ok: true; captured: number; prs: number; stopped: WhyCaptureStop | null; ms: number }
   | { ok: false; reason: string; ms: number };
 
-// Keyed by install, so an mra replaced or edited in place is asked again. A
-// "no" also expires: a shim's file stays the same when the mra behind it is
-// upgraded.
+// Keyed by install, so an mra replaced or edited in place is asked again.
+// Both answers also expire: a shim's file stays the same when the mra behind
+// it is upgraded or rolled back.
 const captureSupport = new Map<string, { supported: boolean; expiresAt: number }>();
 
 function helpText(binary: string, argv: string[]): string | undefined {
@@ -42,7 +42,7 @@ function helpText(binary: string, argv: string[]): string | undefined {
 export function whyCaptureSupport(binary: string): "yes" | "no" | "unknown" {
   const key = mraBinaryCacheKey(binary);
   const cached = captureSupport.get(key);
-  if (cached !== undefined && (cached.supported || cached.expiresAt > Date.now())) return cached.supported ? "yes" : "no";
+  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.supported ? "yes" : "no";
   const top = helpText(binary, ["--help"]);
   if (top === undefined) return "unknown";
   let supported = false;

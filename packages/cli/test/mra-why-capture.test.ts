@@ -191,6 +191,21 @@ describe("mra why --capture-diff before a review", () => {
     assert.equal(res.ok, true, JSON.stringify(res));
   });
 
+  it("an mra behind an unchanged shim rolled back to one without `why` is never asked to capture after 60 seconds", async () => {
+    installMra();
+    const dir = path.join(tmp, `bin-${installs}`);
+    fs.renameSync(path.join(dir, "mra"), path.join(dir, "mra-real"));
+    fs.writeFileSync(path.join(dir, "mra"), `#!/bin/sh\nexec "${dir}/mra-real" "$@"\n`, { mode: 0o755 });
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    assert.equal((await capture()).ok, true);
+    const real = path.join(dir, "mra-real");
+    fs.writeFileSync(real, fs.readFileSync(real, "utf8").replace('echo "  why <project> <path>[:<start>-<end>] [--json]";', ""));
+    fs.writeFileSync(callsFile, "");
+    mock.timers.tick(61_000);
+    assert.equal((await capture()).ok, false);
+    assert.deepEqual(whyCalls(), [], "an old mra could read `why ... --capture-diff` as projects to launch");
+  });
+
   it("without a base SHA, captures from the merge base of the head and the base branch in the project's checkout", async () => {
     installMra();
     const repo = path.join(tmp, "widgets");
