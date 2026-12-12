@@ -37,7 +37,7 @@
     "http-proxy-middleware": "^2.0.10",
     "webpack-dev-server": "^5.2.5",
     "express@4.22.2": {
-      "body-parser": "1.20.6"
+      "body-parser": "1.20.9"
     },
     "serve-handler": {
       "minimatch": {
