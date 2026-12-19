@@ -16,7 +16,6 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
 import { resolveAudioConfig, resolveOpenAiKey } from "../config";
 import type { LlmProvider } from "../../llm/provider";
@@ -76,8 +75,22 @@ export interface AudioCoordinatorDeps {
   saveAtom?: typeof saveAtom;
 }
 
+interface AudioWebClient {
+  chat: {
+    postMessage(args: { channel: string; thread_ts: string; text: string }): Promise<{ ts?: string }>;
+    update(args: { channel: string; ts: string; text: string }): Promise<unknown>;
+    postEphemeral(args: { channel: string; user: string; text: string }): Promise<unknown>;
+    getPermalink(args: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
+  };
+  conversations: {
+    history(args: {
+      channel: string; latest: string; oldest: string; inclusive: boolean; limit: number;
+    }): Promise<{ messages?: Array<{ files?: Partial<SlackFile>[] }> }>;
+  };
+}
+
 export interface AudioCoordinatorOptions {
-  web: WebClient;
+  web: AudioWebClient;
   config: GatewayConfig;
   onLog: (m: string) => void;
   llm: LlmProvider;
@@ -166,11 +179,11 @@ export class AudioCoordinator {
     text: string,
   ): Promise<{ ts?: string }> {
     try {
-      return (await this.opts.web.chat.postMessage({
+      return await this.opts.web.chat.postMessage({
         channel,
         thread_ts: threadTs,
         text,
-      })) as { ts?: string };
+      });
     } catch (err) {
       this.opts.onLog(
         `audio: reply failed: ${redactSecrets((err as Error).message)}`,
@@ -198,14 +211,16 @@ export class AudioCoordinator {
     ts: string,
   ): Promise<SlackFile[]> {
     try {
-      const res = (await this.opts.web.conversations.history({
+      const res = await this.opts.web.conversations.history({
         channel,
         latest: ts,
         oldest: ts,
         inclusive: true,
         limit: 1,
-      } as never)) as { messages?: Array<{ files?: SlackFile[] }> };
-      return res.messages?.[0]?.files ?? [];
+      });
+      return (res.messages?.[0]?.files ?? []).filter(
+        (file): file is SlackFile => typeof file.id === "string" && file.id.length > 0,
+      );
     } catch (err) {
       this.opts.onLog(
         `audio: fetch root files failed: ${(err as Error).message}`,
@@ -563,7 +578,7 @@ export class AudioCoordinator {
     const admins = this.opts.config.admins ?? [];
     if (args.reactorUserId !== marker.uploaderId && !admins.includes(args.reactorUserId)) {
       try {
-        await this.opts.web.chat.postEphemeral({ channel: args.channelId, user: args.reactorUserId, text: "只有上傳者或管理員能把這份摘要存入知識庫。" } as never);
+        await this.opts.web.chat.postEphemeral({ channel: args.channelId, user: args.reactorUserId, text: "只有上傳者或管理員能把這份摘要存入知識庫。" });
       } catch { /* best-effort */ }
       return true;
     }
@@ -580,7 +595,7 @@ export class AudioCoordinator {
 
     let permalink: string | undefined;
     try {
-      const r = (await this.opts.web.chat.getPermalink({ channel: args.channelId, message_ts: marker.summaryTs } as never)) as { permalink?: string };
+      const r = await this.opts.web.chat.getPermalink({ channel: args.channelId, message_ts: marker.summaryTs });
       permalink = r.permalink;
     } catch (err) {
       this.opts.onLog(`audio atom: getPermalink failed: ${redactSecrets((err as Error).message)}`);

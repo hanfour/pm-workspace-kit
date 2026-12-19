@@ -39,7 +39,7 @@ function makeWeb(posted: string[], updated: string[]) {
 function makeRetryWeb(
   posted: string[],
   updated: string[],
-  rootFiles: SlackFile[],
+  rootFiles: Partial<SlackFile>[],
 ) {
   return {
     chat: {
@@ -246,6 +246,18 @@ describe("AudioCoordinator", () => {
     // transcript stored under dm key (channelId starts with "D")
     const stored = loadAttachments({ kind: "dm", userId: "U1", threadTs: "1.2" });
     assert.equal(stored[0]?.text, "逐字稿內容");
+  });
+
+  it("retryInThread ignores audio without a file id before releasing claims", async () => {
+    const posted: string[] = [];
+    const co = new AudioCoordinator({
+      web: makeRetryWeb(posted, [], [af({ id: undefined }), af({ id: "" })]),
+      config: cfg, onLog: () => {}, llm: llmStub,
+    });
+    assert.equal(await co.retryInThread({
+      channelId: "C", threadTs: "1.2", userId: "U1", botToken: "t", tier: "pm",
+    }), false);
+    assert.deepEqual(posted, []);
   });
 
   it("retryInThread: non-audio thread → returns false, posts nothing", async () => {
