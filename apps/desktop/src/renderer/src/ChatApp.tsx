@@ -166,7 +166,8 @@ function ChatShell({ state, setState, storageError, onResetStorage }: {
   }
 
   async function openFile(file: WorkspaceFile, attachTo?: string) {
-    const currentRequest = fileRequests.start();
+    const currentRequest = await fileRequests.startRead();
+    if (!currentRequest()) return;
     try {
       if (!window.pmk) throw new Error("桌面連線不可用");
       const content = await window.pmk.fs.readFile(file.path);

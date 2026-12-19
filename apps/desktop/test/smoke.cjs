@@ -409,6 +409,25 @@ app.on('browser-window-created', (_event, win) => {
       await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-save"]').click()`);
       await waitFor(`document.querySelector('[data-testid="workspace-save"]').disabled && !document.querySelector('header').textContent.includes('unsaved')`);
       assert.equal(fs.readFileSync(file, 'utf8'), '# Saved with shortcut');
+      const openSearch = async () => {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: [modifier] });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [modifier] });
+        await waitFor(`!!document.querySelector('[data-testid="search-input"]') && [...document.querySelectorAll('.search-result')].some(button=>button.textContent.includes('slow.md'))`);
+      };
+      console.log('STEP: reopening a saving document waits for the written snapshot');
+      await replaceEditor('# Reopened snapshot');
+      await waitFor(`document.querySelector('.prose h1')?.textContent === 'Reopened snapshot'`);
+      await waitFor(`!document.querySelector('[data-testid="workspace-save"]').disabled`);
+      holdNextWrite = true;
+      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-save"]').click()`);
+      await waitForGate('write');
+      await openSearch();
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('.search-result')].find(button=>button.textContent.includes('fixture.md')).click()`);
+      await win.webContents.executeJavaScript(`new Promise(resolve=>setTimeout(resolve,150))`);
+      releaseWrite(); releaseWrite = null;
+      await waitFor(`!document.querySelector('[role="dialog"]') && !document.querySelector('header').textContent.includes('unsaved')`);
+      assert.equal(fs.readFileSync(file, 'utf8'), '# Reopened snapshot');
+      await waitFor(`document.querySelector('.prose h1')?.textContent === 'Reopened snapshot'`);
       console.log('STEP: failed file read keeps the current document and can recover');
       const secondaryFile = path.join(root, 'secondary.md');
       fs.renameSync(secondaryFile, secondaryFile + '.saved');
@@ -425,11 +444,6 @@ app.on('browser-window-created', (_event, win) => {
       await waitFor(`[...document.querySelectorAll('.search-result')].some((button) => button.textContent.includes('secondary.md'))`);
       await win.webContents.executeJavaScript(`[...document.querySelectorAll('.search-result')].find((button) => button.textContent.includes('secondary.md')).click()`);
       await waitFor(`document.querySelector('header')?.textContent.includes('secondary.md')`);
-      const openSearch = async () => {
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: [modifier] });
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [modifier] });
-        await waitFor(`!!document.querySelector('[data-testid="search-input"]') && [...document.querySelectorAll('.search-result')].some(button=>button.textContent.includes('slow.md'))`);
-      };
       const releaseHeldRead = async () => {
         assert.ok(releaseRead);
         releaseRead(); releaseRead = null;
@@ -466,6 +480,18 @@ app.on('browser-window-created', (_event, win) => {
       await waitFor(`!document.querySelector('[role="dialog"]')`);
       await releaseHeldRead();
       assert.equal(await win.webContents.executeJavaScript(`document.querySelector('header').textContent.includes('secondary.md')`), true);
+      console.log('STEP: Mermaid preview recovers from invalid syntax without switching modes');
+      const editGraph = async (id) => {
+        await win.webContents.executeJavaScript(`document.querySelector('.monaco-editor .native-edit-context, .monaco-editor textarea.inputarea').focus()`);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: [modifier] });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: [modifier] });
+        await win.webContents.insertText('---\ndoc_id: ' + id + '\n---\n');
+      };
+      await editGraph('broken"]]]');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find(b=>b.textContent==='graph').click()`);
+      await waitFor(`document.querySelector('aside:last-of-type').textContent.includes('mermaid error:')`);
+      await editGraph('RECOVERED');
+      await waitFor(`document.querySelector('aside:last-of-type svg')?.textContent.includes('RECOVERED')`);
       const foreign = new BrowserWindow({ show: false, webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         preload: path.join(output, 'preload/index.js'),
