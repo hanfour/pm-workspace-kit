@@ -30,6 +30,28 @@ function harness(overrides: Partial<{ reconnect: () => Promise<void> }> = {}) {
 }
 
 describe("SocketWatchdog", () => {
+  it("forces a reconnect on the first tick past the grace period despite SDK churn", async () => {
+    const { SocketWatchdog } = await import("../src/gateway/slack/socket-watchdog");
+    const h = harness();
+    const attempts: number[] = [];
+    h.deps.reconnect = async () => { attempts.push(h.at()); };
+    const wd = new SocketWatchdog(h.deps);
+    h.health.recordConnState("connected", 0);
+    h.health.recordConnState("disconnected", 1_000);
+    for (const tick of [30_000, 60_000, 90_000]) {
+      h.health.recordConnState(tick === 60_000 ? "connecting" : "reconnecting", tick - 1_000);
+      h.set(tick);
+      await wd.tick();
+    }
+    assert.deepEqual(attempts, [90_000]);
+    assert.equal(h.health.snapshot(h.at()).unstableMs, 89_000);
+    h.health.recordConnState("connected", 91_000);
+    h.set(120_000);
+    await wd.tick();
+    assert.deepEqual(wd.snapshot(), { flaps: 1, confirmedFailures: 0 });
+    assert.equal(h.exited(), null);
+  });
+
   it("on unhealthy, forces one reconnect (resets pong evidence, sets pending)", async () => {
     const { SocketWatchdog } = await import("../src/gateway/slack/socket-watchdog");
     const h = harness();
