@@ -52,6 +52,7 @@ import {
   type AdminSlashArgs,
   type AdminSlashResult,
 } from "./admin-shared";
+import { adminRepos } from "./admin-repos";
 import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
 import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
@@ -123,6 +124,8 @@ async function dispatchAdminSlash(
       return adminAudience(args.actor, rest);
     case "escalation":
       return adminEscalation(args.actor, rest);
+    case "repos":
+      return adminRepos({ ...args, tokens: rest });
     case "review":
       return adminReview(args.actor, rest);
     case "atoms":
@@ -158,6 +161,7 @@ function helpText(): string {
     "• `/pmk admin review provider <codex|claude|fallback|dual>`",
     "• `/pmk admin review strategy <standard|debate|personas>`",
     "• `/pmk admin review status`",
+    "• `/pmk admin repos add <owner/repo>` — clone/register for review",
     "• `/pmk admin atoms list [pending|approved|all]`",
     "• `/pmk admin atoms show <id-prefix>`",
     "• `/pmk admin atoms approve <id-prefix>`",

@@ -223,6 +223,7 @@ Subcommands (DM, admin only):
 
 | Command | Purpose |
 |---|---|
+| `/pmk admin repos add <owner/repo>` | Clone and register a GitHub repository for review; safe to retry without restarting |
 | `/pmk admin status` | Mra workspace, default ingest, audience default, admin count, escalation pool sizes |
 | `/pmk admin audience set @user <tier>` / `unset @user` / `set-channel #channel <tier>` / `unset-channel #channel` / `default <tier>` / `list` | Per-user + per-channel audience overrides + default. `<tier>` ∈ `tech`, `pm`, `biz`, `exec`. Resolution at turn time: per-user → per-channel → default. |
 | `/pmk admin audience example add <biz\|pm> <techForm> = <targetForm>` / `remove <biz\|pm> <techForm>` / `list [biz\|pm]` | (v0.15) workspace-specific cheat-sheet additions appended to the BIZ / PM prompts at assembly time. Restart required to apply. |
@@ -230,6 +231,8 @@ Subcommands (DM, admin only):
 | `/pmk admin atoms list [pending\|approved\|all]` / `show <id-prefix>` / `approve ...` / `reject ...` | Same atom moderation as the CLI; **edit** stays CLI-only (pasted content into Slack would land verbatim in retrieval) |
 | `/pmk admin admins list` / `add @user` / `remove @user` | Manage the admin set |
 | `/pmk admin audit [N]` | Last N admin actions (default 20) — both Slack and CLI origins |
+
+`repos add` uses the configured mra workspace (`PMK_MRA_WORKSPACE` takes precedence), existing GitHub credentials, expected identity and review allowlist/public policy. It never changes policy. Success means registered; trigger `:cr:` on a PR link when review is enabled. Retries reconcile interrupted registration. Conflicting directories, malformed manifests and held locks refuse; inspect these on the host before retrying.
 
 **Audit log.** Every admin mutation, whether via Slack or host CLI, appends one JSONL line to `~/.pmk/gateway/admin.log`:
 
