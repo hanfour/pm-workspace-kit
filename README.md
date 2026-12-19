@@ -172,6 +172,8 @@ Read [Getting Started](https://hanfour.github.io/pm-workspace-kit/docs/getting-s
 
 ## Build and verify
 
+The [state machine inventory](docs/state-machines/README.md) maps triggers, failure paths and recovery to source files. Run `node scripts/state-machines.mjs` to validate the tables and export them as JSON.
+
 Build the library dependencies before workspace tests:
 
 ```bash
