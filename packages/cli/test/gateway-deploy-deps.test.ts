@@ -20,7 +20,7 @@ it("command failure includes the last 40 stdout and captured stderr lines", () =
   assert.match(describeCommandFailure("tool", [], "oops"), /oops/);
 });
 it("realDeps.run preserves captured command diagnostics", () => {
-  assert.throws(() => realDeps("/unused").build.run(process.execPath,
+  assert.throws(() => realDeps().build.run(process.execPath,
     ["-e", "console.log(String.fromCharCode(84,83,32,100,105,97,103,110,111,115,116,105,99)); process.exit(2)"], process.cwd()), /TS diagnostic/);
 });
 
@@ -31,7 +31,7 @@ it("exportTree explicitly extracts the archive from stdin", (t) => {
     calls.push({ file, args, options });
     return archive;
   });
-  realDeps("/unused").build.exportTree("/repo", "sha", "/dest");
+  realDeps().build.exportTree("/repo", "sha", "/dest");
   assert.deepEqual(calls, [
     { file: "git", args: ["-C", "/repo", "archive", "--format=tar", "sha"], options: { maxBuffer: 512 * 1024 * 1024 } },
     { file: "tar", args: ["-xf", "-", "-C", "/dest"], options: { input: archive } },

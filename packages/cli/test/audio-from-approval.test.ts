@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { AudioCoordinator, type AudioCoordinatorDeps } from "../src/gateway/audio/coordinator";
 import { writeAtomMarker, readAtomMarker } from "../src/gateway/audio/atom-marker";
-import { loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge";
+import { loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge/atoms";
 
 const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
 process.env.HOME = ORIG;

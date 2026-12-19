@@ -2,6 +2,36 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 
 describe("SocketHealth", () => {
+  it("counts one continuous outage across SDK states, including the initial connection", async () => {
+    const { SocketHealth } = await import("../src/gateway/socket-health");
+    const h = new SocketHealth(1_000);
+    h.recordConnState("disconnecting", 11_000);
+    h.recordConnState("disconnected", 21_000);
+    h.recordConnState("reconnecting", 31_000);
+    h.recordConnState("connecting", 41_000);
+    h.recordConnState("connecting", 51_000);
+    assert.equal(h.assess(61_000), "healthy");
+    assert.equal(h.assess(61_001), "unhealthy");
+    h.reset(62_000);
+    assert.deepEqual(h.snapshot(63_000), {
+      state: "connecting", unstableMs: 62_000, pongTimeoutsInWindow: 0,
+    });
+  });
+
+  it("starts a fresh grace period after a genuine recovery", async () => {
+    const { SocketHealth } = await import("../src/gateway/socket-health");
+    const h = new SocketHealth(0);
+    h.recordConnState("connected", 70_000);
+    h.recordConnState("connected", 80_000);
+    assert.equal(h.lastStableConnectedSince(80_000), 70_000);
+    assert.equal(h.snapshot(80_000).unstableMs, 0);
+    h.recordConnState("reconnecting", 90_000);
+    h.recordConnState("disconnected", 120_000);
+    assert.equal(h.lastStableConnectedSince(120_000), null);
+    assert.equal(h.assess(150_000), "healthy");
+    assert.equal(h.assess(150_001), "unhealthy");
+  });
+
   it("flags unhealthy on a pong-timeout flood and healthy on an isolated timeout", async () => {
     const { SocketHealth } = await import("../src/gateway/socket-health");
     const h = new SocketHealth(0);

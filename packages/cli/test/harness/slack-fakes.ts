@@ -18,7 +18,7 @@ import * as path from "node:path";
 import type { WebClient } from "@slack/web-api";
 import type { SocketModeClient } from "@slack/socket-mode";
 import type { ChatMessage } from "@pmk/shared";
-import type { LlmProvider } from "../../src/llm/provider";
+import type { LlmProvider } from "../../src/llm";
 import { ANSWER_AUDIT_PROMPT, AUDIT_CATEGORIES } from "../../src/gateway/answer-grounding";
 import type {
   MraAskResult,

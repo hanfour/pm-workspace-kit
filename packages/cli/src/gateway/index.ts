@@ -14,7 +14,7 @@ import {
   supervisorFromEnv,
   writeRunState,
   removeRunState,
-} from "./run-state";
+} from "./service-control/run-state";
 import {
   HEARTBEAT_INTERVAL_MS,
   clearHeartbeat,
@@ -28,17 +28,17 @@ import {
   installUncaughtExceptionGuard,
   installUnhandledRejectionGuard,
 } from "./crash-guard";
-import { recoverReviewClaims } from "./review-claim";
-import { reconcileRun } from "./review-reconcile";
+import { recoverReviewClaims } from "./review/claim";
+import { reconcileRun } from "./review/reconcile";
 import { findMraReviewOnCommit, findReviewByRunId } from "../adapters/github";
-import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
-import { sweepStaleReviewRuns } from "./review-workspace";
+import { recoverApprovalReservations, sweepApprovalOffers } from "./review/approval";
+import { sweepStaleReviewRuns } from "./review/workspace";
 import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { makeTerminate } from "./terminate";
-import { sweepClosedEscalations } from "./session-store";
+import { sweepClosedEscalations } from "./conversation/session-store";
 import { releaseContaining } from "./deploy/paths";
 import { homeDir } from "../home";
 

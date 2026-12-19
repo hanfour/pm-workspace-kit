@@ -61,7 +61,7 @@ const config: Config = {
     image: "img/social-card.png",
     navbar: {
       title: "PM Workspace Kit",
-      logo: { alt: "Kit logo", src: "img/logo.svg" },
+      logo: { alt: "", src: "img/logo.svg", width: 32, height: 32 },
       items: [
         { to: "/docs/intro", label: "Docs", position: "left" },
         {

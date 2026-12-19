@@ -18,9 +18,10 @@ import {
   type IssueCandidate,
 } from "../issue-candidate";
 import {
-  resolveRepoSlug as resolveRepoSlugImpl,
-  repoVisibility as repoVisibilityImpl, createIssue as createIssueImpl,
-  findGhBinary as findGhBinaryImpl,
+  resolveRepoSlug,
+  repoVisibility,
+  createIssue,
+  findGhBinary,
 } from "../../adapters/github";
 
 const MAX_CONCURRENT_AUTOFIXES = 1;
@@ -29,17 +30,14 @@ function resolveBugReportToken(config: GatewayConfig): string | undefined {
   return resolveGithubToken(config.github) ?? resolveReviewGhToken(config.review);
 }
 
-export interface GithubGateway {
-  findGhBinary: typeof findGhBinaryImpl;
-  resolveRepoSlug: typeof resolveRepoSlugImpl;
-  repoVisibility: typeof repoVisibilityImpl;
-  createIssue: typeof createIssueImpl;
-}
-
-export const realGithubGateway: GithubGateway = {
-  findGhBinary: findGhBinaryImpl, resolveRepoSlug: resolveRepoSlugImpl,
-  repoVisibility: repoVisibilityImpl, createIssue: createIssueImpl,
+export const realGithubGateway = {
+  findGhBinary,
+  resolveRepoSlug,
+  repoVisibility,
+  createIssue,
 };
+
+export type GithubGateway = typeof realGithubGateway;
 
 export interface IssueCoordinatorOptions {
   web: WebClient;
@@ -126,8 +124,8 @@ export class IssueCoordinator {
     repo?: string;
     commandText: string;
   }): Promise<void> {
-    const { channelId, threadTs, reporterUserId, commandText } = args;
-    const { config, github, onLog } = this.opts;
+    const { channelId, threadTs, reporterUserId } = args;
+    const { config, onLog } = this.opts;
     if (config.blocklist.includes(reporterUserId)) return;
 
     recoverIssueClaims(30 * 60_000, onLog);

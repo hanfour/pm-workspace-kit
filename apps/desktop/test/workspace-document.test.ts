@@ -49,14 +49,44 @@ it("orders reads across search and tree and invalidates reads when the selection
   const applied: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const treeCurrent = requests.start();
+  const treeCurrent = await requests.startRead();
   const tree = gate.then(() => { if (treeCurrent()) applied.push("old tree selection"); });
-  const searchCurrent = requests.start();
+  const searchCurrent = await requests.startRead();
   if (searchCurrent()) applied.push("new search selection");
   release(); await tree;
   assert.deepEqual(applied, ["new search selection"]);
-  const closedSearch = requests.start();
+  const closedSearch = await requests.startRead();
   requests.cancel();
   assert.equal(closedSearch(), false);
-  assert.equal(requests.start()(), true);
+  assert.equal((await requests.startRead())(), true);
+});
+
+it("a save invalidates previous reads and only the latest selection resumes", async () => {
+  const requests = new DocumentRequests();
+  const earlier = await requests.startRead();
+  const finish = requests.beginSave();
+  assert.equal(earlier(), false);
+  assert.throws(() => requests.beginSave());
+  const first = requests.startRead();
+  let resumed = false;
+  const last = requests.startRead().then(current => { resumed = true; return current(); });
+  await Promise.resolve();
+  assert.equal(resumed, false);
+  finish();
+  assert.equal((await first)(), false);
+  assert.equal(await last, true);
+  assert.equal(requests.saving, false);
+});
+
+it("closing search invalidates a waiting selection even when the write fails", async () => {
+  const requests = new DocumentRequests();
+  const finish = requests.beginSave();
+  const current = requests.startRead();
+  requests.cancel();
+  finish();
+  assert.equal((await current)(), false);
+  const finishNext = requests.beginSave();
+  finish();
+  assert.equal(requests.saving, true);
+  finishNext();
 });

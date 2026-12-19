@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 
 const english: Record<string, string> = {
@@ -39,13 +39,11 @@ export function Modal({ title, className = "", children, onClose }: { title: str
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
   const t = useText();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    const frame = requestAnimationFrame(() => {
-      const target = ref.current?.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current?.querySelector<HTMLElement>("input, select, textarea, button");
-      (target ?? ref.current)?.focus();
-    });
-    return () => { cancelAnimationFrame(frame); if (previous?.isConnected) previous.focus(); };
+    const target = ref.current?.querySelector<HTMLElement>("[data-autofocus]") ?? ref.current?.querySelector<HTMLElement>("input, select, textarea, button");
+    (target ?? ref.current)?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
   }, []);
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className={`modal ${className}`} ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t(title)} id={id}

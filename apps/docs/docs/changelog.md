@@ -8,7 +8,22 @@ All notable changes to **pm-workspace-kit** are documented here.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a longer narrative on [GitHub Releases](https://github.com/hanfour/pm-workspace-kit/releases) with rationale, dogfood notes, and test plans.
 
-## [Unreleased] — Gateway service commands tell the truth and decide from what they observe
+## [Unreleased]
+
+## [v0.47.0] — 2026-12-19 — Gateway recovery, review history and safer desktop imports
+
+### Upgrade notes
+
+- Let approvals and audio jobs finish. Stop all gateway and CLI writers sharing a home directory, back up the data, then upgrade them together. Older writers can reclaim a live authorization lock and cannot see new audio usage.
+- Each UTC month now has one atomic audio ledger. The first operation imports the old files without deleting them. Reconcile usage before downgrading. See [audio quota and recovery](./gateway/lifecycle#audio-quota-and-recovery).
+- Use Node.js 22.12 or newer for a full install with Electron. The CLI still supports Node.js 20.
+
+### Gateway and desktop
+
+- Admins can register an eligible GitHub repository from a Slack DM with `/pmk admin repos add <owner/repo>`. Existing review policy still applies.
+- The gateway tracks continuous downtime across reconnect states. Live authorization locks survive slow requests, and a stale release cannot remove a successor's lock.
+- Reopening a document during a save waits for the write. Diagram previews recover after syntax corrections, and search takes keyboard focus on open.
+- Closing settings, leaving the data tab or selecting another backup invalidates an earlier import. Only the latest selection can ask to replace chat data.
 
 ### Added
 

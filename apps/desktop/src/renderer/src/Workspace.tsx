@@ -14,17 +14,16 @@ export function Workspace({ onBack, provider, initialFile, fileRequests }: { onB
   const { path, content } = document;
   const dirty = isDocumentDirty(document);
   const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
   const [saveError, setSaveError] = useState<{ session: symbol; message: string } | null>(null);
   const openedRequest = useRef(initialFile);
   useEffect(() => {
-    if (savingRef.current) return;
+    if (fileRequests.saving) return;
     if (!initialFile || initialFile === openedRequest.current) return;
     openedRequest.current = initialFile;
     if (dirty && !window.confirm("有尚未儲存的修改，仍要開啟其他文件？")) return;
     setDocument(openDocument(initialFile.path, initialFile.content));
     setSaveError(null);
-  }, [initialFile, dirty, saving]);
+  }, [initialFile, dirty, saving, fileRequests]);
   const [mode, setMode] = useState<Mode>(() => {
     if (typeof localStorage !== "undefined") {
       const saved = localStorage.getItem(MODE_STORAGE_KEY) as Mode | null;
@@ -43,9 +42,9 @@ export function Workspace({ onBack, provider, initialFile, fileRequests }: { onB
       : "grid-cols-[260px_1fr_360px]";
 
   async function save() {
-    if (!document.path || !dirty || savingRef.current) return;
+    if (!document.path || !dirty || fileRequests.saving) return;
     const snapshot = document;
-    savingRef.current = true;
+    const finishSave = fileRequests.beginSave();
     setSaving(true);
     setSaveError(null);
     try {
@@ -55,7 +54,7 @@ export function Workspace({ onBack, provider, initialFile, fileRequests }: { onB
     } catch (error) {
       setSaveError({ session: snapshot.session, message: `儲存失敗，修改仍保留：${error instanceof Error ? error.message : String(error)}` });
     } finally {
-      savingRef.current = false;
+      finishSave();
       setSaving(false);
     }
   }
@@ -67,12 +66,12 @@ export function Workspace({ onBack, provider, initialFile, fileRequests }: { onB
 
 
       <aside className="row-start-1 overflow-auto border-r border-neutral-800 pt-10">
-        <button type="button" data-testid="workspace-back" disabled={saving} onClick={() => { if (!savingRef.current && (!dirty || window.confirm("有尚未儲存的修改，仍要返回聊天？"))) onBack(); }} className="mx-3 my-3 rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-800 disabled:opacity-40">← 返回聊天</button>
+        <button type="button" data-testid="workspace-back" disabled={saving} onClick={() => { if (!fileRequests.saving && (!dirty || window.confirm("有尚未儲存的修改，仍要返回聊天？"))) onBack(); }} className="mx-3 my-3 rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-800 disabled:opacity-40">← 返回聊天</button>
         <FileTree
           requests={fileRequests}
           disabled={saving}
           onOpen={(p, body) => {
-            if (savingRef.current) return;
+            if (fileRequests.saving) return;
             if (dirty && !window.confirm("有尚未儲存的修改，仍要開啟其他文件？")) return;
             setDocument(openDocument(p, body));
             setSaveError(null);

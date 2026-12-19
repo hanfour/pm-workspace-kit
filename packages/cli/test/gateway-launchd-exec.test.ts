@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { runLaunchctl } from "../src/gateway/launchd-exec";
+import { runLaunchctl } from "../src/gateway/service-control/launchd-exec";
 import { spawn } from "node:child_process";
 import { realServiceDeps } from "../src/gateway/service-control/real-deps";
 
@@ -80,8 +80,8 @@ describe("only listed files name launchctl as a command", () => {
   const commandLiteral = /(["'`])(?:\/bin\/)?launchctl\1/;
   // launchd-exec.ts runs it; launchctl.ts runs `print` only. Everything else
   // passes subcommands to injected deps, which are realServiceDeps in production.
-  const printOnly = ["gateway/launchctl.ts"];
-  const allowed = new Set(["gateway/launchd-exec.ts", ...printOnly]);
+  const printOnly = ["gateway/service-control/launchctl.ts"];
+  const allowed = new Set(["gateway/service-control/launchd-exec.ts", ...printOnly]);
 
   it("launchd-exec.ts and the print-only file", () => {
     const hits = files(src)

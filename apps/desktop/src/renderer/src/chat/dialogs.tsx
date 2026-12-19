@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TreeNode } from "../pmk";
 import { Avatar, Icon, type IconName } from "./icons";
 import { getCharacter, ONEAD_CHARACTERS, type CharacterId } from "./characters";
@@ -164,15 +164,49 @@ export function SettingsDialog({ state, provider, hint, onChange, onImport, onCh
             <div className="connection-actions"><button className="pill-button" type="button" disabled={busy} onClick={async () => { setBusy(true); try { await onCheck(); } finally { setBusy(false); } }}>{t("重新檢查")}</button><button className="pill-button primary" type="submit" disabled={busy || !key.trim()}>{t(busy ? "處理中…" : "儲存金鑰")}</button></div>
           </form><p className="settings-note">{t("也可以使用已登入的 Claude Code，再按重新檢查。")}</p>
         </>}
-        {tab === "data" && <>
-          <h3>{t("對話資料")}</h3><div className="settings-card data-summary"><strong>{state.bots.length} Bots <span>·</span> {state.bots.reduce((n, bot) => n + bot.messages.length, 0)} {p.language === "en" ? "messages" : "則訊息"}</strong><p>{t("資料保存在這台電腦。你可以匯出備份，在其他裝置匯入。")}</p><div className="data-actions"><button type="button" className="pill-button" onClick={() => downloadConversations(state)}><Icon name="download" size={17} />{t("匯出所有對話")}</button><label className="pill-button import-button">{t("匯入備份")}<input type="file" accept="application/json,.json" aria-label={t("匯入備份")} onChange={async (event) => {
-            const file = event.target.files?.[0]; if (!file) return; setError("");
-            try { if (file.size > 20 * 1024 * 1024) throw new Error("備份超過 20 MB 上限。"); const parsed = parseChatState(await file.text()); if (window.confirm("匯入備份會取代目前的 Bot 與對話。要繼續嗎？")) onImport(parsed); }
-            catch (error) { setError((error as Error).message); } finally { event.target.value = ""; }
-          }} /></label></div>{error && <p className="inline-error" role="alert">{error}</p>}</div>
-        </>}
+        {tab === "data" && <BackupSettings state={state} onImport={onImport} />}
         {tab === "about" && <div className="about-panel"><Avatar character="duck" size={90} /><h3>PM Workspace Kit</h3><p>{t("你的產品工作夥伴。")}</p><p className="settings-note">PM / SA · Documents · Conversations</p><small>Electron {window.pmk?.version() ?? "—"}</small></div>}
       </div>
     </div>
   </Modal>;
+}
+
+function BackupSettings({ state, onImport }: { state: ChatState; onImport: (state: ChatState) => void }) {
+  const t = useText();
+  const [error, setError] = useState("");
+  const latestSelection = useRef(0);
+
+  async function importBackup(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    const selection = ++latestSelection.current;
+    const isCurrent = () => input.isConnected && selection === latestSelection.current;
+    setError("");
+    try {
+      if (file.size > 20 * 1024 * 1024) throw new Error("備份超過 20 MB 上限。");
+      const contents = await file.text();
+      if (!isCurrent()) return;
+      const parsed = parseChatState(contents);
+      if (!window.confirm("匯入備份會取代目前的 Bot 與對話。要繼續嗎？")) return;
+      if (isCurrent()) onImport(parsed);
+    } catch (error) {
+      if (isCurrent()) setError((error as Error).message);
+    }
+  }
+
+  return <>
+    <h3>{t("對話資料")}</h3>
+    <div className="settings-card data-summary">
+      <strong>{state.bots.length} Bots <span>·</span> {state.bots.reduce((n, bot) => n + bot.messages.length, 0)} {state.preferences.language === "en" ? "messages" : "則訊息"}</strong>
+      <p>{t("資料保存在這台電腦。你可以匯出備份，在其他裝置匯入。")}</p>
+      <div className="data-actions">
+        <button type="button" className="pill-button" onClick={() => downloadConversations(state)}><Icon name="download" size={17} />{t("匯出所有對話")}</button>
+        <label className="pill-button import-button">{t("匯入備份")}
+          <input type="file" accept="application/json,.json" aria-label={t("匯入備份")} onChange={(event) => importBackup(event.currentTarget)} />
+        </label>
+      </div>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+    </div>
+  </>;
 }

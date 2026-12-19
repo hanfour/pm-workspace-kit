@@ -8,7 +8,7 @@ A 10-minute walkthrough: clone, install, write your first traceable PRD, watch t
 
 ## Prerequisites
 
-- Node.js 20 or newer
+- Node.js 22.12 or newer for the full workspace, including Electron. The CLI supports Node.js 20.
 - Git
 - A markdown editor
 - (Optional) [`mra`](https://github.com/hanfour/multi-repo-agent) — only needed if you want `pmk` to grok a multi-repo codebase

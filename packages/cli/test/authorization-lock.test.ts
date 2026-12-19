@@ -1,6 +1,7 @@
 // packages/cli/test/authorization-lock.test.ts
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -110,14 +111,90 @@ describe("authorization-lock (#90)", () => {
     assert.equal(ran, true, "dead-owner lock must be taken over");
   });
 
-  it("takes over a lock held beyond the staleness bound even if the pid is alive", async () => {
+  it("never takes over a live legacy owner based on elapsed time", async () => {
     const lock = authorizationLockPath();
-    fs.mkdirSync(path.dirname(lock), { recursive: true });
-    fs.mkdirSync(lock, { mode: 0o700 });
-    // Owned by THIS live process but acquired far in the past.
-    fs.writeFileSync(path.join(lock, "owner"), JSON.stringify({ pid: process.pid, acquiredAt: Date.now() - 10 * 60_000 }), { mode: 0o600 });
-    let ran = false;
-    await withAuthorizationLock(async () => { ran = true; }, { acquireTimeoutMs: 2_000, staleMs: 60_000 });
-    assert.equal(ran, true, "stale-held lock must be taken over");
+    fs.mkdirSync(lock, { recursive: true });
+    const owner = JSON.stringify({ pid: process.ppid, acquiredAt: Date.now() - 600_000 });
+    fs.writeFileSync(path.join(lock, "owner"), owner);
+    const opts = { acquireTimeoutMs: 50, staleMs: 10, pollMs: 5 };
+    await assert.rejects(withAuthorizationLock(() => assert.fail("entered"), opts), AuthorizationLockBusyError);
+    assert.throws(() => acquireAuthorizationLockSync(opts), AuthorizationLockBusyError);
+    assert.equal(fs.readFileSync(path.join(lock, "owner"), "utf8"), owner);
+  });
+
+  it("a delayed release cannot delete a successor even with the same pid", () => {
+    const first = acquireAuthorizationLockSync();
+    releaseAuthorizationLock(first);
+    const next = acquireAuthorizationLockSync();
+    releaseAuthorizationLock(first);
+    assert.throws(() => acquireAuthorizationLockSync({ acquireTimeoutMs: 0 }), AuthorizationLockBusyError);
+    releaseAuthorizationLock(next);
+    assert.equal(fs.existsSync(authorizationLockPath()), false);
+  });
+
+  it("an async finally cannot delete a replacement after the old lock was moved", async () => {
+    const lock = authorizationLockPath();
+    const next = await withAuthorizationLock(() => {
+      fs.renameSync(lock, lock + ".retired");
+      return acquireAuthorizationLockSync();
+    });
+    assert.throws(() => acquireAuthorizationLockSync({ acquireTimeoutMs: 0 }), AuthorizationLockBusyError);
+    releaseAuthorizationLock(next);
+  });
+
+  it("a second process cannot steal a live lock, even after its grace period", () => {
+    const held = acquireAuthorizationLockSync();
+    try {
+      execFileSync(process.execPath, ["--import", "tsx", "-e", `
+        const assert = require("node:assert/strict");
+        const lock = require(process.argv[1]);
+        assert.throws(() => lock.acquireAuthorizationLockSync({
+          acquireTimeoutMs: 50, staleMs: 0, pollMs: 5,
+        }), lock.AuthorizationLockBusyError);
+      `, require.resolve("../src/gateway/authorization-lock")],
+      { cwd: path.resolve(__dirname, ".."), env: { ...process.env, HOME: tmp }, timeout: 15_000 });
+    } finally {
+      releaseAuthorizationLock(held);
+    }
+  });
+
+  it("recovers an abandoned acquisition after a real child exits", () => {
+    const modulePath = require.resolve("../src/gateway/authorization-lock");
+    execFileSync(process.execPath, ["--import", "tsx", "-e",
+      "require(process.argv[1]).acquireAuthorizationLockSync()", modulePath],
+      { cwd: path.resolve(__dirname, ".."), env: { ...process.env, HOME: tmp }, timeout: 15_000 });
+    assert.ok(fs.existsSync(authorizationLockPath()));
+    const next = acquireAuthorizationLockSync({ acquireTimeoutMs: 1000, pollMs: 5 });
+    releaseAuthorizationLock(next);
+    assert.equal(fs.existsSync(authorizationLockPath()), false);
+  });
+
+  it("leaves fresh empty directories alone but recovers abandoned empty ones", () => {
+    const lock = authorizationLockPath();
+    fs.mkdirSync(lock, { recursive: true });
+    assert.throws(() => acquireAuthorizationLockSync({ acquireTimeoutMs: 0 }), AuthorizationLockBusyError);
+    fs.utimesSync(lock, new Date(0), new Date(0));
+    const next = acquireAuthorizationLockSync({ acquireTimeoutMs: 500, pollMs: 5 });
+    releaseAuthorizationLock(next);
+    assert.equal(fs.existsSync(lock), false);
+  });
+
+  it("keeps an unreadable owner even past the age limit", () => {
+    const lock = authorizationLockPath();
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "owner"), "{");
+    fs.utimesSync(lock, new Date(0), new Date(0));
+    assert.throws(() => acquireAuthorizationLockSync({ acquireTimeoutMs: 50, pollMs: 5 }), AuthorizationLockBusyError);
+    assert.equal(fs.readFileSync(path.join(lock, "owner"), "utf8"), "{");
+  });
+
+  it("does not treat a denied process probe as a dead owner", (t) => {
+    const lock = authorizationLockPath();
+    fs.mkdirSync(lock, { recursive: true });
+    const owner = JSON.stringify({ pid: process.ppid, acquiredAt: 1 });
+    fs.writeFileSync(path.join(lock, "owner"), owner);
+    t.mock.method(process, "kill", () => { throw Object.assign(new Error("denied"), { code: "EPERM" }); });
+    assert.throws(() => acquireAuthorizationLockSync({ acquireTimeoutMs: 0 }), AuthorizationLockBusyError);
+    assert.equal(fs.readFileSync(path.join(lock, "owner"), "utf8"), owner);
   });
 });

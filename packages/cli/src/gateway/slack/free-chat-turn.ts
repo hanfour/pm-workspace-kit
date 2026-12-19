@@ -1,4 +1,4 @@
-import { ConversationMemory } from "../conversation-memory";
+import { ConversationMemory } from "../conversation/memory";
 import type { WebClient } from "@slack/web-api";
 import type { ChatMessage } from "@pmk/shared";
 import { pickGatewayPrompt } from "@pmk/shared";
@@ -32,9 +32,9 @@ import {
 import {
   searchAtoms,
   formatAtomsForInjection,
-} from "../knowledge";
-import { bumpReuse, bumpQuestioned } from "../atom-telemetry";
-import { makeAtomAccessChecker } from "../atom-access";
+} from "../knowledge/atoms";
+import { bumpReuse, bumpQuestioned } from "../knowledge/atom-telemetry";
+import { makeAtomAccessChecker } from "./atom-access";
 import {
   markdownToMrkdwn,
   truncateForSlack,

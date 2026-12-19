@@ -17,7 +17,7 @@
  * The order matters for the same reason: the allowlist is a local check, the
  * visibility probe is a network round trip, so the cheap refusal goes first.
  */
-import type { PrRef } from "../pr-ref";
+import type { PrRef } from "../review/pr-ref";
 
 /** Just enough of the gateway to decide. Keeps the seam small and injectable. */
 export interface ReviewTargetGateway {

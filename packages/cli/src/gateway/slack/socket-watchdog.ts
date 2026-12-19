@@ -8,7 +8,7 @@
  * guards only the watchdog's OWN reconnect — SDK auto-reconnect churn is
  * caught by assess()'s UNSTABLE_CONN_LIMIT_MS and is NOT skipped.
  */
-import type { SocketHealth } from "../socket-health";
+import { WATCHDOG_ALERT_TIMEOUT_MS, type SocketHealth } from "../socket-health";
 
 /** Confirmed-failed reconnects before loud exit. */
 export const REUNHEALTHY_ATTEMPTS = 3;
@@ -16,8 +16,6 @@ export const REUNHEALTHY_ATTEMPTS = 3;
 export const STABLE_CONNECTED_RESET_MS = 180_000;
 /** Per-reconnect cap; timing out = a failed reconnect (can't pin in-flight). */
 export const WATCHDOG_RECONNECT_TIMEOUT_MS = 45_000;
-/** Hard cap on the loud-exit admin-alert phase. */
-export const WATCHDOG_ALERT_TIMEOUT_MS = 15_000;
 /** Evaluation cadence (dedicated timer — heartbeat exposes no hook). */
 export const WATCHDOG_INTERVAL_MS = 30_000;
 

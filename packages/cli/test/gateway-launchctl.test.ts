@@ -3,7 +3,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PRINT_TIMEOUT_MS, printService, reloadSteps } from "../src/gateway/launchctl";
+import { PRINT_TIMEOUT_MS, printService, reloadSteps } from "../src/gateway/service-control/launchctl";
 
 /** A stand-in for launchctl: never touches the real one. */
 function fakeBinary(body: string): string {

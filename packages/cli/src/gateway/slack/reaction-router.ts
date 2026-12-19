@@ -12,8 +12,8 @@
  */
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
-import { approveAtom, findAtomByApprovalMessage, rejectAtom } from "../knowledge";
-import { bumpQuestioned } from "../atom-telemetry";
+import { approveAtom, findAtomByApprovalMessage, rejectAtom } from "../knowledge/atoms";
+import { bumpQuestioned } from "../knowledge/atom-telemetry";
 import { readGatewayEvents } from "../events";
 import type { ReviewCoordinator } from "./review";
 import type { AudioCoordinator } from "../audio/coordinator";

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parsePrRefs } from "../src/gateway/pr-ref";
+import { parsePrRefs } from "../src/gateway/review/pr-ref";
 
 describe("parsePrRefs", () => {
   it("parses a Slack mrkdwn link <url|label>", () => {

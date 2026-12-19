@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { knowledgeRoot } from "../knowledge";
+import { knowledgeRoot } from "../knowledge/atoms";
 import { isRecord, writeJsonFile } from "../json-store";
 import { createOwnedLock, holderGone, readLock, releaseOwnedLock, type Holder } from "../owned-lock";
 import type { PsResult } from "../service-control/observe";

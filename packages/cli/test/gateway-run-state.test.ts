@@ -9,7 +9,7 @@ import {
   installedPlist,
   serviceLabelValid,
   runningRelease,
-} from "../src/gateway/run-state";
+} from "../src/gateway/service-control/run-state";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has

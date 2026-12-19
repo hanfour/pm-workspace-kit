@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Docs](https://img.shields.io/badge/docs-live-blue)](https://hanfour.github.io/pm-workspace-kit/) [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](#prerequisites)
 
-## Current capabilities (v0.46.3)
+## Current capabilities (v0.47.0)
 
 - **Slack conversation continuity:** each free-chat thread has a persistent journal and a bounded task card for its original goal, corrections, constraints and unknowns. Replies and code investigations share that context.
 - **Answer verification:** generated answers are checked against available evidence. Missing or failed required code acquisition produces an unavailable response; earlier summaries do not establish a new verified conclusion.
@@ -45,7 +45,7 @@ Without mra, the gateway can answer questions covered by its loaded documentatio
 
 ### Prerequisites
 
-- Node.js ≥ 20; use Node.js 22 for the offline continuity replay tool
+- Use Node.js 22.12 or newer for a full install including Electron. The CLI supports Node.js 20. Use Node.js 22 for offline continuity replay.
 - Git
 
 ### Clone + install
@@ -172,6 +172,8 @@ Read [Getting Started](https://hanfour.github.io/pm-workspace-kit/docs/getting-s
 
 ## Build and verify
 
+The [state machine inventory](docs/state-machines/README.md) maps triggers, failure paths and recovery to source files. Run `node scripts/state-machines.mjs` to validate the tables and export them as JSON.
+
 Build the library dependencies before workspace tests:
 
 ```bash
@@ -214,7 +216,7 @@ Restart behavior and conversation-data recovery need separate attention. Review 
 
 ## Release history
 
-The current workspace package version is **v0.46.3**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
+The current workspace package version is **v0.47.0**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
 
 ## Design principles
 

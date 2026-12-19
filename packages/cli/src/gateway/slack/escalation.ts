@@ -37,16 +37,16 @@ import {
   saveExpiredEscalation,
   saveThreadEscalation,
   type ThreadEscalation,
-} from "../session-store";
+} from "../conversation/session-store";
 import { appendGatewayEvent } from "../events";
-import { extractKnowledgeAtom } from "../extractor";
+import { extractKnowledgeAtom } from "../knowledge/extractor";
 import {
   saveAtom,
   type KnowledgeAtom,
-} from "../knowledge";
+} from "../knowledge/atoms";
 import { pickGatewayPrompt } from "@pmk/shared";
 import type { LlmProvider } from "../../llm";
-import { scanAtomFields } from "../atom-sanitizer";
+import { scanAtomFields } from "../knowledge/atom-sanitizer";
 import { parseEscalate, stripEscalateBlock } from "../escalate";
 import { stripMraAskBlock } from "../mra-ask";
 import { stripCaseUpdateBlock } from "../../case";

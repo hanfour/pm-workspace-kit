@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { prepareReviewClone, ensureReviewWorkspaceMeta, sweepStaleReviewRuns, toHttpsGithub, pkbNeedsBuild } from "../src/gateway/review-workspace";
+import { prepareReviewClone, ensureReviewWorkspaceMeta, sweepStaleReviewRuns, toHttpsGithub, pkbNeedsBuild } from "../src/gateway/review/workspace";
 
 let root: string, mainWs: string, reviewWs: string, mainClone: string, origin: string, headSha: string;
 const g = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();

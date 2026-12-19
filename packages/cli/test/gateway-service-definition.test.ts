@@ -7,7 +7,7 @@ import {
   serviceInputFrom,
   parseLaunchctlPrint,
   parsePlistDefinition,
-} from "../src/gateway/service-definition";
+} from "../src/gateway/service-control/service-definition";
 
 const plist = (distEntry = "/r/current/index.js", home = "/Users/x") =>
   buildPlist({ nodePath: "/usr/bin/node", distEntry, home, workingDir: "/ws" });

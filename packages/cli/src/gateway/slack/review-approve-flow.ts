@@ -14,7 +14,7 @@ import {
   isAdmin,
 } from "../config";
 import { appendGatewayEvent, readGatewayEvents } from "../events";
-import type { ApprovalReservation } from "../review-approval";
+import type { ApprovalReservation } from "../review/approval";
 import {
   consumeApprovalReservation,
   listPendingApprovalReconciliations,
@@ -24,12 +24,12 @@ import {
   reserveApprovalOffer,
   approvalReservedAt,
   resolveApprovalReconciliation,
-} from "../review-approval";
-import { parsePrRefs, type PrRef } from "../pr-ref";
-import { AUTOMATIC_APPROVAL_RELEASE_READY, findProtectionExemption } from "../review-policy";
+} from "../review/approval";
+import { parsePrRefs, type PrRef } from "../review/pr-ref";
+import { AUTOMATIC_APPROVAL_RELEASE_READY, findProtectionExemption } from "../review/policy";
 import { withAuthorizationLock } from "../authorization-lock";
 import type { ReviewGateway } from "./review";
-import { protectionNotReadyMessage } from "../review-policy";
+import { protectionNotReadyMessage } from "../review/policy";
 
 export interface ApproveFlowDeps {
   gateway: ReviewGateway;

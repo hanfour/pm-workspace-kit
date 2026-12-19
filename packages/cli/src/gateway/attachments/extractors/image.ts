@@ -1,6 +1,6 @@
 import { MAX_IMAGE_BYTES, type ExtractResult } from "../types";
 import { cap } from "./text";
-import type { LlmProvider } from "../../../llm/provider";
+import type { LlmProvider } from "../../../llm";
 
 const PROMPT =
   "Describe this image's content for use as reference context; transcribe any text in it verbatim.";

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import { extractImage } from "../src/gateway/attachments/extractors/image";
-import type { LlmProvider } from "../src/llm/provider";
+import type { LlmProvider } from "../src/llm";
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]); // tiny stand-in
 

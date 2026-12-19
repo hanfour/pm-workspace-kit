@@ -8,7 +8,7 @@ sidebar_position: 2
 
 ## 前置需求
 
-- Node.js 20 以上
+- 完整安裝包含 Electron，請使用 Node.js 22.12 以上。CLI 仍支援 Node.js 20。
 - Git
 - Markdown 編輯器
 - （選配）[`mra`](https://github.com/hanfour/multi-repo-agent) — 若要讓 `pmk` 能讀懂多 repo 程式碼才需要

@@ -25,7 +25,7 @@ import {
   resolveGithubToken,
   type GatewayConfig,
 } from "../config";
-import type { PrRef } from "../pr-ref";
+import type { PrRef } from "../review/pr-ref";
 import { redactSecrets } from "../redact";
 import { ghRequestRefused, reviewRunMarker, type PrDiscussionItem } from "../../adapters/github";
 import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-review-protocol";

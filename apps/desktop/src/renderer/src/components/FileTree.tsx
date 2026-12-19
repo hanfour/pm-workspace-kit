@@ -45,7 +45,8 @@ export function FileTree({ onOpen, activePath, requests, disabled }: FileTreePro
 
   const openFile = async (path: string) => {
     if (disabled) return;
-    const currentRequest = requests.start();
+    const currentRequest = await requests.startRead();
+    if (!currentRequest()) return;
     try {
       if (!window.pmk) throw new Error("桌面連線不可用，請重新啟動應用程式。");
       const body = await window.pmk.fs.readFile(path);

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gatewayDir } from "../config";
-import { assertSafeSegment } from "../session-store";
+import { assertSafeSegment } from "../conversation/session-store";
 
 function claimPath(fileId: string): string {
   assertSafeSegment(fileId, "audioFileId");

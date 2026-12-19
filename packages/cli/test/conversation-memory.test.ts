@@ -3,13 +3,13 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
-import { conversationDir, type ConversationScope } from "../src/gateway/conversation-scope";
-import { ConversationMemory } from "../src/gateway/conversation-memory";
-import { digest, historyPath, inspectHistory, openHistory, recordHistory, recoverConversation } from "../src/gateway/conversation-history";
-import { renderTaskCard } from "../src/gateway/task-card";
+import { conversationDir, type ConversationScope } from "../src/gateway/conversation/scope";
+import { ConversationMemory } from "../src/gateway/conversation/memory";
+import { digest, historyPath, inspectHistory, openHistory, recordHistory, recoverConversation } from "../src/gateway/conversation/history";
+import { renderTaskCard } from "../src/gateway/conversation/task-card";
 import { buildMraSuccessMessage, forcePruneToMinimum, pruneSessionIfNeeded } from "../src/gateway/messaging";
 import { collectGroundingSources, sourceMessage } from "../src/gateway/answer-grounding";
-import { loadUserSession } from "../src/gateway/session-store";
+import { loadUserSession } from "../src/gateway/conversation/session-store";
 
 let scratch: string;
 beforeEach(() => {

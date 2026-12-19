@@ -1,4 +1,4 @@
-import type { LlmProvider } from "../../llm/provider";
+import type { LlmProvider } from "../../llm";
 import type { ChatMessage } from "@pmk/shared";
 
 export const TRANSCRIPT_FRAME_HEADER =

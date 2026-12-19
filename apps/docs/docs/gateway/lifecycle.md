@@ -201,6 +201,12 @@ The post-absorb synthesised reply (sent to the original asker after Phase 9 comp
 
 ## 11. Admin commands (v0.9.0)
 
+**Before upgrading the authorization lock**, drain pending approvals and stop the gateway and all CLI writers. Update them together before restarting. Older processes can remove a live lock after two minutes. Use a local filesystem and one host PID namespace.
+
+Configuration writes and GitHub approvals share `~/.pmk/gateway/authorization.lock/`. A busy response means the operation could not acquire the lock. Retry after the current operation finishes. The default wait is 15 seconds, and a synchronous writer in the same process fails immediately. A live owner keeps the lock regardless of age. Only an empty directory uses the two-minute grace period.
+
+If the lock stays busy, check for running writers, reused PIDs and damaged owner records. The gateway recovers locks from confirmed dead processes. If it cannot verify ownership, stop **all** writers and prevent automatic restarts before moving the lock directory aside for inspection. Never remove a lock based on age alone.
+
 `/pmk admin <subcommand>` runs gateway-config mutations from inside Slack — same surface as the host CLI, no terminal needed for day-to-day ops.
 
 :::tip Two ways to invoke (v0.9.1+)
@@ -223,6 +229,7 @@ Subcommands (DM, admin only):
 
 | Command | Purpose |
 |---|---|
+| `/pmk admin repos add <owner/repo>` | Clone and register a GitHub repository for review; safe to retry without restarting |
 | `/pmk admin status` | Mra workspace, default ingest, audience default, admin count, escalation pool sizes |
 | `/pmk admin audience set @user <tier>` / `unset @user` / `set-channel #channel <tier>` / `unset-channel #channel` / `default <tier>` / `list` | Per-user + per-channel audience overrides + default. `<tier>` ∈ `tech`, `pm`, `biz`, `exec`. Resolution at turn time: per-user → per-channel → default. |
 | `/pmk admin audience example add <biz\|pm> <techForm> = <targetForm>` / `remove <biz\|pm> <techForm>` / `list [biz\|pm]` | (v0.15) workspace-specific cheat-sheet additions appended to the BIZ / PM prompts at assembly time. Restart required to apply. |
@@ -230,6 +237,8 @@ Subcommands (DM, admin only):
 | `/pmk admin atoms list [pending\|approved\|all]` / `show <id-prefix>` / `approve ...` / `reject ...` | Same atom moderation as the CLI; **edit** stays CLI-only (pasted content into Slack would land verbatim in retrieval) |
 | `/pmk admin admins list` / `add @user` / `remove @user` | Manage the admin set |
 | `/pmk admin audit [N]` | Last N admin actions (default 20) — both Slack and CLI origins |
+
+`repos add` uses the configured mra workspace (`PMK_MRA_WORKSPACE` takes precedence), existing GitHub credentials, expected identity and review allowlist/public policy. It never changes policy. Success means registered; trigger `:cr:` on a PR link when review is enabled. Retries reconcile interrupted registration. Conflicting directories, malformed manifests and held locks refuse; inspect these on the host before retrying.
 
 **Audit log.** Every admin mutation, whether via Slack or host CLI, appends one JSONL line to `~/.pmk/gateway/admin.log`:
 
@@ -292,6 +301,16 @@ flags
 - Escalations marked pending > 48h — IT never replied; consider `/pmk admin atoms reject` if the question is stale, or ping the contact pool again.
 
 **No Slack surface.** Audit is host-only because the output is too wide for Slack and contains operator-level concerns (corpus health, pending markers) that aren't useful to end users. `/pmk admin audit` covers admin-action history; `pmk gateway audit` covers the knowledge loop.
+
+## Audio quota and recovery
+
+Before upgrading, let audio jobs finish, stop every gateway using this home directory, and back up the usage files. Restart all writers on the same version. Old releases cannot see new charges. Reconcile the counters before rolling back.
+
+For each UTC month the gateway stores daily and per-user minutes in one `~/.pmk/gateway/audio-quota-YYYY-MM.json` file. The first operation imports that month's `audio-usage-YYYY-MM-DD.json` and `audio-usage-month-YYYY-MM.json` files and leaves them untouched. If totals differ, the larger daily total or sum of user minutes wins for each day. Any excess legacy monthly total stays in `carry`. After migration the new ledger is authoritative. Do not delete it to reset an error.
+
+The gateway locks one month while checking limits and publishing the complete ledger. A failed reservation prevents transcription. A failed refund needs operator review. Look for `quota-reserve-failed` or `quota-refund-failed` in gateway events. For persistent errors, stop writers and check the ledger, permissions, available space and lock owner before restoring a verified backup.
+
+A failed transcription with no usable text refunds the original UTC day. Partial and complete transcripts consume minutes even if summarization fails. After a crash following reservation, local data cannot prove whether the provider billed the request. The reservation stays recorded. Check provider usage before retrying because a new transcription can incur another charge.
 
 ## Honest offline UX
 

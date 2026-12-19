@@ -1,7 +1,7 @@
 import type { ServiceDeps } from "../../src/gateway/service-control/execute";
 import type { PsResult, RunStateRead } from "../../src/gateway/service-control/observe";
-import type { PrintResult } from "../../src/gateway/launchctl";
-import type { GatewayRunState } from "../../src/gateway/run-state";
+import type { PrintResult } from "../../src/gateway/service-control/launchctl";
+import type { GatewayRunState } from "../../src/gateway/service-control/run-state";
 
 /**
  * A launchd, a process table and runtime.json on one fake clock. Every call

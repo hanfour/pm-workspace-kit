@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SlashCommandHandler } from "../src/gateway/slack/slash-command";
-import { loadChannelMeta, channelCasesDir } from "../src/gateway/session-store";
+import { loadChannelMeta, channelCasesDir } from "../src/gateway/conversation/session-store";
 import { loadCase } from "../src/case";
 import type { GatewayConfig } from "../src/gateway/config";
 
