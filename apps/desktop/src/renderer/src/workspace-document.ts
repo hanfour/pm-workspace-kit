@@ -22,9 +22,28 @@ export function acknowledgeSave(current: WorkspaceDocument, saved: WorkspaceDocu
 /** Search and the file tree share one generation so their reads cannot overtake each other. */
 export class DocumentRequests {
   private generation = 0;
+  private pendingWrite: Promise<void> | null = null;
 
-  start(): () => boolean {
+  get saving(): boolean {
+    return this.pendingWrite !== null;
+  }
+
+  // Invalidate reads of the previous snapshot. Later selections wait for disk to settle.
+  beginSave(): () => void {
+    if (this.saving) throw new Error("A document save is already in progress");
+    this.cancel();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    this.pendingWrite = pending;
+    return () => {
+      if (this.pendingWrite === pending) this.pendingWrite = null;
+      release();
+    };
+  }
+
+  async startRead(): Promise<() => boolean> {
     const generation = ++this.generation;
+    if (this.pendingWrite) await this.pendingWrite;
     return () => generation === this.generation;
   }
 

@@ -23,7 +23,7 @@ import { appendGatewayEvent } from "../events";
 import {
   listRecentChannels,
   listRecentUsers,
-} from "../session-store";
+} from "../conversation/session-store";
 import { runWithConcurrency } from "./concurrency";
 
 /**

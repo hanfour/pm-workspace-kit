@@ -1,3 +1,4 @@
+import { conversationPaths } from './lib/continuity-runtime.mjs';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {createRequire}from'node:module';import {execFileSync}from'node:child_process';import {mock}from'node:test';import os from'node:os';
 import { createReplay } from './lib/continuity-recording.mjs';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +23,7 @@ require.cache[adapterPath]=adapterModule;
 const{buildHarness,dmMessagePayload}=require(stage+'/packages/cli/test/harness/slack-fakes.ts');
 const{ANSWER_AUDIT_PROMPT}=require(stage+'/packages/cli/dist/gateway/answer-grounding.js');
 const{PmkContextTooLongError}=require(stage+'/packages/cli/dist/llm/claude-agent.js');
-const{openHistory,recordHistory}=require(stage+'/packages/cli/dist/gateway/conversation-history.js');
+const{openHistory,recordHistory}=require(conversationPaths(stage).history);
 const cases=JSON.parse(fs.readFileSync(baseline+'/cases.json')),manifest=JSON.parse(fs.readFileSync(baseline+'/manifest.json'));
 if(crypto.createHash('sha256').update(fs.readFileSync(baseline+'/cases.json')).digest('hex')!==manifest.casesSha256)throw Error('input drift');
 if(fs.existsSync(root+'/results.json'))throw Error('do not overwrite native round');

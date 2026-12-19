@@ -31,7 +31,7 @@ const attempt = (fn: () => string) => {
 // Imported after HOME is set, so a module that read the home at load time would be caught too.
 void (async () => {
   const { homeDir } = await import("../../src/home");
-  const { knowledgeRoot } = await import("../../src/gateway/knowledge");
+  const { knowledgeRoot } = await import("../../src/gateway/knowledge/atoms");
   process.stdout.write(
     JSON.stringify({ homeDir: attempt(homeDir), knowledgeRoot: attempt(knowledgeRoot), writes }),
   );

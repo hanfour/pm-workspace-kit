@@ -9,7 +9,7 @@ import {
   saveGatewayConfig,
   type RawGatewayConfig,
 } from "../config";
-import { AUTOMATIC_APPROVAL_RELEASE_READY, reviewStrategySummary } from "../review-policy";
+import { AUTOMATIC_APPROVAL_RELEASE_READY, reviewStrategySummary } from "../review/policy";
 import { logAdmin, type AdminSlashResult } from "./admin-shared";
 
 const REVIEW_PROVIDER_MODES = ["codex", "claude", "fallback", "dual"] as const;

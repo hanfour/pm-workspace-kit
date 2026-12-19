@@ -3,7 +3,7 @@
 import type { DoctorCheckResult, DoctorContext } from "../doctor";
 import { problemText, resolveKnowledgeConfig, type ThreadChannel } from "../knowledge-threads/config";
 import { operatorStep } from "../knowledge-threads/slack-api";
-import type { SlackDeadline } from "../doctor-slack";
+import type { SlackDeadline } from "../slack/doctor-client";
 
 const ADD_SCOPE = "add it at api.slack.com/apps → OAuth & Permissions → Bot Token Scopes, then reinstall the app";
 

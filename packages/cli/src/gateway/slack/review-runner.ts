@@ -18,15 +18,15 @@ import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent, type ReviewFailureClass, type ReviewHistoryRecord, type ReviewSkippedEvent } from "../events";
 import type { MraFailureCode } from "../../adapters/mra-review-protocol";
-import type { PrRef } from "../pr-ref";
+import type { PrRef } from "../review/pr-ref";
 import { redactSecrets } from "../redact";
 import {
   claimReview, forceClaimReview, finalizeReview, markReviewUnconfirmed, readFinalizedReview, readReviewClaimState,
   releaseReview, setRunPhase, settleRunClaim, type ReviewRef, type ReviewRun, type RunOutcome, type RunPhase,
-} from "../review-claim";
-import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review-approval";
+} from "../review/claim";
+import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review/approval";
 import { isAdmin } from "../config";
-import { effectiveMraReviewStrategy, findProtectionExemption } from "../review-policy";
+import { effectiveMraReviewStrategy, findProtectionExemption } from "../review/policy";
 import type { ReviewGateway } from "./review";
 import { admissionRefusal, admissionRefusalMessage, type AdmissionRequest } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
@@ -51,8 +51,8 @@ import {
   reviewRanOutOfTime,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
-import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review-workspace";
-import { mraChildGhEnv, reconcileRun } from "../review-reconcile";
+import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review/workspace";
+import { mraChildGhEnv, reconcileRun } from "../review/reconcile";
 
 const SHUTDOWN_INTERRUPTED_TEXT =
   ":warning: 這個 PR review 因服務重新啟動中斷，上線後在本 thread 回 `retry` 即可重跑。";

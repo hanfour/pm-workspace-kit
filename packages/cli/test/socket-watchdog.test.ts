@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { SocketHealth } from "../src/gateway/socket-health";
+import { SocketHealth, WATCHDOG_ALERT_TIMEOUT_MS } from "../src/gateway/socket-health";
 
 function harness(overrides: Partial<{ reconnect: () => Promise<void> }> = {}) {
   let now = 0;
@@ -30,6 +30,28 @@ function harness(overrides: Partial<{ reconnect: () => Promise<void> }> = {}) {
 }
 
 describe("SocketWatchdog", () => {
+  it("forces a reconnect on the first tick past the grace period despite SDK churn", async () => {
+    const { SocketWatchdog } = await import("../src/gateway/slack/socket-watchdog");
+    const h = harness();
+    const attempts: number[] = [];
+    h.deps.reconnect = async () => { attempts.push(h.at()); };
+    const wd = new SocketWatchdog(h.deps);
+    h.health.recordConnState("connected", 0);
+    h.health.recordConnState("disconnected", 1_000);
+    for (const tick of [30_000, 60_000, 90_000]) {
+      h.health.recordConnState(tick === 60_000 ? "connecting" : "reconnecting", tick - 1_000);
+      h.set(tick);
+      await wd.tick();
+    }
+    assert.deepEqual(attempts, [90_000]);
+    assert.equal(h.health.snapshot(h.at()).unstableMs, 89_000);
+    h.health.recordConnState("connected", 91_000);
+    h.set(120_000);
+    await wd.tick();
+    assert.deepEqual(wd.snapshot(), { flaps: 1, confirmedFailures: 0 });
+    assert.equal(h.exited(), null);
+  });
+
   it("on unhealthy, forces one reconnect (resets pong evidence, sets pending)", async () => {
     const { SocketWatchdog } = await import("../src/gateway/slack/socket-watchdog");
     const h = harness();
@@ -135,7 +157,7 @@ describe("makeAdapterWatchdogDeps", () => {
   });
 
   it("wires terminate to presence.watchdogTerminate with the documented args", async () => {
-    const { makeAdapterWatchdogDeps, REUNHEALTHY_ATTEMPTS, WATCHDOG_ALERT_TIMEOUT_MS } =
+    const { makeAdapterWatchdogDeps, REUNHEALTHY_ATTEMPTS } =
       await import("../src/gateway/slack/socket-watchdog");
     let arg: { adminIds: string[]; attempts: number; alertTimeoutMs: number } | undefined;
     const deps = makeAdapterWatchdogDeps({

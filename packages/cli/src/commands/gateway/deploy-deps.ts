@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { println } from "../../io";
 import { appendGatewayEvent } from "../../gateway/events";
-import { installedPlist } from "../../gateway/run-state";
+import { installedPlist } from "../../gateway/service-control/run-state";
 import { plistEntryPoint } from "../../gateway/deploy/plist-entry";
 import { restartService, type ServiceDeps } from "../../gateway/service-control/execute";
 import { observe } from "../../gateway/service-control/observe";
@@ -22,7 +22,7 @@ export function readPlistXml(plistPath: string | undefined, read: (p: string) =>
   }
 }
 
-export function realDeps(root: string): DeployDeps {
+export function realDeps(): DeployDeps {
   return {
     record: appendGatewayEvent,
     print: println,

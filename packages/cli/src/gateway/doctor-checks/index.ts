@@ -13,7 +13,7 @@ import { githubTokenCheck } from "./github-token";
 import { reviewDoctorCheck } from "./review";
 import { audioDoctorCheck } from "./audio";
 import { releaseEntryCheck } from "./release-entry";
-import { serviceDefinitionCheck } from "../service-definition";
+import { serviceDefinitionCheck } from "../service-control/service-definition";
 import { auditLogCheck } from "./audit-log";
 import { setupCheck } from "./setup";
 

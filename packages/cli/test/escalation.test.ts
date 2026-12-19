@@ -12,8 +12,8 @@ import {
   loadThreadEscalation,
   saveThreadEscalation,
   sweepClosedEscalations,
-} from "../src/gateway/session-store";
-import { loadAtoms } from "../src/gateway/knowledge";
+} from "../src/gateway/conversation/session-store";
+import { loadAtoms } from "../src/gateway/knowledge/atoms";
 import { readGatewayEvents } from "../src/gateway/events";
 import {
   GATEWAY_CONFIG_VERSION,

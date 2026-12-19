@@ -15,14 +15,14 @@ import {
   loadRawGatewayConfig,
   normaliseRawConfigForTest,
 } from "./config";
-import { approvedAtomCount } from "./atom-index";
+import { approvedAtomCount } from "./knowledge/atom-index";
 import { loadConfig } from "../config";
 import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";
 import { localErrorText } from "./config-error";
 import { homeDir } from "../home";
 import { checkChannelReadable, type ReadCheck } from "./knowledge-threads/read-check";
-import { defaultDeadline, doctorKnowledgeClient, doctorSlackCall, type SlackDeadline } from "./doctor-slack";
+import { defaultDeadline, doctorKnowledgeClient, doctorSlackCall, type SlackDeadline } from "./slack/doctor-client";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -165,7 +165,7 @@ export function formatDoctorReport(
   return lines.join("\n");
 }
 
-export { DOCTOR_SLACK_LIMITS } from "./doctor-slack";
+export { DOCTOR_SLACK_LIMITS } from "./slack/doctor-client";
 
 export function buildDoctorContext(opts: {
   home?: string;

@@ -15,7 +15,7 @@ for (const current of [undefined, "0.1.0-0000001", "0.2.0-0000002"]) {
     fs.mkdirSync(root);
     if (current) pointLink(root, "current", current);
     const events: GatewayDeployEvent[] = [];
-    const d: DeployDeps = { ...realDeps(root), print: () => {}, record: (e) => { events.push(e); } };
+    const d: DeployDeps = { ...realDeps(), print: () => {}, record: (e) => { events.push(e); } };
     assert.equal(settle(root, { outcome: "failed", release: "0.2.0-0000002", message: "failed" }, "sha", undefined, d), 1);
     assert.equal(events[0].live, current);
     assert.equal(Object.hasOwn(events[0], "live"), current !== undefined);
@@ -24,7 +24,7 @@ for (const current of [undefined, "0.1.0-0000001", "0.2.0-0000002"]) {
 it("operator rollback ending links-only records gateway.rollback and the links-only reason", () => {
   const events: GatewayDeployEvent[] = [];
   const root = home.dir();
-  const d: DeployDeps = { ...realDeps(root), print: () => {}, record: (e) => { events.push(e); } };
+  const d: DeployDeps = { ...realDeps(), print: () => {}, record: (e) => { events.push(e); } };
   assert.equal(settle(root, { outcome: "links-only", release: "0.1.0-0000001", message: "migration required" },
     "sha", undefined, d, "gateway.rollback"), 0);
   assert.deepEqual(events, [{ type: "gateway.rollback", release: "0.1.0-0000001", sha: "sha", ref: undefined,

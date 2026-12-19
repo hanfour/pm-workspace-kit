@@ -12,6 +12,9 @@ export type ConnState =
   | "disconnecting"
   | "disconnected";
 
+/** Time allowed for each watchdog exit notification phase. */
+export const WATCHDOG_ALERT_TIMEOUT_MS = 15_000;
+
 /** Rolling window for counting pong-timeouts. */
 export const PONG_TIMEOUT_WINDOW_MS = 60_000;
 /** Pong-timeouts within the window that flip the verdict to unhealthy. */
@@ -22,11 +25,11 @@ export const UNSTABLE_CONN_LIMIT_MS = 60_000;
 export class SocketHealth {
   private pongTimeouts: number[] = [];
   private state: ConnState = "connecting";
-  private stateSince: number;
+  private connectivitySince: number;
   private lastPongTimeoutAt: number | null = null;
 
   constructor(startNowMs: number) {
-    this.stateSince = startNowMs;
+    this.connectivitySince = startNowMs;
   }
 
   recordPongTimeout(nowMs: number): void {
@@ -36,16 +39,16 @@ export class SocketHealth {
   }
 
   recordConnState(state: ConnState, nowMs: number): void {
-    if (state !== this.state) {
-      this.state = state;
-      this.stateSince = nowMs;
+    if ((state === "connected") !== (this.state === "connected")) {
+      this.connectivitySince = nowMs;
     }
+    this.state = state;
   }
 
   assess(nowMs: number): "healthy" | "unhealthy" {
     this.prune(nowMs);
     if (this.pongTimeouts.length >= PONG_TIMEOUT_THRESHOLD) return "unhealthy";
-    if (this.state !== "connected" && nowMs - this.stateSince > UNSTABLE_CONN_LIMIT_MS) {
+    if (this.state !== "connected" && nowMs - this.connectivitySince > UNSTABLE_CONN_LIMIT_MS) {
       return "unhealthy";
     }
     return "healthy";
@@ -68,7 +71,7 @@ export class SocketHealth {
     return {
       state: this.state,
       pongTimeoutsInWindow: inWindow,
-      unstableMs: this.state === "connected" ? 0 : nowMs - this.stateSince,
+      unstableMs: this.state === "connected" ? 0 : nowMs - this.connectivitySince,
     };
   }
 
@@ -93,8 +96,8 @@ export class SocketHealth {
   lastStableConnectedSince(_nowMs: number): number | null {
     if (this.state !== "connected") return null;
     return this.lastPongTimeoutAt !== null
-      ? Math.max(this.stateSince, this.lastPongTimeoutAt)
-      : this.stateSince;
+      ? Math.max(this.connectivitySince, this.lastPongTimeoutAt)
+      : this.connectivitySince;
   }
 
   private prune(nowMs: number): void {

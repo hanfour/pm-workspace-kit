@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ApproveFlow, type ApproveFlowDeps } from "../src/gateway/slack/review-approve-flow";
-import type { ApprovalReservation } from "../src/gateway/review-approval";
+import type { ApprovalReservation } from "../src/gateway/review/approval";
 
 /**
  * `publishReservation` runs three revision fences. Each re-reads live gateway

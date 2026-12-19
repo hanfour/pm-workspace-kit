@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { scanForInjection, scanAtomFields } from "../src/gateway/atom-sanitizer";
+import { scanForInjection, scanAtomFields } from "../src/gateway/knowledge/atom-sanitizer";
 
 describe("scanForInjection", () => {
   it("flags blatant injection (EN + ZH)", () => {

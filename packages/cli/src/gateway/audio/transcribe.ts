@@ -17,6 +17,8 @@ export interface TranscribeDeps {
   signal?: AbortSignal;
   /** Skip the internal probe() call and use this duration directly. */
   knownDurationSec?: number;
+  /** A later abort must not refund an already transcribed segment. */
+  onFirstSegment?: () => void;
 }
 
 const truncate = (s: string): string =>
@@ -74,6 +76,7 @@ export async function transcribeAudio(
         sleep,
       );
       segs.push(text);
+      if (segs.length === 1) deps.onFirstSegment?.();
     } catch (err) {
       if (!(err instanceof TranscribeError)) throw err;
       // Only surface a partialTranscript when at least one segment actually

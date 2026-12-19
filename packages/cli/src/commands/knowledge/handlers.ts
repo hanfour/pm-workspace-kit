@@ -12,7 +12,7 @@ import {
   type KnowledgeOpsDeps,
   type OpResult,
 } from "../../gateway/knowledge-threads/operations";
-import { createKnowledgeWebClient } from "../../gateway/knowledge-threads/slack-api";
+import { createKnowledgeWebClient } from "../../gateway/slack/knowledge-client";
 import { usageText } from "../gateway/actions";
 import { KNOWLEDGE_ACTIONS, KNOWLEDGE_COMMAND } from "./actions";
 

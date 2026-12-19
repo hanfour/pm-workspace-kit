@@ -1,4 +1,4 @@
-import type { LlmProvider } from "../../llm/provider";
+import type { LlmProvider } from "../../llm";
 
 /** Subset of the Slack file object the pipeline reads. Defined ONCE here. */
 export interface SlackFile {

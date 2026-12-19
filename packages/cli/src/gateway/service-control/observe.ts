@@ -1,6 +1,6 @@
-import type { PrintResult } from "../launchctl";
-import { parseLaunchctlPrint } from "../service-definition";
-import type { GatewayRunState } from "../run-state";
+import type { PrintResult } from "./launchctl";
+import { parseLaunchctlPrint } from "./service-definition";
+import type { GatewayRunState } from "./run-state";
 
 /** What launchd reports for the label. `owner` compares the loaded path with the installed plist path. */
 export type Job =

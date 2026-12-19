@@ -114,6 +114,90 @@ function finish(error) {
   app.exit(error ? 1 : 0);
 }
 
+// Runs in the isolated renderer. Hold File.text() so navigation and file
+// selection can finish before an older read resolves or rejects.
+async function checkBackupImport() {
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const input = () => document.querySelector('.import-button input');
+  const tab = async label => {
+    [...document.querySelectorAll('.settings-nav button')].find(b => b.textContent.includes(label)).click();
+    await frame();
+  };
+  const backup = localStorage.getItem('pmk.desktop.chat.v1');
+  const original = window.confirm;
+  let prompts = 0;
+  let accept = false;
+  window.confirm = () => { prompts++; return accept; };
+  function choose(file) {
+    const files = new DataTransfer();
+    files.items.add(file);
+    input().files = files.files;
+    input().dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function select() {
+    const file = new File([backup], 'backup.json', { type: 'application/json' });
+    let resolve, reject;
+    const pending = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    file.text = () => pending;
+    choose(file);
+    return { resolve, reject };
+  }
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }));
+    await frame();
+    await tab('資料與儲存');
+    const closed = select();
+    document.querySelector('.settings-heading .icon-button').click();
+    await frame();
+    closed.resolve(backup);
+    await frame();
+    if (prompts) throw new Error('closed settings still prompted for import');
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }));
+    await frame();
+    await tab('資料與儲存');
+    const switched = select();
+    await tab('一般');
+    await tab('資料與儲存');
+    switched.resolve(backup);
+    await frame();
+    if (prompts) throw new Error('returning to the tab revived a cancelled read');
+
+    const older = select();
+    const failing = select();
+    const latest = select();
+    latest.resolve(JSON.stringify({ ...JSON.parse(backup), name: 'Declined fixture' }));
+    await frame();
+    older.resolve(backup);
+    failing.reject(new Error('stale read'));
+    await frame();
+    if (prompts !== 1 || document.querySelector('.settings-dialog [role="alert"]')) {
+      throw new Error('a superseded import showed a prompt or error');
+    }
+    if (localStorage.getItem('pmk.desktop.chat.v1') !== backup) throw new Error('declined import changed chat data');
+    select().resolve('{');
+    await frame();
+    if (!document.querySelector('.settings-dialog [role="alert"]')) throw new Error('invalid backup was not reported');
+    await tab('模型連線');
+    if (document.querySelector('.settings-dialog [role="alert"]')) throw new Error('backup error leaked to connection settings');
+    await tab('資料與儲存');
+    const oversized = new File([], 'large.json');
+    Object.defineProperty(oversized, 'size', { value: 20 * 1024 * 1024 + 1 });
+    choose(oversized);
+    await frame();
+    if (!document.querySelector('.settings-dialog [role="alert"]')?.textContent.includes('20 MB')) {
+      throw new Error('oversized backup was not rejected');
+    }
+    accept = true;
+    const payload = JSON.stringify({ ...JSON.parse(backup), name: 'Import fixture' });
+    choose(new File([payload], 'backup.json', { type: 'application/json' }));
+    for (let i = 0; i < 60 && document.querySelector('.settings-dialog'); i++) await frame();
+    if (prompts !== 2 || document.querySelector('.settings-dialog')) throw new Error('valid retry did not complete');
+  } finally {
+    window.confirm = original;
+  }
+}
+
 let mainWindowSeen = false;
 app.on('browser-window-created', (_event, win) => {
   if (mainWindowSeen) return;
@@ -234,17 +318,31 @@ app.on('browser-window-created', (_event, win) => {
       assert.equal(await win.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).bots.find((bot) => bot.name === '設計顧問').character`), 'cora');
       assert.equal(await win.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).bots.filter((bot) => bot.name !== '設計顧問').every((bot) => !bot.messages.length)`), true);
       await capture('chat-conversation');
-      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="open-search"]').click()`);
-      await waitFor(`!!document.querySelector('[data-testid="search-input"]')`);
+      // Escape can arrive as soon as the dialog mounts, before the next animation frame.
+      const searchFocused = await win.webContents.executeJavaScript(`new Promise(resolve => {
+        const trigger = document.querySelector('[data-testid="open-search"]');
+        trigger.focus();
+        const observer = new MutationObserver(() => {
+          const input = document.querySelector('[data-testid="search-input"]');
+          if (!input) return;
+          observer.disconnect();
+          resolve(document.activeElement === input);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        trigger.click();
+      })`);
+      assert.equal(searchFocused, true, 'search owns keyboard focus at mount');
       await capture('search');
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
       await waitFor(`!document.querySelector('[role="dialog"]')`);
+      assert.equal(await win.webContents.executeJavaScript(`document.activeElement?.dataset.testid`), 'open-search');
       await win.webContents.executeJavaScript(`document.querySelector('[data-testid="profile-menu"]').click()`);
       await waitFor(`!!document.querySelector('.profile-menu')`);
       await capture('profile-menu');
       await win.webContents.executeJavaScript(`[...document.querySelectorAll('.profile-menu button')].find((button) => button.textContent.includes('設定')).click()`);
       await waitFor(`!!document.querySelector('select[aria-label="主題"]')`);
+      await waitFor(`document.activeElement?.closest('.settings-dialog') !== null`);
       await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="角色表情"]').click()`);
       await waitFor(`document.querySelector('.chat-shell').dataset.characterMotion === 'disabled'`);
       await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="角色表情"]').click()`);
@@ -258,6 +356,9 @@ app.on('browser-window-created', (_event, win) => {
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
       await waitFor(`!document.querySelector('[role="dialog"]')`);
       await waitFor(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).preferences.theme === 'dark'`);
+      console.log('STEP: cancelled and superseded backup reads cannot replace chat data');
+      await win.webContents.executeJavaScript(`(${checkBackupImport.toString()})()`);
+      await waitFor(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).name === 'Import fixture'`);
       console.log('STEP: live Duck animation follows request outcomes');
       await win.webContents.executeJavaScript(`document.querySelector('.chat-list-item[data-bot-id="assistant"]').click()`);
       if (!idle.reduced) {
@@ -409,6 +510,25 @@ app.on('browser-window-created', (_event, win) => {
       await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-save"]').click()`);
       await waitFor(`document.querySelector('[data-testid="workspace-save"]').disabled && !document.querySelector('header').textContent.includes('unsaved')`);
       assert.equal(fs.readFileSync(file, 'utf8'), '# Saved with shortcut');
+      const openSearch = async () => {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: [modifier] });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [modifier] });
+        await waitFor(`!!document.querySelector('[data-testid="search-input"]') && [...document.querySelectorAll('.search-result')].some(button=>button.textContent.includes('slow.md'))`);
+      };
+      console.log('STEP: reopening a saving document waits for the written snapshot');
+      await replaceEditor('# Reopened snapshot');
+      await waitFor(`document.querySelector('.prose h1')?.textContent === 'Reopened snapshot'`);
+      await waitFor(`!document.querySelector('[data-testid="workspace-save"]').disabled`);
+      holdNextWrite = true;
+      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="workspace-save"]').click()`);
+      await waitForGate('write');
+      await openSearch();
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('.search-result')].find(button=>button.textContent.includes('fixture.md')).click()`);
+      await win.webContents.executeJavaScript(`new Promise(resolve=>setTimeout(resolve,150))`);
+      releaseWrite(); releaseWrite = null;
+      await waitFor(`!document.querySelector('[role="dialog"]') && !document.querySelector('header').textContent.includes('unsaved')`);
+      assert.equal(fs.readFileSync(file, 'utf8'), '# Reopened snapshot');
+      await waitFor(`document.querySelector('.prose h1')?.textContent === 'Reopened snapshot'`);
       console.log('STEP: failed file read keeps the current document and can recover');
       const secondaryFile = path.join(root, 'secondary.md');
       fs.renameSync(secondaryFile, secondaryFile + '.saved');
@@ -425,11 +545,6 @@ app.on('browser-window-created', (_event, win) => {
       await waitFor(`[...document.querySelectorAll('.search-result')].some((button) => button.textContent.includes('secondary.md'))`);
       await win.webContents.executeJavaScript(`[...document.querySelectorAll('.search-result')].find((button) => button.textContent.includes('secondary.md')).click()`);
       await waitFor(`document.querySelector('header')?.textContent.includes('secondary.md')`);
-      const openSearch = async () => {
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: [modifier] });
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [modifier] });
-        await waitFor(`!!document.querySelector('[data-testid="search-input"]') && [...document.querySelectorAll('.search-result')].some(button=>button.textContent.includes('slow.md'))`);
-      };
       const releaseHeldRead = async () => {
         assert.ok(releaseRead);
         releaseRead(); releaseRead = null;
@@ -466,6 +581,18 @@ app.on('browser-window-created', (_event, win) => {
       await waitFor(`!document.querySelector('[role="dialog"]')`);
       await releaseHeldRead();
       assert.equal(await win.webContents.executeJavaScript(`document.querySelector('header').textContent.includes('secondary.md')`), true);
+      console.log('STEP: Mermaid preview recovers from invalid syntax without switching modes');
+      const editGraph = async (id) => {
+        await win.webContents.executeJavaScript(`document.querySelector('.monaco-editor .native-edit-context, .monaco-editor textarea.inputarea').focus()`);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: [modifier] });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: [modifier] });
+        await win.webContents.insertText('---\ndoc_id: ' + id + '\n---\n');
+      };
+      await editGraph('broken"]]]');
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find(b=>b.textContent==='graph').click()`);
+      await waitFor(`document.querySelector('aside:last-of-type').textContent.includes('mermaid error:')`);
+      await editGraph('RECOVERED');
+      await waitFor(`document.querySelector('aside:last-of-type svg')?.textContent.includes('RECOVERED')`);
       const foreign = new BrowserWindow({ show: false, webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         preload: path.join(output, 'preload/index.js'),

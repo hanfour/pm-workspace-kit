@@ -26,7 +26,7 @@ describe("acme-ads-seed", () => {
 
   it("seeds exactly 5 approved atoms tagged acme-ads-demo, scope acme-ads", async () => {
     const { seedAcmeAdsAtoms, ACME_ADS_SEED_TAG } = await import("../src/gateway/acme-ads-seed");
-    const { loadAtoms } = await import("../src/gateway/knowledge");
+    const { loadAtoms } = await import("../src/gateway/knowledge/atoms");
     const res = seedAcmeAdsAtoms();
     assert.equal(res.atomIds.length, 5);
     assert.equal(res.alreadyPresent, false);
@@ -41,7 +41,7 @@ describe("acme-ads-seed", () => {
 
   it("re-seeding is idempotent (still 5, alreadyPresent true)", async () => {
     const { seedAcmeAdsAtoms } = await import("../src/gateway/acme-ads-seed");
-    const { loadAtoms } = await import("../src/gateway/knowledge");
+    const { loadAtoms } = await import("../src/gateway/knowledge/atoms");
     seedAcmeAdsAtoms();
     const second = seedAcmeAdsAtoms();
     assert.equal(second.alreadyPresent, true);
@@ -50,7 +50,7 @@ describe("acme-ads-seed", () => {
 
   it("unseed removes only acme-ads-demo atoms, leaves others", async () => {
     const { seedAcmeAdsAtoms, unseedAcmeAdsAtoms } = await import("../src/gateway/acme-ads-seed");
-    const { saveAtom, loadAtoms } = await import("../src/gateway/knowledge");
+    const { saveAtom, loadAtoms } = await import("../src/gateway/knowledge/atoms");
     saveAtom({
       id: "keep-me-1", createdAt: 1, scope: "general", question: "q", answer: "a",
       tags: ["something-else"], source: { threadKey: "t", contributorUserId: "U" }, status: "approved",
@@ -65,7 +65,7 @@ describe("acme-ads-seed", () => {
 
   it("each atom has a non-empty question/answer/summary", async () => {
     const { seedAcmeAdsAtoms } = await import("../src/gateway/acme-ads-seed");
-    const { loadAtoms } = await import("../src/gateway/knowledge");
+    const { loadAtoms } = await import("../src/gateway/knowledge/atoms");
     seedAcmeAdsAtoms();
     for (const a of loadAtoms({ scope: "acme-ads", promote: false })) {
       assert.ok(a.question.length > 0);

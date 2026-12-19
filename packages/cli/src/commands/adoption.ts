@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { buildAuditReport } from "../gateway/audit";
-import { loadTelemetry } from "../gateway/atom-telemetry";
-import { loadAtoms } from "../gateway/knowledge";
+import { loadTelemetry } from "../gateway/knowledge/atom-telemetry";
+import { loadAtoms } from "../gateway/knowledge/atoms";
 import { readMarkers } from "../run-markers";
 import { buildAdoptionReport, type AdoptionReport } from "../adoption";
 

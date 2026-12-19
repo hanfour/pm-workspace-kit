@@ -9,7 +9,7 @@ import { FakeWebClient } from "./harness/slack-fakes";
 import { ReviewCoordinator, type ReviewGateway } from "../src/gateway/slack/review";
 import { runMraAnalyze } from "../src/adapters/mra";
 import { PROCESS_GROUP_KILL_GRACE_MS } from "../src/adapters/process-group";
-import { readReviewClaimState } from "../src/gateway/review-claim";
+import { readReviewClaimState } from "../src/gateway/review/claim";
 
 // Never the operator's home: see review-coordinator.test.ts.
 const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
@@ -262,7 +262,7 @@ describe("protocol path: a run is found on GitHub by its run id, and by nothing 
   // An earlier review of the same commit by the same account, a minute old:
   // it says nothing about whether THIS run posted.
   it("a rerun stopped before it posted is released, whatever earlier reviews of the commit exist", async () => {
-    const { claimReview, finalizeReview } = await import("../src/gateway/review-claim");
+    const { claimReview, finalizeReview } = await import("../src/gateway/review/claim");
     claimReview(REF);
     finalizeReview(REF, { status: "COMMENTED" });
     const gh = github();
@@ -327,7 +327,7 @@ describe("a live run whose POST failed keeps its claim while that POST could sti
         findReviewByRunId: async () => null,
       } as never)));
       assert.equal(readReviewClaimState(REF).kind, "unsettled", String(status));
-      const { reviewClaimKey } = await import("../src/gateway/review-claim");
+      const { reviewClaimKey } = await import("../src/gateway/review/claim");
       fs.rmSync(path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`), { force: true });
     }
   });
@@ -368,7 +368,7 @@ describe("a run whose outcome nobody could confirm is unconfirmed, not running",
   // only once the settle window since posting has passed.
   it("the next trigger asks GitHub again and runs once GitHub holds nothing from that run after the settle window", async () => {
     await unconfirmedRun();
-    const { reviewClaimKey, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey, POST_SETTLE_MS } = await import("../src/gateway/review/claim");
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
     const record = JSON.parse(fs.readFileSync(p, "utf8"));
     assert.equal(record.phase, "posting");
@@ -441,7 +441,7 @@ describe("a claim left by a dead gateway is settled by its run id", () => {
 
   /** A claim whose gateway died `ago` ms ago, mid-run; one in posting began posting `postingAgo` ms ago. */
   async function orphanedClaim(path_: "protocol" | "legacy", phase: string, ago: number, postingAgo = ago): Promise<number> {
-    const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { claimReview, reviewClaimKey } = await import("../src/gateway/review/claim");
     claimReview(REF, { run: { runId: RUN_ID, path: path_, poster: "review-bot" } });
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`);
     const claimedAt = Date.now() - ago;
@@ -546,7 +546,7 @@ describe("a claim left by a dead gateway is settled by its run id", () => {
   // A claim cut short by a crash mid-write lost its run id: nothing can ask
   // GitHub about it, so only an admin's rerun may run the commit again.
   async function unreadableClaim(): Promise<void> {
-    const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { claimReview, reviewClaimKey } = await import("../src/gateway/review/claim");
     claimReview(REF, { run: { runId: RUN_ID, path: "protocol" } });
     fs.writeFileSync(path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(REF)}.json`), '{"key":"acme__wid');
   }

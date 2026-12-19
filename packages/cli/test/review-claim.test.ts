@@ -30,20 +30,20 @@ describe("review-claim", () => {
   const r = { owner: "o", repo: "rr", pr: 5, headSha: "abc123" };
 
   it("first claim wins, second loses (idempotent)", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     assert.equal(claimReview(r), true);
     assert.equal(claimReview(r), false);
   });
 
   it("finalize marks done; isReviewDone true", async () => {
-    const { claimReview, finalizeReview, isReviewDone } = await import("../src/gateway/review-claim");
+    const { claimReview, finalizeReview, isReviewDone } = await import("../src/gateway/review/claim");
     claimReview(r);
     finalizeReview(r, { status: "COMMENT", reviewUrl: "https://x" });
     assert.equal(isReviewDone(r), true);
   });
 
   it("finalize records the outcome so a later trigger can report what was decided", async () => {
-    const { claimReview, finalizeReview, readFinalizedReview } = await import("../src/gateway/review-claim");
+    const { claimReview, finalizeReview, readFinalizedReview } = await import("../src/gateway/review/claim");
     claimReview(r);
     finalizeReview(r, {
       status: "COMMENTED",
@@ -63,7 +63,7 @@ describe("review-claim", () => {
   });
 
   it("a claim that is still running has no outcome to report", async () => {
-    const { claimReview, readFinalizedReview } = await import("../src/gateway/review-claim");
+    const { claimReview, readFinalizedReview } = await import("../src/gateway/review/claim");
     claimReview(r);
     assert.equal(
       readFinalizedReview(r),
@@ -73,14 +73,14 @@ describe("review-claim", () => {
   });
 
   it("release allows a fresh claim", async () => {
-    const { claimReview, releaseReview } = await import("../src/gateway/review-claim");
+    const { claimReview, releaseReview } = await import("../src/gateway/review/claim");
     claimReview(r);
     releaseReview(r);
     assert.equal(claimReview(r), true);
   });
 
   it("different headSha is a separate claim (new commits → re-review)", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     claimReview(r);
     assert.equal(claimReview({ ...r, headSha: "def456" }), true);
   });
@@ -95,7 +95,7 @@ describe("review-claim", () => {
   // become approvable with no code change. review.ts already refuses to pin
   // freshness on updatedAt for exactly this reason — the claim never followed.
   it("ignores PR activity: same SHA stays claimed after updatedAt moves", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     assert.equal(claimReview({ ...r, contextVersion: "2026-07-13T08:42:44Z" }), true);
     assert.equal(
       claimReview({ ...r, contextVersion: "2026-07-14T01:20:08Z" }),
@@ -105,7 +105,7 @@ describe("review-claim", () => {
   });
 
   it("claim key is independent of contextVersion", async () => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     assert.equal(
       reviewClaimKey({ ...r, contextVersion: "2026-07-13T08:42:44Z" }),
       reviewClaimKey({ ...r, contextVersion: "2026-08-01T09:01:12Z" }),
@@ -114,7 +114,7 @@ describe("review-claim", () => {
   });
 
   it("still separates SHAs", async () => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     assert.notEqual(reviewClaimKey({ ...r, headSha: "def456" }), reviewClaimKey(r));
   });
 
@@ -135,13 +135,13 @@ describe("review-claim", () => {
     };
 
     it("a finalized legacy claim still blocks a re-review", async () => {
-      const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+      const { claimReview, reviewClaimKey } = await import("../src/gateway/review/claim");
       writeLegacy(`${reviewClaimKey(r)}__2026-07-13T08_42_44Z`, true);
       assert.equal(claimReview(r), false);
     });
 
     it("an UNfinalized legacy claim does not block (it was an orphan)", async () => {
-      const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+      const { claimReview, reviewClaimKey } = await import("../src/gateway/review/claim");
       writeLegacy(`${reviewClaimKey(r)}__2026-07-13T08_42_44Z`, false);
       assert.equal(claimReview(r), true);
     });
@@ -150,14 +150,14 @@ describe("review-claim", () => {
     // Those files are still on disk, and a naive prefix match would let one
     // block an unrelated review claim.
     it("an approve claim left by an older version does not masquerade as a legacy review claim", async () => {
-      const { claimReview, reviewClaimKey } = await import("../src/gateway/review-claim");
+      const { claimReview, reviewClaimKey } = await import("../src/gateway/review/claim");
       writeLegacy(`${reviewClaimKey(r)}__approve`, true);
       assert.equal(claimReview(r), true, "the review claim must be unaffected");
     });
   });
 
   it("forceClaimReview archives a finalized claim and reclaims the same SHA", async () => {
-    const { claimReview, finalizeReview, forceClaimReview } = await import("../src/gateway/review-claim");
+    const { claimReview, finalizeReview, forceClaimReview } = await import("../src/gateway/review/claim");
     claimReview(r);
     finalizeReview(r, { status: "COMMENT" });
     assert.equal(forceClaimReview(r), true);
@@ -172,7 +172,7 @@ describe("review claim state", () => {
   const HOUR = 60 * 60 * 1000;
   /** Rewrite the claim as if its owner process died `ageMs` ago. */
   const orphan = async (ageMs: number): Promise<void> => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
     const record = JSON.parse(fs.readFileSync(p, "utf8"));
     fs.writeFileSync(p, JSON.stringify({
@@ -181,18 +181,18 @@ describe("review claim state", () => {
   };
 
   it("never claimed", async () => {
-    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { readReviewClaimState } = await import("../src/gateway/review/claim");
     assert.deepEqual(readReviewClaimState(r), { kind: "none" });
   });
 
   it("a claim held by a live process is running", async () => {
-    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r);
     assert.equal(readReviewClaimState(r).kind, "running");
   });
 
   it("a claim whose owner is gone is interrupted; forceable only after the child's budget", async () => {
-    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r);
     await orphan(60 * 1000);
     assert.deepEqual(
@@ -205,7 +205,7 @@ describe("review claim state", () => {
   });
 
   it("a finalized claim reports what was decided", async () => {
-    const { claimReview, finalizeReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, finalizeReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r);
     finalizeReview(r, { status: "COMMENT", blockerCount: 0 });
     const done = readReviewClaimState(r);
@@ -213,7 +213,7 @@ describe("review claim state", () => {
   });
 
   it("forceClaimReview: refuses a live owner and a fresh interruption, takes over an old one", async () => {
-    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r);
     assert.equal(forceClaimReview(r), false, "a live owner keeps its claim");
     await orphan(60 * 1000);
@@ -227,7 +227,7 @@ describe("review claim state", () => {
 describe("recoverReviewClaims (B self-heal)", () => {
   const r = { owner: "o", repo: "rr", pr: 9, headSha: "sha9" };
   const claimFilePath = async (): Promise<string> => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     return path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
   };
   const ageFile = (p: string, ms: number): void => {
@@ -236,7 +236,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
   };
 
   it("releases a stale non-finalized claim → PR can be re-claimed", async () => {
-    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     claimReview(r);
     const claimPath = await claimFilePath();
     const record = JSON.parse(fs.readFileSync(claimPath, "utf8"));
@@ -251,7 +251,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
 
   it("keeps a FINALIZED claim even when old (idempotency preserved)", async () => {
     const { claimReview, finalizeReview, recoverReviewClaims, isReviewDone } = await import(
-      "../src/gateway/review-claim"
+      "../src/gateway/review/claim"
     );
     claimReview(r);
     finalizeReview(r, { status: "APPROVED" });
@@ -261,21 +261,21 @@ describe("recoverReviewClaims (B self-heal)", () => {
   });
 
   it("keeps a RECENT non-finalized claim (orphaned mra may still be finishing)", async () => {
-    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     claimReview(r); // mtime ~ now
     assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, async () => ({ kind: "none" as const })), 0); // 45m window
     assert.equal(claimReview(r), false); // still claimed
   });
 
   it("keeps a stale claim while its owner process is still alive", async () => {
-    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     claimReview(r);
     ageFile(await claimFilePath(), 60 * 60 * 1000);
     assert.equal(await recoverReviewClaims(1000, () => {}, async () => ({ kind: "none" as const })), 0);
   });
 
   it("returns 0 safely when no claims exist", async () => {
-    const { recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { recoverReviewClaims } = await import("../src/gateway/review/claim");
     assert.equal(await recoverReviewClaims(1000, () => {}, async () => ({ kind: "none" as const })), 0);
   });
 
@@ -290,7 +290,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
 
   // Released, the claim would let the next trigger review the commit again.
   it("records a stale orphan whose run had posted as reviewed instead of releasing it", async () => {
-    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r, { run: RUN });
     await orphanedHourAgo();
     const asked: unknown[] = [];
@@ -305,7 +305,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
   });
 
   it("marks a stale orphan unconfirmed when GitHub cannot say whether its run posted", async () => {
-    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r, { run: RUN });
     await orphanedHourAgo();
     assert.equal(await recoverReviewClaims(10 * 60 * 1000, () => {}, async () => ({ kind: "unknown" })), 0);
@@ -317,7 +317,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
   // Only the gateway posts on the protocol path, and it is gone: nothing can
   // post after the answer, so there is no age to wait out.
   it("asks about a protocol orphan at once, and releases it on a definite none", async () => {
-    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     claimReview(r, { run: { runId: RUN.runId, path: "protocol" } });
     const claimPath = await claimFilePath();
     const record = JSON.parse(fs.readFileSync(claimPath, "utf8"));
@@ -332,7 +332,7 @@ describe("recoverReviewClaims (B self-heal)", () => {
   // Claims written before run ids existed keep the age rule and are never
   // asked about: they record nothing GitHub could be asked with.
   it("releases a claim without a run id on age alone, without asking GitHub", async () => {
-    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     claimReview(r);
     await orphanedHourAgo();
     let asked = 0;
@@ -346,7 +346,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   const RUN = { runId: "4d1c2b3a-0000-4e8b-9c7d-1a2b3c4d5e6f", path: "protocol" as const };
   const HOUR = 60 * 60 * 1000;
   const claimFile = async (): Promise<string> => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     return path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
   };
   afterEach(() => mock.restoreAll());
@@ -355,7 +355,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   // about that run, so its age proves nothing either.
   for (const [label, content] of [["empty", ""], ["truncated", '{"key":"o__rr__11__sha11","claimedAt":"20']] as const) {
     it(`the startup sweep keeps an ${label} claim, however old, and asks nobody`, async () => {
-      const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review-claim");
+      const { claimReview, recoverReviewClaims, readReviewClaimState } = await import("../src/gateway/review/claim");
       claimReview(r, { run: RUN });
       const p = await claimFile();
       fs.writeFileSync(p, content);
@@ -374,7 +374,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   }
 
   it("an unreadable claim whose repo name contains .history. is kept, not swept as an archive", async () => {
-    const { claimReview, reviewClaimKey, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, reviewClaimKey, recoverReviewClaims } = await import("../src/gateway/review/claim");
     const odd = { owner: "o", repo: "notes.history.v2", pr: 12, headSha: "sha12" };
     claimReview(odd, { run: RUN });
     const p = path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(odd)}.json`);
@@ -387,7 +387,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   });
 
   it("an unreadable archive left by a forced claim is swept by age", async () => {
-    const { claimReview, forceClaimReview, recoverReviewClaims } = await import("../src/gateway/review-claim");
+    const { claimReview, forceClaimReview, recoverReviewClaims } = await import("../src/gateway/review/claim");
     const p = await claimFile();
     claimReview(r, { run: RUN });
     fs.writeFileSync(p, "{");
@@ -404,7 +404,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   });
 
   it("an admin's forced claim takes over an unreadable claim", async () => {
-    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, forceClaimReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r, { run: RUN });
     fs.writeFileSync(await claimFile(), "{");
     assert.equal(forceClaimReview(r, { run: RUN }), true);
@@ -412,7 +412,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   });
 
   it("a phase write that dies before its rename leaves the previous claim whole", async () => {
-    const { claimReview, setRunPhase, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, setRunPhase, readReviewClaimState } = await import("../src/gateway/review/claim");
     claimReview(r, { run: RUN });
     const p = await claimFile();
     const before = fs.readFileSync(p, "utf8");
@@ -426,7 +426,7 @@ describe("a claim survives a crash in the middle of writing it", () => {
   });
 
   it("a claim create that dies before it is published leaves no claim at all", async () => {
-    const { claimReview, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { claimReview, readReviewClaimState } = await import("../src/gateway/review/claim");
     mock.method(fsModule, "linkSync", () => { throw new Error("killed before publish"); });
     assert.throws(() => claimReview(r, { run: RUN }), /killed before publish/);
     mock.restoreAll();
@@ -440,12 +440,12 @@ describe("a dead run that reached posting is not released while its POST could s
   const r = { owner: "o", repo: "rr", pr: 12, headSha: "sha12" };
   const RUN = { runId: "5e2d3c4b-0000-4e8b-9c7d-1a2b3c4d5e6f", path: "protocol" as const };
   const claimFile = async (): Promise<string> => {
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     return path.join(tmp, ".pmk", "gateway", "reviews", `${reviewClaimKey(r)}.json`);
   };
   /** The run reached posting, then its gateway died. Returns when posting began. */
   const diedWhilePosting = async (postingAgoMs = 0): Promise<number> => {
-    const { claimReview, setRunPhase } = await import("../src/gateway/review-claim");
+    const { claimReview, setRunPhase } = await import("../src/gateway/review/claim");
     claimReview(r, { run: RUN });
     setRunPhase(r, "posting");
     const p = await claimFile();
@@ -457,7 +457,7 @@ describe("a dead run that reached posting is not released while its POST could s
   };
 
   it("inside the settle window, none keeps the claim and says when the answer is final", async () => {
-    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review/claim");
     const postingAt = await diedWhilePosting();
     const result = settleRunClaim(r, RUN.runId, { kind: "none" }, {}, postingAt + POST_SETTLE_MS - 1000);
     assert.deepEqual(result, { kind: "pending", conclusiveAt: new Date(postingAt + POST_SETTLE_MS).toISOString() });
@@ -466,21 +466,21 @@ describe("a dead run that reached posting is not released while its POST could s
   });
 
   it("once the window has passed, none releases the claim", async () => {
-    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const { settleRunClaim, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review/claim");
     const postingAt = await diedWhilePosting();
     assert.deepEqual(settleRunClaim(r, RUN.runId, { kind: "none" }, {}, postingAt + POST_SETTLE_MS), { kind: "none" });
     assert.equal(readReviewClaimState(r).kind, "none");
   });
 
   it("inside the window, a review found by its marker still finalizes at once", async () => {
-    const { settleRunClaim, readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { settleRunClaim, readReviewClaimState } = await import("../src/gateway/review/claim");
     const postingAt = await diedWhilePosting();
     assert.deepEqual(settleRunClaim(r, RUN.runId, { kind: "found", state: "COMMENTED" }, {}, postingAt + 1000), { kind: "found", state: "COMMENTED" });
     assert.equal(readReviewClaimState(r).kind, "finalized");
   });
 
   it("the startup sweep keeps a claim that began posting moments ago, and releases one past the window", async () => {
-    const { recoverReviewClaims, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review-claim");
+    const { recoverReviewClaims, readReviewClaimState, POST_SETTLE_MS } = await import("../src/gateway/review/claim");
     await diedWhilePosting(60_000);
     const none = async () => ({ kind: "none" as const });
     assert.equal(await recoverReviewClaims(45 * 60 * 1000, () => {}, none), 0);

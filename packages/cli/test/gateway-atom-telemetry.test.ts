@@ -1,4 +1,4 @@
-import { ConversationMemory } from "../src/gateway/conversation-memory";
+import { ConversationMemory } from "../src/gateway/conversation/memory";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -29,13 +29,13 @@ describe("atom-telemetry sidecar", () => {
   });
 
   it("missing sidecar reads as empty", async () => {
-    const { loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     const store = loadTelemetry();
     assert.deepEqual(store, { version: 1, atoms: {}, questionedKeys: [] });
   });
 
   it("bumpReuse increments count and sets lastRetrievedAt", async () => {
-    const { bumpReuse, loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { bumpReuse, loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     bumpReuse(["a1", "a2"], "2026-05-29T00:00:00.000Z");
     bumpReuse(["a1"], "2026-05-29T01:00:00.000Z");
     const s = loadTelemetry();
@@ -45,13 +45,13 @@ describe("atom-telemetry sidecar", () => {
   });
 
   it("bumpReuse with no ids is a no-op", async () => {
-    const { bumpReuse, loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { bumpReuse, loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     bumpReuse([], "2026-05-29T00:00:00.000Z");
     assert.deepEqual(loadTelemetry().atoms, {});
   });
 
   it("bumpQuestioned increments and dedupes by key", async () => {
-    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     bumpQuestioned(["a1"], "reaction:C:T:U:-1", "2026-05-29T00:00:00.000Z");
     bumpQuestioned(["a1"], "reaction:C:T:U:-1", "2026-05-29T02:00:00.000Z"); // dup → ignored
     const s = loadTelemetry();
@@ -61,14 +61,14 @@ describe("atom-telemetry sidecar", () => {
   });
 
   it("bumpQuestioned with a new key bumps again", async () => {
-    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     bumpQuestioned(["a1"], "reaction:C:T:U:-1", "2026-05-29T00:00:00.000Z");
     bumpQuestioned(["a1"], "escalate:C:T:R", "2026-05-29T03:00:00.000Z");
     assert.equal(loadTelemetry().atoms.a1.questionedCount, 2);
   });
 
   it("questionedKeys is bounded to the most recent cap", async () => {
-    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { bumpQuestioned, loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     for (let i = 0; i < 2050; i++) {
       bumpQuestioned(["a1"], `escalate:C:T:r${i}`, "2026-05-29T00:00:00.000Z");
     }
@@ -94,8 +94,8 @@ describe("free-chat-turn telemetry wiring", () => {
   });
 
   it("bumpReuse is called after a successful LLM reply that injected an atom", async () => {
-    const { saveAtom } = await import("../src/gateway/knowledge");
-    const { loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { saveAtom } = await import("../src/gateway/knowledge/atoms");
+    const { loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     const { FreeChatTurnRunner } = await import("../src/gateway/slack/free-chat-turn");
 
     // Seed one approved atom whose question contains distinctive keywords.
@@ -181,8 +181,8 @@ describe("free-chat-turn telemetry wiring", () => {
   });
 
   it("bumpQuestioned is called with escalate: key when the model escalates after injecting an atom", async () => {
-    const { saveAtom } = await import("../src/gateway/knowledge");
-    const { loadTelemetry } = await import("../src/gateway/atom-telemetry");
+    const { saveAtom } = await import("../src/gateway/knowledge/atoms");
+    const { loadTelemetry } = await import("../src/gateway/knowledge/atom-telemetry");
     const { FreeChatTurnRunner } = await import("../src/gateway/slack/free-chat-turn");
 
     // Seed one approved atom

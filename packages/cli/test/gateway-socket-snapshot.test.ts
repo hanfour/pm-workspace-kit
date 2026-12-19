@@ -12,7 +12,7 @@ describe("SocketHealth.snapshot", () => {
     const s = h.snapshot(5_000);
     assert.equal(s.state, "reconnecting");
     assert.equal(s.pongTimeoutsInWindow, 1);
-    assert.equal(s.unstableMs, 3_000); // 5000 - 2000 (stateSince)
+    assert.equal(s.unstableMs, 3_000);
   });
 });
 

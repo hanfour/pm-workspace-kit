@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { attachmentLogPath, assertSafeSegment } from "../session-store";
+import { attachmentLogPath, assertSafeSegment } from "../conversation/session-store";
 import type { ExtractedAttachment, ThreadKey } from "./types";
 
 function pathFor(key: ThreadKey): string {

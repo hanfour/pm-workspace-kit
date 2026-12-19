@@ -38,30 +38,25 @@ import {
   findAtomByPrefix,
   loadAtoms,
   rejectAtom,
-} from "../knowledge";
-import { reviewStrategySummary } from "../review-policy";
+} from "../knowledge/atoms";
+import { reviewStrategySummary } from "../review/policy";
 import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";
 import { appendGatewayEvent, readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
-import { expireThreadEscalation, listPendingEscalations } from "../session-store";
+import { expireThreadEscalation, listPendingEscalations } from "../conversation/session-store";
 import {
   logAdmin,
   extractUserId,
-  extractChannelId,
   type AdminSlashArgs,
   type AdminSlashResult,
 } from "./admin-shared";
+import { adminRepos } from "./admin-repos";
 import { adminReview } from "./admin-review";
 import { adminAudience } from "./admin-audience";
 import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
 import { shareableReason } from "../shareable-error";
 import { configErrorAnswer, GatewayConfigError } from "../config-error";
-
-// Re-exported for back-compat: slash-command.ts imports the type and the tests
-// import the mention parsers; all three lived here before the domain split.
-export { extractUserId, extractChannelId, type RuntimeHealthSnapshot } from "./admin-shared";
-
 
 const SLACK_USER_ID_RE = /^[UW][A-Z0-9]{2,}$/;
 
@@ -123,6 +118,8 @@ async function dispatchAdminSlash(
       return adminAudience(args.actor, rest);
     case "escalation":
       return adminEscalation(args.actor, rest);
+    case "repos":
+      return adminRepos({ ...args, tokens: rest });
     case "review":
       return adminReview(args.actor, rest);
     case "atoms":
@@ -158,6 +155,7 @@ function helpText(): string {
     "• `/pmk admin review provider <codex|claude|fallback|dual>`",
     "• `/pmk admin review strategy <standard|debate|personas>`",
     "• `/pmk admin review status`",
+    "• `/pmk admin repos add <owner/repo>` — clone/register for review",
     "• `/pmk admin atoms list [pending|approved|all]`",
     "• `/pmk admin atoms show <id-prefix>`",
     "• `/pmk admin atoms approve <id-prefix>`",

@@ -1,4 +1,4 @@
-import type { LlmProvider } from "../../llm/provider";
+import type { LlmProvider } from "../../llm";
 import {
   MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, INGEST_PHASE_TIMEOUT_MS,
   type ExtractResult, type FileStatus, type SlackFile, type ThreadKey,
@@ -9,7 +9,7 @@ import { extractText } from "./extractors/text";
 import { extractPdf } from "./extractors/pdf";
 import { extractImage } from "./extractors/image";
 import { appendAttachment, hasAttachment } from "./store";
-import { assertSafeSegment } from "../session-store";
+import { assertSafeSegment } from "../conversation/session-store";
 
 export interface IngestArgs {
   files: SlackFile[];

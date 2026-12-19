@@ -1,5 +1,5 @@
-import { conversationTurnId, recordHistory } from "../conversation-history";
-import { ConversationMemory } from "../conversation-memory";
+import { conversationTurnId, recordHistory } from "../conversation/history";
+import { ConversationMemory } from "../conversation/memory";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
@@ -30,7 +30,7 @@ import { resolveGatewayApiKey } from "../config";
 import {
   loadUserSession,
   saveUserSession,
-} from "../session-store";
+} from "../conversation/session-store";
 import { ChannelMentionHandler } from "./channel-mention";
 import { EnvelopeDedup } from "./envelope-dedup";
 import { EscalationCoordinator } from "./escalation";
@@ -60,22 +60,21 @@ import {
 } from "../../adapters/mra";
 import { IssueCoordinator, parseBugReportCommand, realGithubGateway, type GithubGateway } from "./issue";
 import type { AutoFixRequest } from "./auto-fix";
-import { ReviewCoordinator, realReviewGateway, isReviewRequest, isRetryRequest, isRerunRequest, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, reviewCommandUsageText } from "./review";
+import { ReviewCoordinator, realReviewGateway } from "./review";
+import {
+  isReviewRequest,
+  isRetryRequest,
+  isRerunRequest,
+  isApproveRequest,
+  isApproveConfirmationRequest,
+  isReviewCommandMissingPr,
+  reviewCommandUsageText,
+} from "./review-requests";
 import { AudioCoordinator, isAudioMessage } from "../audio/coordinator";
 import { needsConsentNotice } from "../audio/consent";
 import { pickAudience } from "../config";
 import type { Slack } from "./slack-events";
 import { routeReactionAdded } from "./reaction-router";
-
-// v0.13: re-exported so existing test imports (`gateway.test.ts`) keep
-// working after the extractions to `./concurrency` (tranche 1) and
-// `./slash-command` (tranche 4).
-export { runWithConcurrency } from "./concurrency";
-export {
-  slashCommandArgsFromBody,
-  type SlashCommandScope,
-  type SlashCommandArgs,
-} from "./slash-command";
 
 export interface SlackBotInfo {
   botUserId: string;
@@ -162,8 +161,6 @@ export class SlackAdapter {
   private config: GatewayConfig;
   private botInfo?: SlackBotInfo;
   private onLog: (msg: string) => void;
-  private wasOffline: boolean;
-  private lastSeenAt?: number;
   private offlineDurationMs?: number;
   private gracefulShutdown: boolean;
   private llm: LlmProvider;
@@ -230,8 +227,6 @@ export class SlackAdapter {
     this.onWatchdogExit = opts.onWatchdogExit ?? (() => {});
     this.config = opts.config;
     this.onLog = opts.onLog ?? (() => {});
-    this.wasOffline = opts.wasOffline;
-    this.lastSeenAt = opts.lastSeenAt;
     this.offlineDurationMs = opts.offlineDurationMs;
     this.gracefulShutdown = opts.gracefulShutdown ?? false;
     this.realTransport = !useFakeTransport;
@@ -752,17 +747,8 @@ export class SlackAdapter {
     this.dedup.remember(payload.envelope_id);
     const channelId = event.channel;
     const userId = event.user;
-    // replyThreadTs anchors the bot's response; sessionThreadTs MUST match
-    // it (same fix + rationale as the DM path): the bot threads its reply at
-    // event.ts for a top-level mention, so the user's in-thread follow-up
-    // keys to that ts. Raw event.thread_ts (undefined for the opening
-    // mention) would split turn 1 ("channel main") from turn 2 (the thread).
-    // Aligning them: each top-level mention opens a thread-scoped free-chat
-    // session that its replies continue. The per-conversation turn history
-    // (loadChannelTurns/appendChannelTurns → messages.jsonl) is thread-scoped
-    // by this key — that's exactly the split being fixed. Case meta
-    // (loadChannelMeta: activeCase, lastActiveAt) stays channel-rooted, and
-    // the gateway-wide event/audit log is unaffected.
+    // A top-level mention starts a thread. Its first turn and later replies
+    // share the same journal, while case metadata stays channel-scoped.
     const replyThreadTs = event.thread_ts ?? event.ts;
     if (!channelId || !userId || !replyThreadTs) return;
     const sessionThreadTs = replyThreadTs;

@@ -4,7 +4,7 @@ export {
   NoProviderAvailableError,
   type ChatOptions,
   type LlmProvider,
-} from "./provider";
+} from "@pmk/llm";
 export {
   findClaudeExecutable,
   resolveProvider,

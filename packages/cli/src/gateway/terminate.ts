@@ -15,8 +15,8 @@
  * `gateway.offline` and alerts the admins, and a signal's graceful drain
  * broadcasts offline from inside the adapter.
  */
-import { WATCHDOG_ALERT_TIMEOUT_MS } from "./slack/socket-watchdog";
-import { exitBudget } from "./run-state";
+import { WATCHDOG_ALERT_TIMEOUT_MS } from "./socket-health";
+import { exitBudget } from "./service-control/run-state";
 
 export type TerminateKind = "signal" | "startup-failed" | "uncaught" | "watchdog";
 

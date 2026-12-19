@@ -142,7 +142,7 @@ export async function deployCmd(rest: string[]): Promise<void> {
   try {
     const root = releasesRoot();
     fs.mkdirSync(root, { recursive: true });
-    process.exitCode = await runDeploy({ ref: args.ref, repo, root, activate: args.activate }, realDeps(root));
+    process.exitCode = await runDeploy({ ref: args.ref, repo, root, activate: args.activate }, realDeps());
   } catch (e) {
     println(chalk.red((e as Error).message));
     process.exitCode = 1;
@@ -151,7 +151,7 @@ export async function deployCmd(rest: string[]): Promise<void> {
 
 async function activateNamed(name: string | undefined): Promise<void> {
   const root = releasesRoot();
-  const d = realDeps(root);
+  const d = realDeps();
   try {
     const target = name ?? readLink(root, "previous") ?? "";
     const r = await activateLocked(d, target, () => name ? activateRelease({ root, name }, d.activate) : rollbackRelease(root, d.activate));

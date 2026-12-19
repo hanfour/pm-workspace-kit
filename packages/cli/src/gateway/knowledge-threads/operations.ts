@@ -70,7 +70,7 @@ function notInThread(ref: ThreadRef, read: Extract<ThreadRead, { kind: "read" }>
   return `the linked message ${ref.ts} is not a reply in thread ${read.threadTs}${partly}; copy the link again from Slack`;
 }
 
-async function admitChannel(deps: KnowledgeOpsDeps, self: BotIdentity, channel: string, project: string): Promise<OpResult> {
+async function admitChannel(deps: KnowledgeOpsDeps, channel: string, project: string): Promise<OpResult> {
   const check = await checkChannelReadable(deps.client, channel);
   if (!check.ok) {
     const step = operatorStep(check.failure, label(deps, channel));
@@ -115,7 +115,7 @@ export async function addChannel(deps: KnowledgeOpsDeps, input: string, projectI
     log(deps, "channel.add", false, `${channel} ${project}`, foreign);
     return { ok: false, text: `not added: ${foreign}` };
   }
-  const added = await admitChannel(deps, me.self, channel, project);
+  const added = await admitChannel(deps, channel, project);
   return added.ok ? added : { ok: false, text: `not added: ${added.text}` };
 }
 
@@ -220,7 +220,7 @@ async function captureOne(
   let entry = knowledge.threadChannels.find((c) => c.channel === ref.channel);
   if (!entry) {
     if (!project) return blocked(addCommandFor(deps, ref.channel));
-    const added = await admitChannel(deps, me.self, ref.channel, project);
+    const added = await admitChannel(deps, ref.channel, project);
     if (!added.ok) return blocked(added.text);
     lines.push(added.text);
     entry = { channel: ref.channel, project };
