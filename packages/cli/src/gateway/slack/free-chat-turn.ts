@@ -32,9 +32,9 @@ import {
 import {
   searchAtoms,
   formatAtomsForInjection,
-} from "../knowledge";
-import { bumpReuse, bumpQuestioned } from "../atom-telemetry";
-import { makeAtomAccessChecker } from "../atom-access";
+} from "../knowledge/atoms";
+import { bumpReuse, bumpQuestioned } from "../knowledge/atom-telemetry";
+import { makeAtomAccessChecker } from "./atom-access";
 import {
   markdownToMrkdwn,
   truncateForSlack,

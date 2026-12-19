@@ -15,7 +15,7 @@ import {
   loadRawGatewayConfig,
   normaliseRawConfigForTest,
 } from "./config";
-import { approvedAtomCount } from "./atom-index";
+import { approvedAtomCount } from "./knowledge/atom-index";
 import { loadConfig } from "../config";
 import { findClaudeExecutable } from "../llm/resolver";
 import { type SecretSource } from "./secret-source";

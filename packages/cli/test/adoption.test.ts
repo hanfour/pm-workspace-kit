@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AuditReport } from "../src/gateway/audit";
-import type { AtomTelemetryStore } from "../src/gateway/atom-telemetry";
+import type { AtomTelemetryStore } from "../src/gateway/knowledge/atom-telemetry";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has

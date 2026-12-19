@@ -1,5 +1,5 @@
 import type { WebClient } from "@slack/web-api";
-import type { KnowledgeAtom } from "./knowledge";
+import type { KnowledgeAtom } from "../knowledge/atoms";
 
 const TTL_MS = 5 * 60 * 1000;
 interface Cached<T> { value: T; at: number; }

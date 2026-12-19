@@ -37,10 +37,10 @@ import {
   loadAtoms,
   saveAtom,
   type KnowledgeAtom,
-} from "../src/gateway/knowledge";
+} from "../src/gateway/knowledge/atoms";
 import { readGatewayEvents, appendGatewayEvent } from "../src/gateway/events";
 import { AUDIT_CATEGORIES, CODE_SEARCH_UNAVAILABLE, UNVERIFIED_ANSWER } from "../src/gateway/answer-grounding";
-import { loadTelemetry } from "../src/gateway/atom-telemetry";
+import { loadTelemetry } from "../src/gateway/knowledge/atom-telemetry";
 import { saveUserSession } from "../src/gateway/session-store";
 import { loadChannelTurns } from "../src/gateway/channel-log";
 import { PmkContextTooLongError } from "../src/llm/claude-agent";

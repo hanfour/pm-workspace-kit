@@ -5,10 +5,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import matter from "gray-matter";
 import { useIsolatedHome } from "./helpers/isolated-home";
-import { saveAtom, loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge";
+import { saveAtom, loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge/atoms";
 import { appendAttachment, upsertAttachment, loadAttachments } from "../src/gateway/attachments/store";
 import { readJsonFile, writeJsonFile, type JsonReadDiagnostic } from "../src/gateway/json-store";
-import { makeAtomAccessChecker } from "../src/gateway/atom-access";
+import { makeAtomAccessChecker } from "../src/gateway/slack/atom-access";
 import { FreeChatTurnRunner } from "../src/gateway/slack/free-chat-turn";
 import { ANSWER_AUDIT_PROMPT, AUDIT_CATEGORIES } from "../src/gateway/answer-grounding";
 

@@ -4,8 +4,8 @@
  * current time, and the window. Answers "is anyone using this?".
  */
 import type { AuditReport } from "./gateway/audit";
-import type { AtomTelemetryStore } from "./gateway/atom-telemetry";
-import type { KnowledgeAtom } from "./gateway/knowledge";
+import type { AtomTelemetryStore } from "./gateway/knowledge/atom-telemetry";
+import type { KnowledgeAtom } from "./gateway/knowledge/atoms";
 import type { AdoptionMarkers } from "./run-markers";
 
 export interface RateMetric {

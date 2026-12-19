@@ -9,8 +9,8 @@
  */
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { makeAtomAccessChecker } from "../src/gateway/atom-access";
-import type { KnowledgeAtom } from "../src/gateway/knowledge";
+import { makeAtomAccessChecker } from "../src/gateway/slack/atom-access";
+import type { KnowledgeAtom } from "../src/gateway/knowledge/atoms";
 
 // ---------------------------------------------------------------------------
 // Helpers

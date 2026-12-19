@@ -34,7 +34,7 @@ boundary("review", modules("review"), [
   "config", "json-store", "../adapters/github", "../adapters/mra", "../adapters/mra-env",
   "../adapters/mra-review-protocol", "../adapters/process-group",
 ]);
-boundary("knowledge", ["knowledge", "atom-index", "atom-sanitizer", "atom-telemetry", "extractor"], [
+boundary("knowledge", modules("knowledge"), [
   "config", "../home", "../llm", "@pmk/rag", "gray-matter",
 ]);
 boundary("conversation", ["conversation-events", "conversation-scope", "conversation-journal", "conversation-history", "conversation-memory", "session-store", "channel-log", "task-card"], [

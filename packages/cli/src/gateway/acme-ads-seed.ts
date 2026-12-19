@@ -14,7 +14,7 @@ import {
   loadAtoms,
   safeScope,
   saveAtom,
-} from "./knowledge";
+} from "./knowledge/atoms";
 
 export const ACME_ADS_SEED_TAG = "acme-ads-demo";
 const ACME_ADS_SCOPE = "acme-ads";

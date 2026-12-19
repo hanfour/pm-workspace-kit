@@ -8,14 +8,14 @@ import {
   loadAtoms,
   rejectAtom,
   searchAtoms,
-} from "../../gateway/knowledge";
-import type { KnowledgeAtom } from "../../gateway/knowledge";
-import { loadTelemetry, type AtomTelemetryStore } from "../../gateway/atom-telemetry";
+} from "../../gateway/knowledge/atoms";
+import type { KnowledgeAtom } from "../../gateway/knowledge/atoms";
+import { loadTelemetry, type AtomTelemetryStore } from "../../gateway/knowledge/atom-telemetry";
 import {
   approvedAtomCount,
   ATOM_RANKED_THRESHOLD,
   buildAtomsIndex,
-} from "../../gateway/atom-index";
+} from "../../gateway/knowledge/atom-index";
 import { spawnSync } from "node:child_process";
 
 export interface AtomTelemetryRow {

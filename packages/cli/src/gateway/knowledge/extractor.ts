@@ -6,13 +6,13 @@
  * thread that pmk has marked as pending-escalation.
  */
 
-import type { LlmProvider } from "../llm";
+import type { LlmProvider } from "../../llm";
 import {
   ATOM_PENDING_TTL_MS,
   generateAtomId,
   safeScope,
   type KnowledgeAtom,
-} from "./knowledge";
+} from "./atoms";
 
 const EXTRACTOR_PROMPT = `You are a knowledge-base curator. You receive a Slack thread snippet:
 - The original question someone asked pmk

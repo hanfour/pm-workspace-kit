@@ -10,7 +10,7 @@ import {
   seedDemoAtom,
   unseedDemoAtoms,
 } from "../src/gateway/demo-seed";
-import { saveAtom, loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge";
+import { saveAtom, loadAtoms, type KnowledgeAtom } from "../src/gateway/knowledge/atoms";
 
 const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
 process.env.HOME = SAFE_HOME;

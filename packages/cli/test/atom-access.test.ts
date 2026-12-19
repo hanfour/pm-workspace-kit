@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { makeAtomAccessChecker } from "../src/gateway/atom-access";
-import type { KnowledgeAtom } from "../src/gateway/knowledge";
+import { makeAtomAccessChecker } from "../src/gateway/slack/atom-access";
+import type { KnowledgeAtom } from "../src/gateway/knowledge/atoms";
 
 const atom = (threadKey: string): KnowledgeAtom => ({
   id: "x", createdAt: 1, scope: "general", question: "q", answer: "a", tags: [],
@@ -69,7 +69,7 @@ describe("canUserAccessAtom", () => {
     });
 
     it("parseAtomChannel requires the separator", async () => {
-      const { parseAtomChannel } = await import("../src/gateway/atom-access");
+      const { parseAtomChannel } = await import("../src/gateway/slack/atom-access");
       assert.equal(parseAtomChannel("C123:1.1"), "C123");
       assert.equal(parseAtomChannel("C123"), undefined);
       assert.equal(parseAtomChannel(""), undefined);

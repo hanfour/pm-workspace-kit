@@ -12,7 +12,7 @@
  * "total atoms" would be misleading.
  */
 import { readGatewayEvents } from "./events";
-import { loadAtoms, ATOM_PENDING_TTL_MS } from "./knowledge";
+import { loadAtoms, ATOM_PENDING_TTL_MS } from "./knowledge/atoms";
 import { listPendingEscalations } from "./session-store";
 
 const DAY_MS = 24 * 60 * 60 * 1000;

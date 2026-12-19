@@ -7,7 +7,7 @@ import { handleAdminSlash } from "../src/gateway/slack/admin";
 import { loadThreadEscalation, saveThreadEscalation } from "../src/gateway/session-store";
 import { readGatewayEvents } from "../src/gateway/events";
 import { EscalationCoordinator } from "../src/gateway/slack/escalation";
-import { loadAtoms } from "../src/gateway/knowledge";
+import { loadAtoms } from "../src/gateway/knowledge/atoms";
 import { GATEWAY_CONFIG_VERSION } from "../src/gateway/config";
 
 // HOME stays on a throwaway directory for the whole process and is never restored.

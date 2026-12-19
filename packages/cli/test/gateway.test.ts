@@ -78,13 +78,13 @@ import {
   saveAtom,
   searchAtoms,
   slugifyQuestion,
-} from "../src/gateway/knowledge";
+} from "../src/gateway/knowledge/atoms";
 import {
   approvedAtomCount,
   buildAtomsIndex,
   searchAtomsRanked,
-} from "../src/gateway/atom-index";
-import { extractKnowledgeAtom } from "../src/gateway/extractor";
+} from "../src/gateway/knowledge/atom-index";
+import { extractKnowledgeAtom } from "../src/gateway/knowledge/extractor";
 import { slashCommandArgsFromBody } from "../src/gateway/slack";
 import type { LlmProvider } from "../src/llm";
 

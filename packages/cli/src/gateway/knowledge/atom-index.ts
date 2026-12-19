@@ -31,7 +31,7 @@ import {
   knowledgeRoot,
   loadAtoms,
   type KnowledgeAtom,
-} from "./knowledge";
+} from "./atoms";
 
 /**
  * Atom corpus size at which `searchAtoms` switches from keyword to

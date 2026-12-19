@@ -38,7 +38,7 @@ import {
   findAtomByPrefix,
   loadAtoms,
   rejectAtom,
-} from "../knowledge";
+} from "../knowledge/atoms";
 import { reviewStrategySummary } from "../review/policy";
 import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";

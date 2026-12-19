@@ -16,7 +16,7 @@ import {
   loadAtoms,
   safeScope,
   saveAtom,
-} from "./knowledge";
+} from "./knowledge/atoms";
 
 export const DEMO_SEED_TAG = "demo-seed";
 const DEMO_SEED_SCOPE = "general";

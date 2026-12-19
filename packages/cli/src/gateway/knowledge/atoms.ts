@@ -13,7 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import matter from "gray-matter";
-import { homeDir } from "../home";
+import { homeDir } from "../../home";
 
 /**
  * TTL hybrid approval state (v0.7.4):
