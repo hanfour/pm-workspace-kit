@@ -109,6 +109,8 @@ statechart Reopen.tla --config after.cfg --out /tmp/pmk-after
 
 [Watchdog 測試](../../packages/cli/test/socket-watchdog.test.ts) 模擬第 1 秒斷線，之後每 30 秒檢查。第 30、60 秒仍在寬限期，第 90 秒已連續中斷 89 秒，觸發一次重連。第 91 秒恢復連線，第 120 秒不再重連。另有獨立的 pong 逾時判定。
 
-## 尚待隔離驗證的風險
+## 已驗證的備份匯入取消
 
-- [備份匯入](../../apps/desktop/src/renderer/src/chat/dialogs.tsx) 讀檔結束後才詢問是否取代資料。關閉對話框時仍在讀取的檔案可能稍後要求確認。
+[備份匯入](../../apps/desktop/src/renderer/src/chat/dialogs.tsx) 只接受目前「資料與儲存」分頁的最新選擇。關閉設定、離開分頁或改選檔案後，原檔可能仍在背景讀取，但讀取完成或失敗時都不再觸發提示、顯示錯誤或取代資料。重開分頁也不會恢復舊請求。
+
+[Electron 操作測試](../../apps/desktop/test/smoke.cjs) 控制多次讀取的完成順序，並驗證拒絕取代、格式錯誤、20 MiB 上限及重新選檔。有效備份仍須使用者確認，聊天回覆進行中仍會拒絕取代。
