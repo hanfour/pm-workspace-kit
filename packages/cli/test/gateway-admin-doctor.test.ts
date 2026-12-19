@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { handleAdminSlash } from "../src/gateway/slack/admin";
 import { SlashCommandHandler } from "../src/gateway/slack/slash-command";
-import { writeRunState } from "../src/gateway/run-state";
+import { writeRunState } from "../src/gateway/service-control/run-state";
 import type { GatewayConfig } from "../src/gateway/config";
 
 // Never point HOME back at the operator's home. Test files run in separate

@@ -14,7 +14,7 @@ import {
   supervisorFromEnv,
   writeRunState,
   removeRunState,
-} from "./run-state";
+} from "./service-control/run-state";
 import {
   HEARTBEAT_INTERVAL_MS,
   clearHeartbeat,

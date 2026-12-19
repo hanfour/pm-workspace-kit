@@ -16,7 +16,7 @@
  * broadcasts offline from inside the adapter.
  */
 import { WATCHDOG_ALERT_TIMEOUT_MS } from "./slack/socket-watchdog";
-import { exitBudget } from "./run-state";
+import { exitBudget } from "./service-control/run-state";
 
 export type TerminateKind = "signal" | "startup-failed" | "uncaught" | "watchdog";
 

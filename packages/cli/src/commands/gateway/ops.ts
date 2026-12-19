@@ -32,7 +32,7 @@ import {
   runningRelease,
   type GatewayRunState,
   type RunningRelease,
-} from "../../gateway/run-state";
+} from "../../gateway/service-control/run-state";
 import { restartService, stopService, type ServiceDeps } from "../../gateway/service-control/execute";
 import { procFrom, type Proc, type PsResult } from "../../gateway/service-control/observe";
 import { readRunStateFile, realPs, realServiceDeps, withRealControlLock } from "../../gateway/service-control/real-deps";

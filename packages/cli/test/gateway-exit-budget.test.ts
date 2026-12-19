@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { exitBudget, SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S, standaloneEnv, supervisorFromEnv } from "../src/gateway/run-state";
+import { exitBudget, SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S, standaloneEnv, supervisorFromEnv } from "../src/gateway/service-control/run-state";
 import { buildPlist } from "../src/commands/gateway/service";
 
 /**

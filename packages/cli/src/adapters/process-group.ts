@@ -5,7 +5,7 @@ import * as path from "node:path";
  * How long a stopped process group gets between SIGTERM and SIGKILL. A review
  * run that is stopped by a shutdown still has to settle its claim after the
  * group is gone, and all of it must end inside the launchd drain (50 s, see
- * exitBudget in gateway/run-state.ts).
+ * exitBudget in gateway/service-control/run-state.ts).
  */
 export const PROCESS_GROUP_KILL_GRACE_MS = 5_000;
 

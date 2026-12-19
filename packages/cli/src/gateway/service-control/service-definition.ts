@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import type { DoctorCheckResult, DoctorContext } from "./doctor";
+import type { DoctorCheckResult, DoctorContext } from "../doctor";
 import { printService, reloadSteps, type PrintResult } from "./launchctl";
 import { SERVICE_EXIT_TIMEOUT_S, SERVICE_LABEL, installedPlist } from "./run-state";
 

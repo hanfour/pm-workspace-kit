@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { buildStatusReport, statusCmd } from "../src/commands/gateway/ops";
 import { pointLink, releasesRoot, writeReleaseInfo } from "../src/gateway/deploy/paths";
-import { writeRunState } from "../src/gateway/run-state";
+import { writeRunState } from "../src/gateway/service-control/run-state";
 import { appendGatewayEvent, type GatewayEvent } from "../src/gateway/events";
 import type { PsResult } from "../src/gateway/service-control/observe";
 

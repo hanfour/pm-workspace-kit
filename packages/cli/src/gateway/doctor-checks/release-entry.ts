@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { DoctorCheckResult, DoctorContext } from "../doctor";
-import { installedPlist } from "../run-state";
+import { installedPlist } from "../service-control/run-state";
 import { currentEntry, insideGitTree, readLink, readReleaseInfo, releaseDir, releasesRoot } from "../deploy/paths";
 
 import { plistEntryPoint } from "../deploy/plist-entry";

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { jobFrom, parsePsLine, procFrom, type PsResult } from "../src/gateway/service-control/observe";
 import { readRunStateFile, realPs, selfStartMs } from "../src/gateway/service-control/real-deps";
-import { parseLaunchctlPrint } from "../src/gateway/service-definition";
+import { parseLaunchctlPrint } from "../src/gateway/service-control/service-definition";
 import { OTHER_PLIST, PLIST, printText } from "./helpers/fake-launchd";
 
 describe("Job from launchctl print", () => {

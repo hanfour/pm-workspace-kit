@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { gatewayDir } from "./config";
-import { readJsonFile, writeJsonFile } from "./json-store";
-import { homeDir } from "../home";
+import { gatewayDir } from "../config";
+import { readJsonFile, writeJsonFile } from "../json-store";
+import { homeDir } from "../../home";
 
 export interface GatewayRunState {
   pid: number;

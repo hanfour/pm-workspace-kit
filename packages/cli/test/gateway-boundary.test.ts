@@ -40,6 +40,6 @@ boundary("knowledge", modules("knowledge"), [
 boundary("conversation", modules("conversation"), [
   "config", "json-store", "messaging", "source-policy", "attachments/types", "@pmk/shared",
 ]);
-boundary("service-control", [...modules("service-control"), "launchctl", "launchd-exec", "run-state", "service-definition"], [
+boundary("service-control", modules("service-control"), [
   "config", "json-store", "owned-lock", "doctor", "../home", "../io",
 ]);

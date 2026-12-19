@@ -1,5 +1,5 @@
-import { SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S } from "../run-state";
-import { reloadSteps } from "../launchctl";
+import { SERVICE_EXIT_TIMEOUT_S, STANDALONE_STOP_WAIT_S } from "./run-state";
+import { reloadSteps } from "./launchctl";
 import {
   decideInstallLoad,
   decideRestart,
