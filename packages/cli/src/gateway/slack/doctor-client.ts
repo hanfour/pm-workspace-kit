@@ -1,5 +1,5 @@
 import { WebClient } from "@slack/web-api";
-import type { KnowledgeWebClient } from "./knowledge-threads/slack-api";
+import type { KnowledgeWebClient } from "../knowledge-threads/slack-api";
 
 /**
  * When a doctor request to Slack must be over. `signal` ends it early: once

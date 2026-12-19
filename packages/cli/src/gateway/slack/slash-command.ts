@@ -3,7 +3,8 @@ import type { GatewayConfig } from "../config";
 import { isAdminNow } from "../config";
 import { handleAdminSlash } from "./admin";
 import { isInChannelKnowledgeCommand } from "./admin-knowledge";
-import { createKnowledgeWebClient, type KnowledgeWebClient } from "../knowledge-threads/slack-api";
+import { createKnowledgeWebClient } from "./knowledge-client";
+import type { KnowledgeWebClient } from "../knowledge-threads/slack-api";
 import type { RuntimeHealthSnapshot } from "./admin";
 import {
   channelCasesDir,

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
-import { SocketHealth } from "../src/gateway/socket-health";
+import { SocketHealth, WATCHDOG_ALERT_TIMEOUT_MS } from "../src/gateway/socket-health";
 
 function harness(overrides: Partial<{ reconnect: () => Promise<void> }> = {}) {
   let now = 0;
@@ -135,7 +135,7 @@ describe("makeAdapterWatchdogDeps", () => {
   });
 
   it("wires terminate to presence.watchdogTerminate with the documented args", async () => {
-    const { makeAdapterWatchdogDeps, REUNHEALTHY_ATTEMPTS, WATCHDOG_ALERT_TIMEOUT_MS } =
+    const { makeAdapterWatchdogDeps, REUNHEALTHY_ATTEMPTS } =
       await import("../src/gateway/slack/socket-watchdog");
     let arg: { adminIds: string[]; attempts: number; alertTimeoutMs: number } | undefined;
     const deps = makeAdapterWatchdogDeps({

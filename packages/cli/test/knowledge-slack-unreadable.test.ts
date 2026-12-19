@@ -8,7 +8,7 @@ import { useIsolatedHome } from "./helpers/isolated-home";
 import { gatewayConfigPath } from "../src/gateway/config";
 import { readAdminLog } from "../src/gateway/admin-log";
 import { shareableReason } from "../src/gateway/shareable-error";
-import { createKnowledgeWebClient } from "../src/gateway/knowledge-threads/slack-api";
+import { createKnowledgeWebClient } from "../src/gateway/slack/knowledge-client";
 import { addChannel, captureLinks, forgetLink, type KnowledgeOpsDeps } from "../src/gateway/knowledge-threads/operations";
 
 useIsolatedHome("pmk-knowledge-unreadable-");

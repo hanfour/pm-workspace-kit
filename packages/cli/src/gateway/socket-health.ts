@@ -12,6 +12,9 @@ export type ConnState =
   | "disconnecting"
   | "disconnected";
 
+/** Time allowed for each watchdog exit notification phase. */
+export const WATCHDOG_ALERT_TIMEOUT_MS = 15_000;
+
 /** Rolling window for counting pong-timeouts. */
 export const PONG_TIMEOUT_WINDOW_MS = 60_000;
 /** Pong-timeouts within the window that flip the verdict to unhealthy. */
