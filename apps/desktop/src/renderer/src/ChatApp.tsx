@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BASE_RULES } from "@pmk/shared";
@@ -102,7 +102,7 @@ function ChatShell({ state, setState, storageError, onResetStorage }: {
     document.addEventListener("keydown", handle, true);
     return () => document.removeEventListener("keydown", handle, true);
   }, [fileRequests]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menu) return;
     const previous = document.activeElement as HTMLElement | null;
     const frame = requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
