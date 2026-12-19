@@ -8,9 +8,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { gatewayDir } from "./config"; // SAME base as issue-candidate.ts (imports gatewayDir from ./config)
-import { createJsonFile, isRecord, writeJsonFile } from "./json-store";
-import type { ReviewPath } from "../adapters/mra-review-protocol";
+import { gatewayDir } from "../config"; // SAME base as issue-candidate.ts (imports gatewayDir from ./config)
+import { createJsonFile, isRecord, writeJsonFile } from "../json-store";
+import type { ReviewPath } from "../../adapters/mra-review-protocol";
 
 export interface ReviewRef {
   owner: string;

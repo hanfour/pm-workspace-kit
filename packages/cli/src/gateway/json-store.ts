@@ -103,7 +103,7 @@ export function readJsonFile<T>(
  * atomic within one filesystem), fsync it so the bytes are durable before they
  * become reachable, then rename over the target. A reader either sees the whole
  * old document or the whole new one. Mirrors `writeOfferAtomic` in
- * review-approval.ts, which already held this bar.
+ * review/approval.ts, which already held this bar.
  */
 export function writeJsonFile(
   file: string,

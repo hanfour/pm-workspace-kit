@@ -28,11 +28,11 @@ import {
   installUncaughtExceptionGuard,
   installUnhandledRejectionGuard,
 } from "./crash-guard";
-import { recoverReviewClaims } from "./review-claim";
-import { reconcileRun } from "./review-reconcile";
+import { recoverReviewClaims } from "./review/claim";
+import { reconcileRun } from "./review/reconcile";
 import { findMraReviewOnCommit, findReviewByRunId } from "../adapters/github";
-import { recoverApprovalReservations, sweepApprovalOffers } from "./review-approval";
-import { sweepStaleReviewRuns } from "./review-workspace";
+import { recoverApprovalReservations, sweepApprovalOffers } from "./review/approval";
+import { sweepStaleReviewRuns } from "./review/workspace";
 import { rotateLogIfLarge } from "./log-rotate";
 import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";

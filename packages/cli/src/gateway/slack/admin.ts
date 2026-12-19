@@ -39,7 +39,7 @@ import {
   loadAtoms,
   rejectAtom,
 } from "../knowledge";
-import { reviewStrategySummary } from "../review-policy";
+import { reviewStrategySummary } from "../review/policy";
 import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";

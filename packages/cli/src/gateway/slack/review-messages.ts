@@ -3,9 +3,9 @@
  * failure describer. Pure functions extracted from review.ts (re-exported there
  * for back-compat) so the coordinator holds orchestration, not copy.
  */
-import type { PrRef } from "../pr-ref";
-import type { FinalizedReview } from "../review-claim";
-import type { SaveOfferResult } from "../review-approval";
+import type { PrRef } from "../review/pr-ref";
+import type { FinalizedReview } from "../review/claim";
+import type { SaveOfferResult } from "../review/approval";
 import { mraFailureCodeMeaning, type MraFailureCode } from "../../adapters/mra-review-protocol";
 
 /** Fields of an mra review result that shape the Slack result line. */

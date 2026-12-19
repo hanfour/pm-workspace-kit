@@ -4,7 +4,7 @@
  * kind of review command. Extracted from review.ts to keep the coordinator lean;
  * re-exported from there for back-compat.
  */
-import { parsePrRefs, type PrRef } from "../pr-ref";
+import { parsePrRefs, type PrRef } from "../review/pr-ref";
 
 /** True when a message is a `:cr:` review request with at least one PR link. */
 export function isReviewRequest(text: string): boolean {

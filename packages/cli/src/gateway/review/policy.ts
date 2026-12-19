@@ -1,5 +1,5 @@
-import type { ReviewProviderMode, ReviewStrategy } from "../adapters/mra";
-import type { ProtectionExemption } from "./config";
+import type { ReviewProviderMode, ReviewStrategy } from "../../adapters/mra";
+import type { ProtectionExemption } from "../config";
 
 // Release veto — LIFTED (#90, 2026-07-17): config writers
 // (saveGatewayConfig) and the approve POST critical section

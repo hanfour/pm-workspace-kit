@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, markApprovalPosting, recoverApprovalReservations, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review-approval";
+import { consumeApprovalReservation, listPendingApprovalReconciliations, markApprovalPendingReconcile, markApprovalPosting, recoverApprovalReservations, peekApprovalOffer, releaseApprovalReservation, reserveApprovalOffer, resolveApprovalReconciliation, saveApprovalOffer, sweepApprovalOffers } from "../src/gateway/review/approval";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has

@@ -7,12 +7,12 @@
  * Verified constraints: project-path.sh (name must be workspace-contained),
  * review.sh (diff is local base...HEAD; HEAD must be the PR head).
  */
-import type { PkbStatus } from "../adapters/mra";
-import { execInGroup } from "../adapters/process-group";
+import type { PkbStatus } from "../../adapters/mra";
+import { execInGroup } from "../../adapters/process-group";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { reviewWorkspaceDir } from "./config";
+import { reviewWorkspaceDir } from "../config";
 
 /** clone and fetch talk to GitHub; a stalled connection must not hold a run forever. */
 const GIT_NETWORK_TIMEOUT_MS = 5 * 60 * 1000;

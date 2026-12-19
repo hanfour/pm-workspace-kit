@@ -1,7 +1,7 @@
 // packages/cli/test/review-protection-exemption.test.ts
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { findProtectionExemption } from "../src/gateway/review-policy";
+import { findProtectionExemption } from "../src/gateway/review/policy";
 import type { ApprovalConfig } from "../src/gateway/config";
 
 const approval = {

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { gatewayDir } from "./config";
+import { gatewayDir } from "../config";
 
 export interface ApprovalOfferRef {
   owner: string;

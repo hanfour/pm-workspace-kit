@@ -23,7 +23,7 @@ import {
 } from "../config";
 import { localErrorText } from "../config-error";
 import { appendGatewayEvent } from "../events";
-import { parsePrRefs } from "../pr-ref";
+import { parsePrRefs } from "../review/pr-ref";
 import {
   resolveProjectByRemote as resolveProjectByRemoteImpl,
   runMraReview as runMraReviewImpl,
@@ -31,12 +31,12 @@ import {
   runMraAnalyze as runMraAnalyzeImpl,
   readMraPkbStatus as readMraPkbStatusImpl,
 } from "../../adapters/mra";
-import { effectiveMraReviewStrategy } from "../review-policy";
-export { effectiveMraReviewStrategy } from "../review-policy";
-// protectionNotReadyMessage moved to the leaf review-policy module so
+import { effectiveMraReviewStrategy } from "../review/policy";
+export { effectiveMraReviewStrategy } from "../review/policy";
+// protectionNotReadyMessage moved to the leaf review/policy module so
 // review-approve-flow can import it without a runtime cycle back through here.
 // Re-exported so existing importers keep working unchanged.
-export { protectionNotReadyMessage } from "../review-policy";
+export { protectionNotReadyMessage } from "../review/policy";
 import {
   resolveRepoSlug as resolveRepoSlugImpl,
   repoVisibility as repoVisibilityImpl,
@@ -55,7 +55,7 @@ import {
 import {
   prepareReviewClone as prepareReviewCloneImpl,
   ensureReviewWorkspaceMeta as ensureReviewWorkspaceMetaImpl,
-} from "../review-workspace";
+} from "../review/workspace";
 import { ApproveFlow } from "./review-approve-flow";
 import { ReviewRunner } from "./review-runner";
 // Pure request classifiers + result-text formatters live in sibling modules.

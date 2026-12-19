@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
 import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, mraFailureLogLine, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
-import { ensureReviewWorkspaceMeta } from "../src/gateway/review-workspace";
+import { ensureReviewWorkspaceMeta } from "../src/gateway/review/workspace";
 
 // Never point HOME back at the operator's home. Test files run in separate
 // processes, so restoring buys nothing — and it opens a window that has
@@ -855,7 +855,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
       "no failure line under the interruption notice",
     );
     // claim was released → the same commit can be claimed (re-reviewed) again
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     assert.equal(
       claimReview({ owner: "onead", repo: "OnePixel", pr: 3, headSha: "headsha" }),
       true,
@@ -909,7 +909,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
   // start a second review of the same commit, and both get posted.
   it("a child that ignores SIGTERM keeps the claim until it is really gone", async () => {
     const { spawn } = await import("node:child_process");
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     const ref = { owner: "acme", repo: "widgets", pr: 5, headSha: "headsha" };
     let child: ReturnType<typeof spawn> | undefined;
     let ready!: () => void;
@@ -1005,7 +1005,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
   });
 
   it("a stopped run whose post cannot be confirmed keeps its claim, unconfirmed", async () => {
-    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { readReviewClaimState } = await import("../src/gateway/review/claim");
     let started!: () => void;
     const startedP = new Promise<void>((r) => (started = r));
     const c = coord(
@@ -1030,7 +1030,7 @@ describe("ReviewCoordinator.drainOnShutdown (A graceful drain)", () => {
   });
 
   it("refuses a review that reaches its claim after admission closed: no claim, no child", async () => {
-    const { readReviewClaimState } = await import("../src/gateway/review-claim");
+    const { readReviewClaimState } = await import("../src/gateway/review/claim");
     let resolveTarget!: () => void;
     const targetGate = new Promise<void>((r) => (resolveTarget = r));
     let mraStarted = false;
@@ -2220,7 +2220,7 @@ describe("ReviewCoordinator incomplete vs failed, as the real adapter reports th
 
 describe("ReviewCoordinator re-trigger while the same commit is still being reviewed", () => {
   it("says the review is in progress instead of 'already reviewed'", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     claimReview({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" });
     const web = new FakeWebClient();
     let ran = 0;
@@ -2323,7 +2323,7 @@ describe("ReviewCoordinator records why a trigger produced no review", () => {
   });
 
   it("a trigger on a commit still under review is recorded as deduped: running", async () => {
-    const { claimReview } = await import("../src/gateway/review-claim");
+    const { claimReview } = await import("../src/gateway/review/claim");
     claimReview({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" });
     await cr(coord(new FakeWebClient(), gw()));
     const deduped = (await events()).find((e) => e.type === "review.deduped");
@@ -2542,7 +2542,7 @@ describe("ReviewCoordinator approve that lands just before a new push", () => {
     const texts = [...web.posted, ...web.updated].map((m) => m.text ?? "");
     assert.ok(texts.some((t) => /已真實 approve/.test(t) && /新的 commit/.test(t)), texts.join("\n"));
     assert.ok(!texts.some((t) => /pending reconcile|無法確定/.test(t)), "the outcome is known");
-    const { listPendingApprovalReconciliations } = await import("../src/gateway/review-approval");
+    const { listPendingApprovalReconciliations } = await import("../src/gateway/review/approval");
     assert.equal(listPendingApprovalReconciliations("C1", "1.1").length, 0);
   });
 });
@@ -2731,7 +2731,7 @@ describe("ReviewCoordinator once the review is on GitHub", () => {
 
   it("a bookkeeping failure afterwards is not reported as a failed review", async () => {
     const web = new FakeWebClient();
-    const { reviewClaimKey } = await import("../src/gateway/review-claim");
+    const { reviewClaimKey } = await import("../src/gateway/review/claim");
     const claimFile = path.join(tmp, ".pmk", "gateway", "reviews",
       `${reviewClaimKey({ owner: "onead", repo: "OnePixel", pr: 12, headSha: "headsha" })}.json`);
     const gateway = gw({

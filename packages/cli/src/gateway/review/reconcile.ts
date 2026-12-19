@@ -5,9 +5,9 @@
  * crash. A claim is released only on a definite "none", so a retry never puts
  * a second review on the commit.
  */
-import type { findMraReviewOnCommit, findReviewByRunId } from "../adapters/github";
-import { strippedChildEnv } from "../adapters/mra-env";
-import type { ReviewRun, RunOutcome } from "./review-claim";
+import type { findMraReviewOnCommit, findReviewByRunId } from "../../adapters/github";
+import { strippedChildEnv } from "../../adapters/mra-env";
+import type { ReviewRun, RunOutcome } from "./claim";
 
 /**
  * Legacy path only: how far before a run's start a review may be dated and
