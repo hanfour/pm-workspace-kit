@@ -30,7 +30,7 @@
 |隱式 [建置](../../packages/cli/src/gateway/deploy/build.ts)|指定 ref|解析 commit → 暫存建置 → 驗版 → 發布目錄|版本不符中止，既有成品可重用|完成標記區別成品與暫存|
 |顯式 [切換與回滾](../../packages/cli/src/gateway/deploy/activate.ts)|activate / rollback|更新 previous、current → 重啟 → 比對 ready 版本|拒絕或失敗視舊連結恢復，可能 rolled-back 或 failed|非此入口可只改連結，回復前比對連結|
 |隱式 [清理](../../packages/cli/src/gateway/deploy/prune.ts)|保留策略|列舉 → 排除保護版本 → 清除舊版及過期暫存|目錄不存在回空|保護 current、previous|
-|隱式 [授權互斥](../../packages/cli/src/gateway/authorization-lock.ts)|設定寫入或核准|排隊 → mkdir 持有 → 釋放|逾時拒絕，死亡或過舊可接管|同程序同步競爭立即失敗，釋放未核對持有者|
+|隱式 [授權互斥](../../packages/cli/src/gateway/authorization-lock.ts)|設定寫入或核准|非同步排隊 → 發布帶唯一標記的鎖目錄 → 只釋放自身標記|確認死亡才回收持有人標記，僅空目錄按時間回收，無法確認時拒絕|同程序同步競爭立即失敗，重複釋放不影響接手者|
 |隱式 [設定版本](../../packages/cli/src/gateway/config.ts)|讀取、管理指令寫入|載入並記摘要 → 取得鎖 → 比對 → 寫入更新摘要|版本衝突須重讀|已讀快照與磁碟版本比對|
 |隱式 [加入專案](../../packages/cli/src/gateway/workspace-repos.ts)|管理員加 repo|鎖定 → 驗證身分與遠端 → 暫存或沿用 → 更新清單 → 複驗|衝突拒絕，finally 清暫存與鎖|發布前重查授權及 manifest|
 |隱式 [JSON 異常診斷](../../packages/cli/src/gateway/json-store.ts)|讀取、解析或驗證失敗|辨識錯誤 → 嘗試備份 → 記錄簽章|讀取錯誤略過備份，相同簽章一分鐘內抑制|診斷快取至多 512 筆|

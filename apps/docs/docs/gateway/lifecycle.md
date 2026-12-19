@@ -201,6 +201,12 @@ The post-absorb synthesised reply (sent to the original asker after Phase 9 comp
 
 ## 11. Admin commands (v0.9.0)
 
+**Before upgrading the authorization lock**, drain pending approvals and stop the gateway and all CLI writers. Update them together before restarting. Older processes can remove a live lock after two minutes. Use a local filesystem and one host PID namespace.
+
+Configuration writes and GitHub approvals share `~/.pmk/gateway/authorization.lock/`. A busy response means the operation could not acquire the lock. Retry after the current operation finishes. The default wait is 15 seconds, and a synchronous writer in the same process fails immediately. A live owner keeps the lock regardless of age. Only an empty directory uses the two-minute grace period.
+
+If the lock stays busy, check for running writers, reused PIDs and damaged owner records. The gateway recovers locks from confirmed dead processes. If it cannot verify ownership, stop **all** writers and prevent automatic restarts before moving the lock directory aside for inspection. Never remove a lock based on age alone.
+
 `/pmk admin <subcommand>` runs gateway-config mutations from inside Slack — same surface as the host CLI, no terminal needed for day-to-day ops.
 
 :::tip Two ways to invoke (v0.9.1+)

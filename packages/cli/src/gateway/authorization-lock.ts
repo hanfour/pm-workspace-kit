@@ -11,15 +11,12 @@
  * serialized either wholly before the section's policy reads (the fences
  * then reject) or wholly after the POST completes.
  *
- * Mechanics: an mkdir-based lock (atomic on POSIX) at
- * `~/.pmk/gateway/authorization.lock/`, same family as the approval-offer
- * lock. The owner file records `{ pid, acquiredAt }`; takeover happens when
- * the owner pid is dead or the hold exceeds `staleMs` (the approve section
- * spans several GitHub calls, so holds are seconds — a stale hold means a
- * crashed/hung holder). Takeover is an atomic RENAME to a tombstone, never
- * an rm of the live path, so two contenders cannot delete each other's
- * freshly acquired lock.
+ * Publish a nonempty directory at ~/.pmk/gateway/authorization.lock/
+ * by atomic rename. Each acquisition has a unique owner filename, so a
+ * delayed release or competing reaper cannot unlink a successor's marker.
+ * A live holder may be waiting on GitHub for arbitrarily long.
  */
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gatewayDir } from "./config";
@@ -37,7 +34,7 @@ export class AuthorizationLockBusyError extends Error {
 export interface AuthorizationLockOptions {
   /** Give up acquiring after this long. Default 15s. */
   acquireTimeoutMs?: number;
-  /** A hold older than this is presumed crashed/hung and taken over. Default 120s. */
+  /** Grace period for an empty, ownerless lock directory only. Default 120s. */
   staleMs?: number;
   /** Retry cadence while waiting. Default 50ms. */
   pollMs?: number;
@@ -54,74 +51,83 @@ interface Owner {
   acquiredAt: number;
 }
 
-function readOwner(lock: string): Owner | undefined {
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(lock, "owner"), "utf8")) as Owner;
-    if (typeof raw.pid === "number" && typeof raw.acquiredAt === "number") return raw;
-  } catch {
-    /* unreadable/missing — treat as unknown */
-  }
-  return undefined;
+interface AuthorizationLock {
+  readonly release: () => void;
 }
 
-function pidAlive(pid: number): boolean {
+type Attempt = { lock: AuthorizationLock } | { heldBy: "self" } | { heldBy: "other"; pid?: number };
+
+const OWNER_MARKER = /^owner-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function removeOwner(lock: string, marker: string): void {
+  try {
+    fs.unlinkSync(path.join(lock, marker));
+    // Only remove an empty directory. A successor is published nonempty.
+    fs.rmdirSync(lock);
+  } catch {
+    /* Already released, raced another reaper, or unable to clean up. */
+  }
+}
+
+function ownerExited(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
-  } catch {
     return false;
+  } catch (error) {
+    // EPERM and other probe failures cannot establish that the owner exited.
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
   }
 }
 
-/** Atomic takeover: rename the stale lock to a tombstone, then clean it up. */
-function tombstone(lock: string): void {
-  const grave = `${lock}.stale.${Date.now()}.${process.pid}`;
+function inspectLock(lock: string, stat: fs.Stats, staleMs: number): Attempt {
+  const busy = { heldBy: "other" } as const;
+  if (!stat.isDirectory()) return busy;
   try {
-    fs.renameSync(lock, grave);
-    fs.rmSync(grave, { recursive: true, force: true });
+    const entries = fs.readdirSync(lock);
+    if (entries.length === 0) {
+      // Legacy writers created the directory before writing their owner file.
+      if (Date.now() - stat.mtimeMs > staleMs) fs.rmdirSync(lock);
+      return busy;
+    }
+    const [marker] = entries;
+    if (entries.length !== 1 || (marker !== "owner" && !OWNER_MARKER.test(marker))) return busy;
+    const file = path.join(lock, marker);
+    if (!fs.lstatSync(file).isFile()) return busy;
+    const { pid, acquiredAt } = JSON.parse(fs.readFileSync(file, "utf8")) as Owner;
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff ||
+        !Number.isSafeInteger(acquiredAt) || acquiredAt < 0) return busy;
+    if (pid === process.pid) return { heldBy: "self" };
+    if (ownerExited(pid)) removeOwner(lock, marker);
+    return { heldBy: "other", pid };
   } catch {
-    /* someone else already took it over — loop and retry */
+    // Malformed, unreadable, or changed while inspecting. Retry until timeout.
+    return busy;
   }
 }
 
-type Attempt = { lock: string } | { heldBy: "self" } | { heldBy: "other"; pid?: number };
-
-/**
- * One acquisition attempt. Success returns the lock path; otherwise reports
- * who holds it. A live, fresh hold by THIS process is surfaced distinctly:
- * a synchronous waiter on the same event loop can never outlive it (waiting
- * would starve the async holder), so callers fail fast instead of spinning.
- */
 function tryAcquire(staleMs: number): Attempt {
   const lock = authorizationLockPath();
   fs.mkdirSync(path.dirname(lock), { recursive: true });
+  // POSIX rename can replace an empty directory. Respect the grace period
+  // for legacy directories already present when we check.
+  const stat = fs.lstatSync(lock, { throwIfNoEntry: false });
+  if (stat) return inspectLock(lock, stat, staleMs);
+
+  const marker = `owner-${randomUUID()}`;
+  const staging = fs.mkdtempSync(`${lock}.tmp-`);
   try {
-    fs.mkdirSync(lock, { mode: 0o700 });
     fs.writeFileSync(
-      path.join(lock, "owner"),
+      path.join(staging, marker),
       JSON.stringify({ pid: process.pid, acquiredAt: Date.now() } satisfies Owner),
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
-    return { lock };
-  } catch {
-    const owner = readOwner(lock);
-    // Unknown owner (mid-acquisition or corrupt): only reap if it stays
-    // ownerless past the stale bound — mtime of the dir is the tiebreaker.
-    if (!owner) {
-      try {
-        const st = fs.statSync(lock);
-        if (Date.now() - st.mtimeMs > staleMs) tombstone(lock);
-      } catch {
-        /* vanished between attempts — retry on next poll */
-      }
-      return { heldBy: "other" };
-    }
-    if (!pidAlive(owner.pid) || Date.now() - owner.acquiredAt > staleMs) {
-      tombstone(lock);
-      return { heldBy: "other", pid: owner.pid }; // freshly reaped — next poll acquires
-    }
-    if (owner.pid === process.pid) return { heldBy: "self" };
-    return { heldBy: "other", pid: owner.pid };
+    fs.renameSync(staging, lock);
+    return { lock: { release: () => removeOwner(lock, marker) } };
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOTEMPTY") return { heldBy: "other" };
+    throw error;
   }
 }
 
@@ -140,7 +146,7 @@ function syncSleep(ms: number): void {
  *   reports it honestly ("approve in flight; retry shortly") instead of
  *   writing around the lock.
  */
-export function acquireAuthorizationLockSync(opts: AuthorizationLockOptions = {}): string {
+export function acquireAuthorizationLockSync(opts: AuthorizationLockOptions = {}): AuthorizationLock {
   const { acquireTimeoutMs, staleMs, pollMs } = { ...DEFAULTS, ...opts };
   const deadline = Date.now() + acquireTimeoutMs;
   for (;;) {
@@ -154,12 +160,8 @@ export function acquireAuthorizationLockSync(opts: AuthorizationLockOptions = {}
   }
 }
 
-export function releaseAuthorizationLock(lock: string): void {
-  try {
-    fs.rmSync(lock, { recursive: true, force: true });
-  } catch {
-    /* best-effort */
-  }
+export function releaseAuthorizationLock(lock: AuthorizationLock): void {
+  lock.release();
 }
 
 /**
@@ -181,7 +183,7 @@ export function withAuthorizationLock<T>(
   const { acquireTimeoutMs, staleMs, pollMs } = { ...DEFAULTS, ...opts };
   const run = async (): Promise<T> => {
     const deadline = Date.now() + acquireTimeoutMs;
-    let lock: string | undefined;
+    let lock: AuthorizationLock;
     for (;;) {
       const attempt = tryAcquire(staleMs);
       if ("lock" in attempt) {
@@ -190,7 +192,7 @@ export function withAuthorizationLock<T>(
       }
       // heldBy "self" can only mean a sync holder or a leaked release on this
       // pid — the chain already serialized async sections. Treat it like any
-      // contended hold: poll until free or stale.
+      // contended hold: poll until free or timed out.
       if (Date.now() >= deadline) {
         throw new AuthorizationLockBusyError(
           attempt.heldBy === "other" ? attempt.pid : process.pid,
