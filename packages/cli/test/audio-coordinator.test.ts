@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { AudioCoordinator, isAudioMessage } from "../src/gateway/audio/coordinator";
 import { loadAttachments } from "../src/gateway/attachments/store";
+import { transcribeAudio } from "../src/gateway/audio/transcribe";
 import { claimAudio } from "../src/gateway/audio/claim";
 import type { ThreadKey, SlackFile } from "../src/gateway/attachments/types";
 
@@ -316,6 +317,81 @@ describe("AudioCoordinator", () => {
     });
     assert.equal(releaseQuotaCalled, true, "releaseQuota should be called on total failure");
     assert.equal(loadAttachments(KEY).length, 0, "no transcript stored on total failure");
+  });
+
+  const job = { threadKey: KEY, channelId: "C", threadTs: "1.2", userId: "U1",
+    botToken: "t", files: [af()], tier: "pm", scope: "general" };
+
+  it("pins the quota clock across a UTC month change", async () => {
+    let reads = 0;
+    let charged: number | undefined;
+    let refunded: number | undefined;
+    const co = new AudioCoordinator({
+      web: makeWeb([], []), config: cfg, onLog: () => {}, llm: llmStub,
+      deps: deps({
+        now: () => Date.parse("2026-06-30T23:59:59.998Z") + ++reads,
+        reserveQuota: ({ now }: { now: () => number }) => { charged = now(); return { ok: true }; },
+        releaseQuota: ({ reservedAt }: { reservedAt: number }) => { refunded = reservedAt; },
+        transcribe: async () => { throw new Error("failed"); },
+      }) as never,
+    });
+    await co.run(job);
+    assert.ok(charged);
+    assert.equal(refunded, charged);
+  });
+
+  it("does not refund a completed segment if the next one aborts", async () => {
+    let refunds = 0;
+    let calls = 0;
+    const transcribe: typeof transcribeAudio = (input, config, options) =>
+      transcribeAudio(input, config, {
+        ...options,
+        prepare: async () => ["first", "second"],
+        transcribeFile: async () => {
+          if (++calls === 1) return "first segment";
+          throw Object.assign(new Error("stopped"), { name: "AbortError" });
+        },
+      });
+    const co = new AudioCoordinator({
+      web: makeWeb([], []), config: cfg, onLog: () => {}, llm: llmStub,
+      deps: deps({ transcribe, releaseQuota: () => { refunds++; } }) as never,
+    });
+    await co.run(job);
+    assert.equal(calls, 2);
+    assert.equal(refunds, 0);
+  });
+
+  it("reports an unavailable quota store without sending local errors to Slack", async () => {
+    const updated: string[] = [];
+    let transcribed = false;
+    const co = new AudioCoordinator({
+      web: makeWeb([], updated), config: cfg, onLog: () => {}, llm: llmStub,
+      deps: deps({
+        reserveQuota: () => { throw new Error("/private/internal-path"); },
+        transcribe: async () => { transcribed = true; },
+      }) as never,
+    });
+    await co.run(job);
+    assert.equal(transcribed, false);
+    assert.match(updated.join(""), /配額/);
+    assert.doesNotMatch(updated.join(""), /internal-path/);
+    assert.equal(claimAudio("AF1"), true);
+  });
+
+  it("attempts a failed refund only once and reports it without leaking paths", async () => {
+    const updated: string[] = [];
+    let attempts = 0;
+    const co = new AudioCoordinator({
+      web: makeWeb([], updated), config: cfg, onLog: () => {}, llm: llmStub,
+      deps: deps({
+        releaseQuota: () => { attempts++; throw new Error("/private/refund-path"); },
+        transcribe: async () => ({ ok: false, reason: "transcribe-failed" }),
+      }) as never,
+    });
+    await co.run(job);
+    assert.equal(attempts, 1);
+    assert.match(updated.join(""), /配額/);
+    assert.doesNotMatch(updated.join(""), /refund-path/);
   });
 
   it("already-claimed file: posts hint and returns without transcribing", async () => {
