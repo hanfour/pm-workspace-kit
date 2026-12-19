@@ -29,7 +29,7 @@ import {
   MAX_AUDIO_DURATION_SEC,
 } from "../attachments/types";
 import { streamSlackFileToTemp } from "./download-stream";
-import { transcribeAudio, type TranscribeResult } from "./transcribe";
+import { transcribeAudio } from "./transcribe";
 import { summarizeMeeting } from "./summarize";
 import { reserveAudioQuota, releaseAudioQuota } from "./quota";
 import { probeAudio } from "./probe";
@@ -61,11 +61,7 @@ interface InFlightJob {
 
 export interface AudioCoordinatorDeps {
   streamToTemp?: typeof streamSlackFileToTemp;
-  transcribe?: (
-    input: string,
-    cfg: { apiKey: string; model: string; language: string; maxDurationSec: number },
-    deps?: unknown,
-  ) => Promise<TranscribeResult>;
+  transcribe?: typeof transcribeAudio;
   summarize?: typeof summarizeMeeting;
   reserveQuota?: typeof reserveAudioQuota;
   releaseQuota?: typeof releaseAudioQuota;
@@ -276,12 +272,7 @@ export class AudioCoordinator {
   async run(args: AudioRunArgs): Promise<void> {
     const d = this.opts.deps ?? {};
     const streamToTemp = d.streamToTemp ?? streamSlackFileToTemp;
-    const transcribe: (
-      input: string,
-      cfg: { apiKey: string; model: string; language: string; maxDurationSec: number },
-      deps?: unknown,
-    ) => Promise<TranscribeResult> =
-      d.transcribe ?? (transcribeAudio as never);
+    const transcribe = d.transcribe ?? transcribeAudio;
     const summarize = d.summarize ?? summarizeMeeting;
     const reserveQuota = d.reserveQuota ?? reserveAudioQuota;
     const releaseQuota = d.releaseQuota ?? releaseAudioQuota;
@@ -339,14 +330,7 @@ export class AudioCoordinator {
     let summaryPosted: (() => void) | undefined;
 
     const t0 = now();
-    // Hoisted so the catch block can refund quota if it was reserved.
-    let minutes = 0;
-    let quotaReserved = false;
-    // Timestamp the quota is reserved at, so refunds target the same day/month
-    // bucket even if the job (or its failure) crosses a period boundary.
-    let reservedAtMs = 0;
-    // True once transcription has incurred real API cost; catch must not refund then.
-    let transcribeSucceeded = false;
+    let refundable: { userId: string; minutes: number; reservedAt: number } | undefined;
 
     /**
      * Update the ack message if we have its ts; otherwise post a new reply.
@@ -358,6 +342,27 @@ export class AudioCoordinator {
         await this.update(args.channelId, ackTs, text);
       } else {
         await this.reply(args.channelId, args.threadTs, text);
+      }
+    };
+
+    const quotaFailure = async (operation: "reserve" | "refund") => {
+      const reason = `quota-${operation}-failed`;
+      appendGatewayEvent({ type: "audio.failed", actor: args.userId, reason });
+      this.opts.onLog(`audio: ${reason} for ${file.id}`);
+      await post(operation === "refund"
+        ? ":warning: 轉錄失敗，配額未能退回。請聯絡管理員核對用量後再重試。"
+        : ":warning: 無法確認音訊配額，尚未開始轉錄。請稍後再試，若持續失敗請聯絡管理員。");
+    };
+
+    const refund = (): boolean => {
+      if (!refundable) return true;
+      const reservation = refundable;
+      refundable = undefined;
+      try {
+        releaseQuota(reservation);
+        return true;
+      } catch {
+        return false;
       }
     };
 
@@ -393,23 +398,30 @@ export class AudioCoordinator {
       }
 
       // 3. Quota gate with ACTUAL minutes (before transcription).
-      minutes = Math.ceil(probedDuration / 60);
-      reservedAtMs = now();
-      const q = reserveQuota({
-        userId: args.userId,
-        minutes,
-        perUserDailyMinutes: ac.perUserDailyMinutes,
-        globalDailyMinutes: ac.globalDailyMinutes,
-        globalMonthlyMinutes: ac.globalMonthlyMinutes,
-        now,
-      });
+      const minutes = Math.ceil(probedDuration / 60);
+      const reservedAt = now();
+      let q: ReturnType<typeof reserveAudioQuota>;
+      try {
+        q = reserveQuota({
+          userId: args.userId,
+          minutes,
+          perUserDailyMinutes: ac.perUserDailyMinutes,
+          globalDailyMinutes: ac.globalDailyMinutes,
+          globalMonthlyMinutes: ac.globalMonthlyMinutes,
+          now: () => reservedAt,
+        });
+      } catch {
+        releaseAudio(file.id);
+        await quotaFailure("reserve");
+        return;
+      }
       if (!q.ok) {
         appendGatewayEvent({ type: "audio.failed", actor: args.userId, reason: "quota-exceeded" });
         releaseAudio(file.id);
         await post(`:no_entry: ${q.reason}。`);
         return;
       }
-      quotaReserved = true;
+      refundable = { userId: args.userId, minutes, reservedAt };
 
       // 4. Transcribe (only now, after quota is confirmed).
       const result = await transcribe(
@@ -420,26 +432,24 @@ export class AudioCoordinator {
           language: ac.language,
           maxDurationSec: ac.maxDurationSec,
         },
-        { outDir: tempDir, signal: controller.signal, knownDurationSec: probedDuration },
+        {
+          outDir: tempDir,
+          signal: controller.signal,
+          knownDurationSec: probedDuration,
+          onFirstSegment: () => { refundable = undefined; },
+        },
       );
 
+      // Once any transcript exists, later logging or summarization failures
+      // must not refund minutes already spent.
+      if (result.ok || result.partialTranscript) refundable = undefined;
       if (!result.ok) {
         const reason = result.reason;
         // Surface the underlying cause (e.g. "400 input_too_large") in the event
         // so failures are diagnosable from the event log without re-instrumenting.
         const eventReason = result.detail ? `${reason}: ${result.detail}` : reason;
         appendGatewayEvent({ type: "audio.failed", actor: args.userId, reason: eventReason });
-        if (reason === "too-long") {
-          // FIX 4a: claim was never finalized → release it so a retry is possible.
-          // FIX 2: no usable output → refund the reserved quota.
-          releaseAudio(file.id);
-          releaseQuota({ userId: args.userId, minutes, now: () => now(), reservedAt: reservedAtMs });
-          await post(
-            `:warning: 錄音超過 ${Math.round(ac.maxDurationSec / 60)} 分鐘上限,請切段後再上傳。`,
-          );
-        } else if (result.partialTranscript) {
-          // Partial output was produced; real API cost incurred — do not refund quota.
-          transcribeSucceeded = true;
+        if (result.partialTranscript) {
           upsertAttachment(args.threadKey, {
             fileId: file.id,
             name: file.name ?? file.id,
@@ -453,8 +463,10 @@ export class AudioCoordinator {
         } else {
           // Total failure, no usable output → release claim and refund quota.
           releaseAudio(file.id);
-          releaseQuota({ userId: args.userId, minutes, now: () => now(), reservedAt: reservedAtMs });
-          await post(":warning: 轉錄失敗,請在本 thread 回 `retry` 重跑。");
+          if (!refund()) return await quotaFailure("refund");
+          await post(reason === "too-long"
+            ? `:warning: 錄音超過 ${Math.round(ac.maxDurationSec / 60)} 分鐘上限,請切段後再上傳。`
+            : ":warning: 轉錄失敗,請在本 thread 回 `retry` 重跑。");
         }
         return;
       }
@@ -471,9 +483,6 @@ export class AudioCoordinator {
         ms: now() - t0,
         estimatedUsd,
       });
-
-      // Transcription cost was incurred; mark so catch block does not refund.
-      transcribeSucceeded = true;
 
       // Store raw transcript (no frame header — that is added at inference time).
       upsertAttachment(args.threadKey, {
@@ -540,12 +549,7 @@ export class AudioCoordinator {
       }
     } catch (err) {
       releaseAudio(file.id);
-      // Refund quota only if transcription never incurred real cost.
-      // If transcribeSucceeded is true the OpenAI charge was already spent,
-      // so the daily cap must NOT be refunded regardless of what failed later.
-      if (quotaReserved && minutes > 0 && !transcribeSucceeded) {
-        releaseQuota({ userId: args.userId, minutes, now: () => now(), reservedAt: reservedAtMs });
-      }
+      if (!refund()) return await quotaFailure("refund");
       appendGatewayEvent({
         type: "audio.failed",
         actor: args.userId,

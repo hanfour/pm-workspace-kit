@@ -246,6 +246,16 @@ Phase 9 結束後寄給原提問者的合成回覆**不**經過 approval gate（
 - Process stop / restart
 - Blocklist 變更（等之後有 tier-2 admin 模型再說）
 
+## 音訊配額與復原
+
+升級前等音訊工作結束，停止所有共用此家目錄的 Gateway 並備份用量檔。所有寫入程序應使用相同版本。舊版看不到新版新增的用量，回退前須先核對帳目。
+
+每個 UTC 月份共用一份 `~/.pmk/gateway/audio-quota-YYYY-MM.json`，記錄每日及每位使用者的用量。首次操作會匯入該月的 `audio-usage-YYYY-MM-DD.json` 和 `audio-usage-month-YYYY-MM.json`，保留原檔。舊帳不一致時，每天取日總額與使用者加總的較高值。舊月總額高於每日合計的差額保留在 `carry`。匯入後以新帳本為準，請勿刪除帳本來排除錯誤。
+
+Gateway 會鎖定該月，檢查上限後一次寫入整份帳本。預扣失敗時不會啟動轉錄。退回失敗時須由管理員核對用量。可在 Gateway 事件中查詢 `quota-reserve-failed` 或 `quota-refund-failed`。若持續失敗，先停止寫入，檢查帳本、權限、磁碟空間及鎖的持有者，再依已核對的備份復原。
+
+轉錄失敗且沒有可用文字時，退回原預扣日的額度。有部分或完整逐字稿時，即使摘要失敗仍計入用量。若預扣後程序中斷，本機無法確認供應商是否已計費，因此保留預扣紀錄。重試會重新轉錄，可能再次產生成本，請先核對供應商用量。
+
 ## Honest offline UX
 
 跟 directive 流程獨立，但屬於 gateway 生命週期的一部分：

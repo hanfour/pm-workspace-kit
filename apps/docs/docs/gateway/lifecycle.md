@@ -302,6 +302,16 @@ flags
 
 **No Slack surface.** Audit is host-only because the output is too wide for Slack and contains operator-level concerns (corpus health, pending markers) that aren't useful to end users. `/pmk admin audit` covers admin-action history; `pmk gateway audit` covers the knowledge loop.
 
+## Audio quota and recovery
+
+Before upgrading, let audio jobs finish, stop every gateway using this home directory, and back up the usage files. Restart all writers on the same version. Old releases cannot see new charges. Reconcile the counters before rolling back.
+
+For each UTC month the gateway stores daily and per-user minutes in one `~/.pmk/gateway/audio-quota-YYYY-MM.json` file. The first operation imports that month's `audio-usage-YYYY-MM-DD.json` and `audio-usage-month-YYYY-MM.json` files and leaves them untouched. If totals differ, the larger daily total or sum of user minutes wins for each day. Any excess legacy monthly total stays in `carry`. After migration the new ledger is authoritative. Do not delete it to reset an error.
+
+The gateway locks one month while checking limits and publishing the complete ledger. A failed reservation prevents transcription. A failed refund needs operator review. Look for `quota-reserve-failed` or `quota-refund-failed` in gateway events. For persistent errors, stop writers and check the ledger, permissions, available space and lock owner before restoring a verified backup.
+
+A failed transcription with no usable text refunds the original UTC day. Partial and complete transcripts consume minutes even if summarization fails. After a crash following reservation, local data cannot prove whether the provider billed the request. The reservation stays recorded. Check provider usage before retrying because a new transcription can incur another charge.
+
 ## Honest offline UX
 
 Orthogonal to the directive flow but part of the gateway lifecycle:

@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { homeDir } from "../../home";
+import { withDirectoryLockSync } from "../directory-lock";
+import { isRecord, writeJsonFile } from "../json-store";
 
 interface DayUsage {
   global: number;
@@ -8,52 +10,103 @@ interface DayUsage {
 }
 
 interface MonthUsage {
-  global: number;
+  version: 1;
+  carry: number;
+  days: Record<string, DayUsage>;
 }
 
-function dayFile(now: number): string {
-  const d = new Date(now).toISOString().slice(0, 10);
-  return path.join(homeDir(), ".pmk", "gateway", `audio-usage-${d}.json`);
+// The coordinator bills whole minutes. Check sums too, before persisting them.
+function count(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new Error("Invalid audio quota count");
+  return value;
 }
 
-function monthFile(now: number): string {
-  const m = new Date(now).toISOString().slice(0, 7); // YYYY-MM
-  return path.join(homeDir(), ".pmk", "gateway", `audio-usage-month-${m}.json`);
-}
-
-function loadMonth(file: string): MonthUsage {
+// Only a missing file means unused quota. A dangling link, unreadable file,
+// or parse failure must never reset a budget or expose its contents.
+function readUsage(file: string): Record<string, unknown> | undefined {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile()) throw new Error("Invalid audio quota file");
+  const raw = fs.readFileSync(file, "utf8");
+  let value: unknown;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as MonthUsage;
-    if (!Number.isFinite(parsed.global)) return { global: 0 };
-    return { global: Number(parsed.global) };
+    value = JSON.parse(raw);
   } catch {
-    return { global: 0 };
+    throw new Error("Invalid audio quota JSON");
   }
+  if (!isRecord(value)) throw new Error("Invalid audio quota record");
+  return value;
 }
 
-function writeMonth(file: string, usage: MonthUsage): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(usage));
+function parseDay(value: unknown, legacy = false): DayUsage {
+  if (!isRecord(value) || !isRecord(value.perUser))
+    throw new Error("Invalid audio quota day");
+  const perUser: Record<string, number> = Object.create(null);
+  let sum = 0;
+  for (const [id, minutes] of Object.entries(value.perUser)) {
+    perUser[id] = count(minutes);
+    sum = count(sum + perUser[id]);
+  }
+  const global = count(value.global);
+  if (!legacy && global < sum) throw new Error("Inconsistent audio quota day");
+  return { global: Math.max(global, sum), perUser };
 }
 
-function load(file: string): DayUsage {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as DayUsage;
-    // Validate shape: guard against valid-JSON-but-wrong-type files that
-    // would make global/perUser arithmetic produce NaN and bypass caps.
-    if (!Number.isFinite(parsed.global) || typeof parsed.perUser !== "object" || parsed.perUser === null) {
-      return { global: 0, perUser: {} };
+function monthlyTotal(usage: MonthUsage): number {
+  return Object.values(usage.days).reduce((sum, day) => count(sum + day.global), usage.carry);
+}
+
+function loadMonth(dir: string, month: string, stored?: Record<string, unknown>): MonthUsage {
+  const usage: MonthUsage = { version: 1, carry: 0, days: {} };
+  const lastDay = new Date(`${month}-01`);
+  lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
+  const dates = Array.from({ length: lastDay.getUTCDate() },
+    (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`);
+
+  if (stored) {
+    if (stored.version !== 1 || !isRecord(stored.days))
+      throw new Error("Invalid audio quota month");
+    usage.carry = count(stored.carry);
+    for (const [date, day] of Object.entries(stored.days)) {
+      if (!dates.includes(date)) throw new Error("Invalid audio quota date");
+      usage.days[date] = parseDay(day);
     }
-    // Coerce each per-user value; drop non-finite entries.
-    const perUser: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed.perUser)) {
-      const n = Number(v);
-      if (Number.isFinite(n)) perUser[k] = n;
-    }
-    return { global: Number(parsed.global), perUser };
-  } catch {
-    return { global: 0, perUser: {} };
+    return usage;
   }
+
+  // The old day and month files could diverge after a partial write. Keep
+  // excess monthly usage unattributed so a refund cannot erase it.
+  const old = readUsage(path.join(dir, `audio-usage-month-${month}.json`));
+  for (const date of dates) {
+    const day = readUsage(path.join(dir, `audio-usage-${date}.json`));
+    if (day) usage.days[date] = parseDay(day, true);
+  }
+  if (old) usage.carry = Math.max(0, count(old.global) - monthlyTotal(usage));
+  return usage;
+}
+
+function updateQuota(
+  timestamp: number,
+  userId: string,
+  minutes: number,
+  change: (day: DayUsage, userUsed: number, total: number) => string | undefined,
+): { ok: true } | { ok: false; reason: string } {
+  count(minutes);
+  const date = new Date(timestamp).toISOString().slice(0, 10);
+  const month = date.slice(0, 7);
+  const dir = path.join(homeDir(), ".pmk", "gateway");
+  const file = path.join(dir, `audio-quota-${month}.json`);
+  return withDirectoryLockSync(`${file}.lock`, () => {
+    const stored = readUsage(file);
+    const usage = loadMonth(dir, month, stored);
+    const day = usage.days[date] ?? { global: 0, perUser: Object.create(null) };
+    const reason = change(day, day.perUser[userId] ?? 0, monthlyTotal(usage));
+    if (!reason) usage.days[date] = day;
+    // Commit the migration even when the first reservation is denied.
+    if (!stored || !reason) writeJsonFile(file, usage, { mode: 0o600 });
+    return reason ? { ok: false, reason } : { ok: true };
+  });
 }
 
 export function reserveAudioQuota(args: {
@@ -65,46 +118,24 @@ export function reserveAudioQuota(args: {
   globalMonthlyMinutes?: number;
   now?: () => number;
 }): { ok: true } | { ok: false; reason: string } {
-  const now = (args.now ?? (() => Date.now()))();
-  const file = dayFile(now);
-  const usage = load(file);
-  const userUsed = usage.perUser[args.userId] ?? 0;
-
-  const mFile = monthFile(now);
-  const month = loadMonth(mFile);
-
-  if (userUsed + args.minutes > args.perUserDailyMinutes)
-    return {
-      ok: false,
-      reason: `已達每人每日音訊上限（${args.perUserDailyMinutes} 分鐘）,請明天再試`,
-    };
-
-  if (usage.global + args.minutes > args.globalDailyMinutes)
-    return {
-      ok: false,
-      reason: `已達全域每日音訊上限（${args.globalDailyMinutes} 分鐘）,請稍後再試`,
-    };
-
-  if (
-    Number.isFinite(args.globalMonthlyMinutes) &&
-    month.global + args.minutes > (args.globalMonthlyMinutes as number)
-  )
-    return {
-      ok: false,
-      reason: `已達全域每月音訊上限（${args.globalMonthlyMinutes} 分鐘）,請下個月再試`,
-    };
-
-  const next: DayUsage = {
-    global: usage.global + args.minutes,
-    perUser: { ...usage.perUser, [args.userId]: userUsed + args.minutes },
-  };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(next));
-  // Always track the monthly accumulator so releases can refund it, regardless
-  // of whether the cap is currently enforced.
-  writeMonth(mFile, { global: month.global + args.minutes });
-
-  return { ok: true };
+  const now = args.now?.() ?? Date.now();
+  for (const cap of [args.perUserDailyMinutes, args.globalDailyMinutes, args.globalMonthlyMinutes]) {
+    if (cap !== undefined && (!Number.isFinite(cap) || cap < 0)) throw new Error("Invalid audio quota limit");
+  }
+  return updateQuota(now, args.userId, args.minutes, (day, userUsed, total) => {
+    const userNext = count(userUsed + args.minutes);
+    const dayNext = count(day.global + args.minutes);
+    const monthNext = count(total + args.minutes);
+    if (userNext > args.perUserDailyMinutes)
+      return `已達每人每日音訊上限（${args.perUserDailyMinutes} 分鐘）,請明天再試`;
+    if (dayNext > args.globalDailyMinutes)
+      return `已達全域每日音訊上限（${args.globalDailyMinutes} 分鐘）,請稍後再試`;
+    if (args.globalMonthlyMinutes !== undefined && monthNext > args.globalMonthlyMinutes)
+      return `已達全域每月音訊上限（${args.globalMonthlyMinutes} 分鐘）,請下個月再試`;
+    day.global = dayNext;
+    day.perUser[args.userId] = userNext;
+    return undefined;
+  });
 }
 
 export function releaseAudioQuota(args: {
@@ -119,18 +150,11 @@ export function releaseAudioQuota(args: {
    */
   reservedAt?: number;
 }): void {
-  const ts = args.reservedAt ?? (args.now ?? (() => Date.now()))();
-  const file = dayFile(ts);
-  const usage = load(file);
-  const userUsed = usage.perUser[args.userId] ?? 0;
-  const next: DayUsage = {
-    global: Math.max(0, usage.global - args.minutes),
-    perUser: { ...usage.perUser, [args.userId]: Math.max(0, userUsed - args.minutes) },
-  };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(next));
-
-  const mFile = monthFile(ts);
-  const month = loadMonth(mFile);
-  writeMonth(mFile, { global: Math.max(0, month.global - args.minutes) });
+  const ts = args.reservedAt ?? args.now?.() ?? Date.now();
+  updateQuota(ts, args.userId, args.minutes, (day, userUsed) => {
+    const refund = Math.min(args.minutes, userUsed);
+    day.global -= refund;
+    day.perUser[args.userId] = userUsed - refund;
+    return undefined;
+  });
 }

@@ -69,7 +69,7 @@
 |隱式 [首次告知](../../packages/cli/src/gateway/audio/consent.ts)|音訊上傳|無標記 → 寫標記 → 呼叫端發通知|發送失敗仍可能留下標記|按 scope 去重，標記不證明送達|
 |隱式 [檔案認領](../../packages/cli/src/gateway/audio/claim.ts)|收到檔案或 retry|獨占建立 → 處理 → 成功保留|失敗釋放，啟動掃除過期或無法解析紀錄|相同 fileId 有標記即略過，完成與執行中共用格式|
 |隱式 [音訊工作](../../packages/cli/src/gateway/audio/coordinator.ts)|通過設定及認領|登記 → 下載、探測 → 預扣 → 轉錄 → 摘要 → 發布|關機中斷，retry 先檢查本機執行集合|發布中的摘要另追蹤，finally 清暫存|
-|隱式 [用量](../../packages/cli/src/gateway/audio/quota.ts)|預扣、退款|檢查個人日額及全域日月額 → 分檔扣款 → 保留或退款|無可用轉錄退回原期別，損壞檔讀為零|退款下限零，日月寫入非原子|
+|隱式 [用量](../../packages/cli/src/gateway/audio/quota.ts)|預扣、退款|鎖定 UTC 月份 → 匯入或讀取帳本 → 檢查上限 → 原子替換帳本|無可用轉錄退回原期別，帳本異常停止預扣|月額由日額加上舊帳差額推算，退款不超過本人的當日用量|
 |顯式 [分段轉錄](../../packages/cli/src/gateway/audio/transcribe.ts)|開始轉錄|分段 → 逐段嘗試 → 完整、部分或失敗|可重試的轉錄錯誤退避，非 429 的 4xx 立即停止該段重試|部分產出仍計費|
 |隱式 [摘要入庫](../../packages/cli/src/gateway/audio/atom-marker.ts)|摘要收到書本反應|標記 → 認領 → 存 approved → 刪標記|寫入失敗還原，已有同串知識略過|僅上傳者或管理員可操作|
 |隱式 [轉交人工](../../packages/cli/src/gateway/slack/escalation.ts)|要求協助、回覆、定時掃描|等待 → 提醒 → 認領回答或過期|入庫前失敗歸還，逾期可回覆一次遲答提示|只接受被點名者，提醒先記錄再發送|

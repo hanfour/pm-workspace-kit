@@ -99,8 +99,11 @@ statechart Reopen.tla --config after.cfg --out /tmp/pmk-after
 
 [授權鎖](../../packages/cli/src/gateway/authorization-lock.ts) 每次取得鎖都建立唯一標記。舊持有者延遲釋放時只能移除自己的標記。[回歸測試](../../packages/cli/test/authorization-lock.test.ts) 涵蓋同 PID 重新取鎖、另一程序競爭、持有者離開及權限不足。升級前須先停止舊版寫入程序，詳見[維運說明](../../apps/docs/i18n/zh-TW/docusaurus-plugin-content-docs/current/gateway/lifecycle.md)。
 
+## 已驗證的音訊用量
+
+[月帳本](../../packages/cli/src/gateway/audio/quota.ts) 在同一把月鎖內檢查與更新每日用量，並從每日用量推算月總額。[測試](../../packages/cli/test/audio-quota.test.ts) 涵蓋跨月退回、寫入中斷與兩個程序競爭最後一分鐘。這只能保證本機帳目一致，無法判斷程序中斷前外部服務是否完成轉錄。升級與復原請見[維運說明](../../apps/docs/i18n/zh-TW/docusaurus-plugin-content-docs/current/gateway/lifecycle.md)。
+
 ## 尚待隔離驗證的風險
 
-- [音訊配額](../../packages/cli/src/gateway/audio/quota.ts) 分別寫入日與月用量。應測試兩次寫入之間中斷時的帳目一致性。
 - [連線健康](../../packages/cli/src/gateway/socket-health.ts) 切換不同非連線狀態會重設計時。應使用模擬時鐘檢查長時間交替時的重連決策。
 - [備份匯入](../../apps/desktop/src/renderer/src/chat/dialogs.tsx) 讀檔結束後才詢問是否取代資料。關閉對話框時仍在讀取的檔案可能稍後要求確認。
