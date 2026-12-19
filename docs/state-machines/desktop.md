@@ -1,6 +1,6 @@
 # 桌面端狀態機
 
-[入口](../../apps/desktop/src/renderer/src/main.tsx) 掛載 [App](../../apps/desktop/src/renderer/src/App.tsx)，實際使用 [ChatApp][app]，按需載入 [Workspace][ws]。下表以「明」標出有具名狀態值或聯集型別的流程，以「隱」標出由旗標、資料、計時器、事件或 Promise 推導的流程。箭頭表示可能的轉移，允許跳過中間畫面。
+[入口](../../apps/desktop/src/renderer/src/main.tsx) 直接掛載 [ChatApp 的 App 元件][app]，按需載入 [Workspace][ws]。下表以「明」標出有具名狀態值或聯集型別的流程，以「隱」標出由旗標、資料、計時器、事件或 Promise 推導的流程。箭頭表示可能的轉移，允許跳過中間畫面。
 
 ## Electron、preload 與 IPC
 
@@ -22,7 +22,6 @@
 | 隱 · [本機保存][app] | 可寫 → 資料變更後等待 250 ms 或 pagehide 立即寫 → 已保存 | 讀取失敗改用暫存預設並停寫，確認使用新資料才恢復。寫入失敗顯示備份提示，下次變更再試 | 新變更取消舊計時器，只保存 ChatState，草稿、待送附件與串流片段不落盤 |
 | 隱 · [備份][dialogs]、[替換資料][app] | 選檔 → 限 20 MiB → 讀取與驗證 → 確認 → 替換並清空草稿、附件、錯誤 | 拒絕、解析失敗或主聊天忙碌時保留目前資料，可重新選檔 | 關閉設定未取消已開始的讀檔。匯出無效原始資料或目前狀態後約 1 秒撤銷 Blob URL |
 | 隱 · [連線][app]、[設定表單][dialogs] | 掛載 checking → provider 名稱或 none。輸入金鑰 → busy → 已儲存、清空輸入 → 重查 | 寫入失敗顯示錯誤並解除 busy，none 可手動重查或儲存金鑰 | 手動重查沿用舊狀態直到回覆，已儲存與已連線分開表示 |
-| 明 · [FirstRun][first]（未掛載） | probing → need-auth → saving → probing → ok，亦可直接重查 | 缺橋接、探測或保存失敗回 need-auth | 成功呼叫 onResolved 並隱藏，現行入口使用設定對話框 |
 | 隱 · [Bot 編輯][dialogs]、[選取與刪除][app] | 新增或編輯 → 選角色 → 儲存並選取。可切換釘選，確認後清空訊息或刪除並選第一個 | 空白名稱不能提交，取消保留原資料，回覆中的 Bot 禁止清空與刪除 | 最後一個 Bot 不能刪。切換角色只替換空白或原預設欄位，編輯提交保留最新訊息 |
 | 隱 · [輸入與附件][app] | 每個 Bot 分別維護草稿、組字與否由輸入框追蹤。檔案讀取成功 → 附加 → 手動移除或送出清空 | 空白、組字中按 Enter、Shift+Enter 不觸發一般 Enter 送出，附件超長截斷並提示 | 每 Bot 一份待送附件，最多 24,000 個 UTF-16 碼元，只讀取該 ID 自有屬性 |
 | 隱 · [送出與重試][app]、[歷史裁剪][store] | 閒置 → 新增 user → 等待 → 按畫面更新串流 → 完整回覆寫入 assistant → 閒置 | checking 或已有請求時略過，none 轉設定。失敗或空回覆丟棄片段，重試沿用末筆 user | 主聊天一次一筆，切換 Bot 仍寫回原 ID。預設 80,000 碼元預算從最舊回合移除，至少保留末筆 |
@@ -65,7 +64,6 @@
 [ws]: ../../apps/desktop/src/renderer/src/Workspace.tsx
 [store]: ../../apps/desktop/src/renderer/src/chat/store.ts
 [dialogs]: ../../apps/desktop/src/renderer/src/chat/dialogs.tsx
-[first]: ../../apps/desktop/src/renderer/src/components/FirstRun.tsx
 [ui]: ../../apps/desktop/src/renderer/src/chat/ui.tsx
 [tree]: ../../apps/desktop/src/renderer/src/components/FileTree.tsx
 [doc]: ../../apps/desktop/src/renderer/src/workspace-document.ts
