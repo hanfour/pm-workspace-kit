@@ -44,7 +44,7 @@ import { readAdminLog } from "../admin-log";
 import { verdict } from "../health-verdict";
 import { lastHeartbeatAt } from "../heartbeat";
 import { appendGatewayEvent, readGatewayEvents, RECENT_ACTIVITY_WINDOW_MS } from "../events";
-import { expireThreadEscalation, listPendingEscalations } from "../session-store";
+import { expireThreadEscalation, listPendingEscalations } from "../conversation/session-store";
 import {
   logAdmin,
   extractUserId,

@@ -1,5 +1,5 @@
-import { conversationTurnId, recordHistory } from "../conversation-history";
-import { ConversationMemory } from "../conversation-memory";
+import { conversationTurnId, recordHistory } from "../conversation/history";
+import { ConversationMemory } from "../conversation/memory";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import type { GatewayConfig } from "../config";
@@ -30,7 +30,7 @@ import { resolveGatewayApiKey } from "../config";
 import {
   loadUserSession,
   saveUserSession,
-} from "../session-store";
+} from "../conversation/session-store";
 import { ChannelMentionHandler } from "./channel-mention";
 import { EnvelopeDedup } from "./envelope-dedup";
 import { EscalationCoordinator } from "./escalation";

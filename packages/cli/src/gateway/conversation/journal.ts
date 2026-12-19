@@ -2,13 +2,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
 import type { ChatMessage } from "@pmk/shared";
-import { conversationDir, type ConversationScope } from "./conversation-scope";
-import { KEEP_RECENT_TURNS, MAX_SESSION_TOKENS } from "./messaging";
-import { isRecord } from "./json-store";
+import { conversationDir, type ConversationScope } from "./scope";
+import { KEEP_RECENT_TURNS, MAX_SESSION_TOKENS } from "../messaging";
+import { isRecord } from "../json-store";
 import { ConversationHistoryError, eventDigest, isHistoryEvent, legacyLine, legacyPromptMessage, promptMessage,
-  type HistoryEvent } from "./conversation-events";
+  type HistoryEvent } from "./events";
 import { PROMPT_REFERENCE_LIMIT, TaskProjection, type TaskCard, type TaskQuote } from "./task-card";
-import { historicalCodeUnavailable } from "./source-policy";
+import { historicalCodeUnavailable } from "../source-policy";
 
 export function historyPath(scope: ConversationScope): string { return path.join(conversationDir(scope), "messages.jsonl"); }
 function hasEstablishedMarker(file: string): boolean {

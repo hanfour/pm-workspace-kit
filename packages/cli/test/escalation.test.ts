@@ -12,7 +12,7 @@ import {
   loadThreadEscalation,
   saveThreadEscalation,
   sweepClosedEscalations,
-} from "../src/gateway/session-store";
+} from "../src/gateway/conversation/session-store";
 import { loadAtoms } from "../src/gateway/knowledge/atoms";
 import { readGatewayEvents } from "../src/gateway/events";
 import {

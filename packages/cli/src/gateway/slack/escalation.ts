@@ -37,7 +37,7 @@ import {
   saveExpiredEscalation,
   saveThreadEscalation,
   type ThreadEscalation,
-} from "../session-store";
+} from "../conversation/session-store";
 import { appendGatewayEvent } from "../events";
 import { extractKnowledgeAtom } from "../knowledge/extractor";
 import {

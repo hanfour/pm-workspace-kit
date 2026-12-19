@@ -1,12 +1,12 @@
 import * as path from "node:path";
 import type { ChatMessage } from "@pmk/shared";
-import { conversationDir, type ConversationScope } from "./conversation-scope";
+import { conversationDir, type ConversationScope } from "./scope";
 import {
   digest, openHistory, openJournal, recordHistory, type HistoryData, type HistoryState,
-} from "./conversation-history";
+} from "./history";
 import { escalationQuestion, renderTaskCard, taskCardMessages, type TaskCard, type TaskQuote } from "./task-card";
-import type { ExtractedAttachment } from "./attachments/types";
-import { writeJsonFile } from "./json-store";
+import type { ExtractedAttachment } from "../attachments/types";
+import { writeJsonFile } from "../json-store";
 
 export class ConversationMemory {
   constructor(readonly scope: ConversationScope, readonly turnId: string, readonly actor: string,

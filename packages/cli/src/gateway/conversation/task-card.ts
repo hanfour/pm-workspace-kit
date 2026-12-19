@@ -1,6 +1,6 @@
 import type { ChatMessage } from "@pmk/shared";
-import { digest, promptMessage, type HistoryEvent, type HistoryState } from "./conversation-events";
-import { isCodeEvidence, validateSource } from "./source-policy";
+import { digest, promptMessage, type HistoryEvent, type HistoryState } from "./events";
+import { isCodeEvidence, validateSource } from "../source-policy";
 
 export interface TaskQuote { eventId: string; actor: string; origin: "user-event" | "legacy-role"; text: string; truncated: boolean }
 export type TaskGoal = { kind: "unknown" } | ({ kind: "quoted" } & TaskQuote);

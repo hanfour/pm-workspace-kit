@@ -12,7 +12,7 @@ import {
 } from "../../gateway/config";
 import { type SecretSource } from "../../gateway/secret-source";
 import { runningGateway, runGateway } from "../../gateway";
-import { userStats } from "../../gateway/session-store";
+import { userStats } from "../../gateway/conversation/session-store";
 import { findMraWorkspace } from "../../adapters/mra";
 import { buildAuditReport } from "../../gateway/audit";
 import { formatAuditReport } from "../../gateway/audit-format";

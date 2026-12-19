@@ -37,7 +37,7 @@ boundary("review", modules("review"), [
 boundary("knowledge", modules("knowledge"), [
   "config", "../home", "../llm", "@pmk/rag", "gray-matter",
 ]);
-boundary("conversation", ["conversation-events", "conversation-scope", "conversation-journal", "conversation-history", "conversation-memory", "session-store", "channel-log", "task-card"], [
+boundary("conversation", modules("conversation"), [
   "config", "json-store", "messaging", "source-policy", "attachments/types", "@pmk/shared",
 ]);
 boundary("service-control", [...modules("service-control"), "launchctl", "launchd-exec", "run-state", "service-definition"], [

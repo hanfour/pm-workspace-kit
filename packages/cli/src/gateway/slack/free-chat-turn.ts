@@ -1,4 +1,4 @@
-import { ConversationMemory } from "../conversation-memory";
+import { ConversationMemory } from "../conversation/memory";
 import type { WebClient } from "@slack/web-api";
 import type { ChatMessage } from "@pmk/shared";
 import { pickGatewayPrompt } from "@pmk/shared";

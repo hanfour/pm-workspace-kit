@@ -30,7 +30,7 @@ import {
   saveThreadEscalation,
   saveUserSession,
   userStats,
-} from "../src/gateway/session-store";
+} from "../src/gateway/conversation/session-store";
 import {
   formatBackOnlineNotice,
   formatOfflineNotice,

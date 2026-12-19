@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { handleAdminSlash } from "../src/gateway/slack/admin";
-import { loadThreadEscalation, saveThreadEscalation } from "../src/gateway/session-store";
+import { loadThreadEscalation, saveThreadEscalation } from "../src/gateway/conversation/session-store";
 import { readGatewayEvents } from "../src/gateway/events";
 import { EscalationCoordinator } from "../src/gateway/slack/escalation";
 import { loadAtoms } from "../src/gateway/knowledge/atoms";

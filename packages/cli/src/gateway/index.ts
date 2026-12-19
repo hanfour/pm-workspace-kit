@@ -38,7 +38,7 @@ import { sweepStaleAudioTemp } from "./audio/temp";
 import { sweepStaleAudioClaims } from "./audio/claim";
 import { sweepStaleAtomMarkers } from "./audio/atom-marker";
 import { makeTerminate } from "./terminate";
-import { sweepClosedEscalations } from "./session-store";
+import { sweepClosedEscalations } from "./conversation/session-store";
 import { releaseContaining } from "./deploy/paths";
 import { homeDir } from "../home";
 

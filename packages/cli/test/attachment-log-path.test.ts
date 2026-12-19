@@ -3,7 +3,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { attachmentLogPath } from "../src/gateway/session-store";
+import { attachmentLogPath } from "../src/gateway/conversation/session-store";
 
 const ORIG = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
 process.env.HOME = ORIG;

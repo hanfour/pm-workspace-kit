@@ -1,4 +1,4 @@
-import { ConversationMemory } from "../src/gateway/conversation-memory";
+import { ConversationMemory } from "../src/gateway/conversation/memory";
 import { useIsolatedHome } from "./helpers/isolated-home";
 import { it } from "node:test";
 import * as assert from "node:assert/strict";

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChatMessage } from "@pmk/shared";
-import { isRecord } from "./json-store";
+import { isRecord } from "../json-store";
 
 export interface EventBase {
   v: 1;

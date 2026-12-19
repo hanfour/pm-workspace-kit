@@ -1,11 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ChatMessage } from "@pmk/shared";
-import { gatewayDir } from "./config";
-import { isRecord, readJsonFile, writeJsonFile } from "./json-store";
-import { assertSafeSegment } from "./conversation-scope";
-export { assertSafeSegment } from "./conversation-scope";
-import { ConversationHistoryError, recoverConversation } from "./conversation-history";
+import { gatewayDir } from "../config";
+import { isRecord, readJsonFile, writeJsonFile } from "../json-store";
+import { assertSafeSegment } from "./scope";
+export { assertSafeSegment } from "./scope";
+import { ConversationHistoryError, recoverConversation } from "./history";
 
 /**
  * Where Slack-user-scoped state lives.
@@ -143,7 +143,7 @@ export function loadUserSession(
 ): UserSession {
   const file = path.join(userDir(slackUserId, threadTs), "session.json");
   const cached = readUserSessionFile(file, slackUserId);
-  const scope = { kind: "dm", userId: slackUserId, threadTs } satisfies import("./conversation-scope").ConversationScope;
+  const scope = { kind: "dm", userId: slackUserId, threadTs } satisfies import("./scope").ConversationScope;
   const present = (target: string): boolean => {
     try {
       const entry = fs.lstatSync(target);

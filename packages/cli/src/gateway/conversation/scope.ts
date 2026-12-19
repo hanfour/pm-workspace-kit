@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { gatewayDir } from "./config";
+import { gatewayDir } from "../config";
 
 export type ConversationScope =
   | { kind: "dm"; userId: string; threadTs?: string }

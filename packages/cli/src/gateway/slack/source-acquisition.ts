@@ -1,5 +1,5 @@
 import type { ChatMessage } from "@pmk/shared";
-import type { ConversationMemory } from "../conversation-memory";
+import type { ConversationMemory } from "../conversation/memory";
 import type { FreeChatSession, FreeChatTurnRunnerOptions } from "./free-chat-turn";
 import type { TurnGeneration } from "./answer-review";
 import { PmkContextTooLongError } from "../../llm/claude-agent";

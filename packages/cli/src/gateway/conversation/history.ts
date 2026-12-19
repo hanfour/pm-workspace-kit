@@ -2,14 +2,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "@pmk/shared";
-import { conversationDir, type ConversationScope } from "./conversation-scope";
-import { isRecord } from "./json-store";
+import { conversationDir, type ConversationScope } from "./scope";
+import { isRecord } from "../json-store";
 import { ConversationHistoryError, digest, isHistoricalUserInput, isHistoryMessage,
-  type EventBase, type HistoryData, type HistoryEvent, type HistoryState, type HistoryRead } from "./conversation-events";
-import { historyPath, journalOwner, scanJournal, type JournalOwner } from "./conversation-journal";
-export { historyPath } from "./conversation-journal";
+  type EventBase, type HistoryData, type HistoryEvent, type HistoryState, type HistoryRead } from "./events";
+import { historyPath, journalOwner, scanJournal, type JournalOwner } from "./journal";
+export { historyPath } from "./journal";
 export { ConversationHistoryError, digest, isHistoricalUserInput, promptMessage,
-  type HistoryData, type HistoryEvent, type HistoryState, type HistoryRead } from "./conversation-events";
+  type HistoryData, type HistoryEvent, type HistoryState, type HistoryRead } from "./events";
 
 function diagnostic(file: string, reason: string, details: unknown): void {
   console.warn(`[pmk-history] ${JSON.stringify({ file, reason, details })}`);

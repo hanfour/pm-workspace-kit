@@ -14,7 +14,7 @@ import {
   entriesToMessages,
   loadChannelTurns,
   type ChannelLogEntry,
-} from "../src/gateway/channel-log";
+} from "../src/gateway/conversation/channel-log";
 import { sourceMessage, collectGroundingSources } from "../src/gateway/answer-grounding";
 import { buildMraSuccessMessage } from "../src/gateway/messaging";
 

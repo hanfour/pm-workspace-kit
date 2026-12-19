@@ -10,7 +10,7 @@ import {
   loadChannelMeta,
   saveChannelMeta,
   userCasesDir,
-} from "../session-store";
+} from "../conversation/session-store";
 import {
   assertSafeCaseName,
   caseExists,

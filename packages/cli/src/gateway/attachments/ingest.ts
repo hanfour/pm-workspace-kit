@@ -9,7 +9,7 @@ import { extractText } from "./extractors/text";
 import { extractPdf } from "./extractors/pdf";
 import { extractImage } from "./extractors/image";
 import { appendAttachment, hasAttachment } from "./store";
-import { assertSafeSegment } from "../session-store";
+import { assertSafeSegment } from "../conversation/session-store";
 
 export interface IngestArgs {
   files: SlackFile[];

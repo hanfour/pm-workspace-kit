@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gatewayDir } from "../config";
-import { assertSafeSegment } from "../session-store";
+import { assertSafeSegment } from "../conversation/session-store";
 
 /**
  * Returns true (and writes a marker) on the first call for this scopeId

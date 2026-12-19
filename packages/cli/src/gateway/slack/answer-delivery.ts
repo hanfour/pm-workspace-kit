@@ -1,5 +1,5 @@
 import type { WebClient } from "@slack/web-api";
-import type { ConversationMemory } from "../conversation-memory";
+import type { ConversationMemory } from "../conversation/memory";
 
 export async function deliverAnswer(args: {
   web: WebClient;

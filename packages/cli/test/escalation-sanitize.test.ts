@@ -16,7 +16,7 @@ import * as path from "node:path";
 import type { WebClient } from "@slack/web-api";
 import { scanForInjection } from "../src/gateway/knowledge/atom-sanitizer";
 import { EscalationCoordinator } from "../src/gateway/slack/escalation";
-import { saveThreadEscalation } from "../src/gateway/session-store";
+import { saveThreadEscalation } from "../src/gateway/conversation/session-store";
 import { loadAtoms } from "../src/gateway/knowledge/atoms";
 import {
   GATEWAY_CONFIG_VERSION,

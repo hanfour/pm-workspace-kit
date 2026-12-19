@@ -3,7 +3,7 @@
  * once without deleting their source. New free-chat turns append explicit events.
  */
 import type { ChatMessage } from "@pmk/shared";
-import { appendLegacyEntries, openHistory, promptMessage, transcriptEntries } from "./conversation-history";
+import { appendLegacyEntries, openHistory, promptMessage, transcriptEntries } from "./history";
 
 export interface ChannelLogEntry {
   ts: string;

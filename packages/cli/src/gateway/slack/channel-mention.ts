@@ -1,5 +1,5 @@
-import { conversationTurnId, recoverConversation } from "../conversation-history";
-import { ConversationMemory } from "../conversation-memory";
+import { conversationTurnId, recoverConversation } from "../conversation/history";
+import { ConversationMemory } from "../conversation/memory";
 import { WebClient } from "@slack/web-api";
 import type { LlmProvider } from "../../llm";
 import {
@@ -11,13 +11,13 @@ import {
   channelCasesDir,
   loadChannelMeta,
   saveChannelMeta,
-} from "../session-store";
+} from "../conversation/session-store";
 import {
   appendChannelTurns,
   entriesToMessages,
   loadChannelTurns,
   type ChannelLogEntry,
-} from "../channel-log";
+} from "../conversation/channel-log";
 import { PROMPT_CASE } from "../../prompts";
 import {
   applyCaseUpdate,
@@ -225,7 +225,7 @@ export class ChannelMentionHandler {
         }
       }
 
-      const memoryScope = { kind: "channel", channelId, threadTs: sessionThreadTs } satisfies import("../conversation-scope").ConversationScope;
+      const memoryScope = { kind: "channel", channelId, threadTs: sessionThreadTs } satisfies import("../conversation/scope").ConversationScope;
       const session: FreeChatSession = recoverConversation(memoryScope, undefined, this.config?.answerGrounding?.sourceFirst === true);
       await this.freeChatTurn.run({
         channelId,

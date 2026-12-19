@@ -5,8 +5,8 @@ import { sourceWorkspace } from "./harness/source-workspace";
 import { SOURCE_ANSWER_PROMPT } from "../src/gateway/source-answer";
 import { ANSWER_AUDIT_PROMPT, AUDIT_CATEGORIES, UNVERIFIED_ANSWER, sourceMessage } from "../src/gateway/answer-grounding";
 import { GATEWAY_CONFIG_VERSION, normaliseRawConfigForTest } from "../src/gateway/config";
-import { loadUserSession, saveUserSession } from "../src/gateway/session-store";
-import { appendChannelTurns, loadChannelTurns } from "../src/gateway/channel-log";
+import { loadUserSession, saveUserSession } from "../src/gateway/conversation/session-store";
+import { appendChannelTurns, loadChannelTurns } from "../src/gateway/conversation/channel-log";
 import { PmkContextTooLongError } from "../src/llm/claude-agent";
 import type { LlmProvider } from "../src/llm";
 
