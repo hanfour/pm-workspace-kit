@@ -672,10 +672,28 @@ The `review` config block (all optional, safe-by-default):
     "maxPrsPerTrigger": 3,
     "maxConcurrent": 2,
     "maxConcurrentPerUser": 1,
-    "ghToken": ""              // pinned review token (falls back to github.token)
+    "ghToken": "",             // pinned review token (falls back to github.token)
+    "history": false           // review with the history of the changed lines
   }
 }
 ```
+
+With `history: true`, a review also reads which pull requests wrote the lines it
+changes and what people said there, so it can tell when a change undoes a
+recorded decision. Before a protocol review (the default codex provider), the
+gateway runs `mra why <project> --capture-diff <base>...<head> --json` in the
+review's workspace with the pinned review token. That step looks the history up on
+GitHub and is stopped after 150 seconds; the progress bar shows it as
+`讀取相關 PR 歷史`. The review then runs with `MRA_REVIEW_WHY=1` and reads only
+what was captured. A capture that fails, runs out of time, or meets an mra without
+`--capture-diff` is one line in the gateway log and nothing in Slack; the review
+still runs with history and says what it could not read. On the legacy path mra
+looks the history up inside the review itself. With `history` off or absent, no
+capture runs and `MRA_REVIEW_WHY` is removed from the review's environment even
+when the gateway's own environment sets it. The setting is read for each review,
+so no restart is needed. A history capture adds `history: {captured, prs, stopped, ms}`
+or `history: "failed"` to that review's `review.posted` or `review.skipped`
+event; `durationMs` stays the review's own time.
 
 Admins can switch the provider from Slack DM without restarting the gateway:
 `/pmk admin review provider codex`, `/pmk admin review provider claude`,

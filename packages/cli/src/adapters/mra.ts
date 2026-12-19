@@ -120,9 +120,13 @@ export function reviewRunTimeoutMs(binary: string, explicitMs?: number): number 
   return seconds === undefined ? DEFAULT_REVIEW_RUN_TIMEOUT_MS : (seconds + REVIEW_RUN_MARGIN_SECONDS) * 1000;
 }
 
+/** How long a probe of an mra's abilities answers before it is asked again. */
+export const MRA_PROBE_TTL_MS = 60_000;
+
 const integrationCapabilityCache = new Map<string, { expiresAt: number; value?: MraIntegrationCapabilities }>();
 
-function integrationCacheKey(binary: string): string {
+/** One mra install: a new key when the binary is replaced or edited in place. */
+export function mraBinaryCacheKey(binary: string): string {
   try {
     const real = realpathSync(binary);
     const st = statSync(real);
@@ -133,7 +137,7 @@ function integrationCacheKey(binary: string): string {
 }
 
 export function mraIntegrationCapabilities(binary: string, fresh = false): MraIntegrationCapabilities | undefined {
-  const key = integrationCacheKey(binary);
+  const key = mraBinaryCacheKey(binary);
   const cached = integrationCapabilityCache.get(key);
   if (!fresh && cached && cached.expiresAt > Date.now()) return cached.value;
   let value: MraIntegrationCapabilities | undefined;
@@ -158,7 +162,7 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
       };
     }
   } catch { /* legacy or unavailable */ }
-  integrationCapabilityCache.set(key, { expiresAt: Date.now() + 60_000, value });
+  integrationCapabilityCache.set(key, { expiresAt: Date.now() + MRA_PROBE_TTL_MS, value });
   return value;
 }
 
@@ -728,7 +732,7 @@ function runMraAskOnce(
  * `parseResult` is called on the accumulated stdout and merged into the
  * returned value.
  */
-function spawnMraCommand(
+export function spawnMraCommand(
   binary: string,
   argv: string[],
   cwd: string,
@@ -854,6 +858,26 @@ function spawnMraCommand(
   });
 }
 
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+
+/**
+ * The base a protocol review compares against: the given SHA, else the merge
+ * base of the head with `baseRef` (or its remote-tracking ref) in `checkout`.
+ * Undefined when neither gives a full SHA.
+ */
+export function resolveReviewBaseSha(checkout: string, headSha: string, baseSha?: string, baseRef = "main"): string | undefined {
+  if (baseSha && FULL_SHA.test(baseSha)) return baseSha;
+  for (const candidate of [baseRef, `origin/${baseRef}`]) {
+    try {
+      const sha = execFileSync("git", ["-C", checkout, "merge-base", headSha, candidate], {
+        encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+      if (FULL_SHA.test(sha)) return sha;
+    } catch { /* try remote-tracking ref */ }
+  }
+  return undefined;
+}
+
 /**
  * Run `mra review <project> --pr <pr>` as a write-protected subprocess.
  * Secrets are stripped from the child env (see {@link REVIEW_SECRET_ENV_DENYLIST}).
@@ -881,6 +905,11 @@ export async function runMraReview(
     baseRef?: string;
     baseSha?: string;
     prContext?: { title?: string; body?: string; updatedAt?: string; discussion?: readonly PrDiscussionItem[] };
+    /**
+     * Review with the history of the changed lines (`MRA_REVIEW_WHY=1`). Off,
+     * the flag is removed even when the gateway's own env sets it.
+     */
+    history?: boolean;
   },
   opts: { onProgress?: (line: string) => void } = {},
 ): Promise<MraReviewResult> {
@@ -898,20 +927,8 @@ export async function runMraReview(
     if (!/^[0-9a-f]{40}$/i.test(expectedHead)) {
       return { ok: false, stdout: "", stderr: "", reason: "protocol review requires expectedHeadSha" };
     }
-    let baseSha = args.baseSha ?? "";
-    if (!/^[0-9a-f]{40}$/i.test(baseSha)) {
-      const baseRef = args.baseRef ?? "main";
-      for (const candidate of [baseRef, `origin/${baseRef}`]) {
-        try {
-          baseSha = execFileSync("git", ["-C", checkout, "merge-base", expectedHead, candidate], {
-            encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
-          }).trim();
-          if (/^[0-9a-f]{40}$/i.test(baseSha)) break;
-        } catch { /* try remote-tracking ref */ }
-      }
-      if (!/^[0-9a-f]{40}$/i.test(baseSha))
-        return { ok: false, stdout: "", stderr: "", reason: "cannot resolve protocol review base SHA" };
-    }
+    const baseSha = resolveReviewBaseSha(checkout, expectedHead, args.baseSha, args.baseRef);
+    if (!baseSha) return { ok: false, stdout: "", stderr: "", reason: "cannot resolve protocol review base SHA" };
     const runDir = mkdtempSync(path.join(os.tmpdir(), "pmk-mra-review-"));
     const requestPath = path.join(runDir, "request.json");
     const resultPath = path.join(runDir, "result.json");
@@ -928,6 +945,8 @@ export async function runMraReview(
     const requestSha256 = createHash("sha256").update(requestJson).digest("hex");
     writeFileSync(requestPath, requestJson, { mode: 0o600 });
     const env = strippedChildEnv();
+    delete env.MRA_REVIEW_WHY;
+    if (args.history) env.MRA_REVIEW_WHY = "1";
     const timeoutMs = reviewRunTimeoutMs(binary, args.timeoutMs);
     try {
       const raw = await spawnMraCommand(binary, ["integration", "review", "--request", requestPath, "--result", resultPath, "--events", eventsPath], args.cwd, env, timeoutMs, opts.onProgress, args.signal);
@@ -959,6 +978,7 @@ export async function runMraReview(
   const env = reviewEnv(args.strategy, {
     providerMode: args.providerMode,
     expectedHeadSha: args.expectedHeadSha,
+    history: args.history,
   });
 
   const raw = await spawnMraCommand(binary, argv, args.cwd, env, timeoutMs, opts.onProgress, args.signal);

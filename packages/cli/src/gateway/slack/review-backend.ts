@@ -17,6 +17,7 @@ import {
   runMraReview as runMraReviewImpl,
 } from "../../adapters/mra";
 import type { ReviewGateway } from "./review";
+import type { ReviewHistoryRecord } from "../events";
 import { mraFailureLogLine } from "./review-messages";
 import {
   resolveReviewConfig,
@@ -53,6 +54,8 @@ export function buildReviewMraArgs(params: {
    * it through the request. Omitted → the review behaves exactly as before.
    */
   discussion?: readonly PrDiscussionItem[];
+  /** Review with the history of the changed lines (`review.history`). */
+  history?: boolean;
 }): MraReviewArgs {
   return {
     workspace: params.reviewWorkspace,
@@ -72,7 +75,30 @@ export function buildReviewMraArgs(params: {
       ...(params.discussion && params.discussion.length > 0 ? { discussion: params.discussion } : {}),
     },
     signal: params.signal, // shutdown aborts → stop the review child's process group
+    history: params.history,
   };
+}
+
+/**
+ * Capture the history of the lines a review changes, before the review reads
+ * it. Never fails the review and never reaches Slack: how it went is one line
+ * in the gateway log and the record for the review's event.
+ */
+export async function captureReviewHistory(
+  gateway: Pick<ReviewGateway, "runMraWhyCapture">,
+  args: Parameters<ReviewGateway["runMraWhyCapture"]>[0],
+  label: string,
+  onLog: (msg: string) => void,
+): Promise<ReviewHistoryRecord> {
+  const res = await gateway.runMraWhyCapture(args).catch((err: unknown) => ({
+    ok: false as const, reason: `capture threw: ${(err as Error)?.message ?? String(err)}`, ms: 0,
+  }));
+  if (!res.ok) {
+    onLog(`review history: capture for ${label} failed after ${res.ms}ms (${redactSecrets(res.reason)}); reviewing with history captured earlier`);
+    return "failed";
+  }
+  onLog(`review history: capture for ${label} took ${res.ms}ms: captured=${res.captured} prs=${res.prs} stopped=${res.stopped ?? "no"}`);
+  return { captured: res.captured, prs: res.prs, stopped: res.stopped, ms: res.ms };
 }
 
 /**

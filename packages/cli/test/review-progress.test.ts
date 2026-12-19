@@ -191,3 +191,29 @@ test("finish() reports whether the final text was delivered", async () => {
   assert.equal(await broken.finish("done"), false);
 });
 
+
+test("entering a phase never lowers the percent shown, only its label", async () => {
+  let clock = 0;
+  const timers: Array<() => void> = [];
+  const { web, updates } = fakeWeb();
+  const p = new ReviewProgress({
+    web: web as any, channel: "C", ts: "1", strategy: "standard", headline: "h",
+    now: () => clock,
+    setTimer: (fn: () => void) => { timers.push(fn); return 1 as any; },
+    clearTimer: () => {},
+  });
+  clock = 25_000;
+  timers[0]();
+  await flush();
+  assert.equal(updates[updates.length - 1], renderBar(35, "分析中", "h"));
+  p.enter("history");
+  await flush();
+  assert.equal(updates[updates.length - 1], renderBar(35, "讀取相關 PR 歷史", "h"));
+  p.enter("pkb");
+  await flush();
+  assert.equal(updates[updates.length - 1], renderBar(35, "建立/載入知識庫", "h"));
+  p.enter("posting");
+  await flush();
+  assert.equal(updates[updates.length - 1], renderBar(90, "貼上 review", "h"));
+  p.dispose();
+});

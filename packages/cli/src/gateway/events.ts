@@ -330,7 +330,18 @@ export interface ReviewPostedEvent {
   headSha?: string;
   forced?: boolean;
   durationMs: number;
+  /** Set when the review ran with history captured first; see {@link ReviewHistoryRecord}. */
+  history?: ReviewHistoryRecord;
 }
+
+/**
+ * How the history capture before a review went: its counts and time, or
+ * `"failed"` (mra could not capture, timed out, or is too old). A failed
+ * capture still reviews, with whatever history was captured earlier.
+ */
+export type ReviewHistoryRecord =
+  | { captured: number; prs: number; stopped: "budget-requests" | "budget-seconds" | null; ms: number }
+  | "failed";
 
 /**
  * A real GitHub APPROVE published by the gateway. Distinct from
@@ -371,6 +382,8 @@ export interface ReviewSkippedEvent {
   durationMs?: number;
   /** Whether mra was run a second time before giving up. Set with failureClass. */
   retried?: boolean;
+  /** Set when a history capture ran before the review failed. */
+  history?: ReviewHistoryRecord;
 }
 
 /**
