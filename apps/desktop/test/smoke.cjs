@@ -318,17 +318,31 @@ app.on('browser-window-created', (_event, win) => {
       assert.equal(await win.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).bots.find((bot) => bot.name === '設計顧問').character`), 'cora');
       assert.equal(await win.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('pmk.desktop.chat.v1')).bots.filter((bot) => bot.name !== '設計顧問').every((bot) => !bot.messages.length)`), true);
       await capture('chat-conversation');
-      await win.webContents.executeJavaScript(`document.querySelector('[data-testid="open-search"]').click()`);
-      await waitFor(`!!document.querySelector('[data-testid="search-input"]')`);
+      // Escape can arrive as soon as the dialog mounts, before the next animation frame.
+      const searchFocused = await win.webContents.executeJavaScript(`new Promise(resolve => {
+        const trigger = document.querySelector('[data-testid="open-search"]');
+        trigger.focus();
+        const observer = new MutationObserver(() => {
+          const input = document.querySelector('[data-testid="search-input"]');
+          if (!input) return;
+          observer.disconnect();
+          resolve(document.activeElement === input);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        trigger.click();
+      })`);
+      assert.equal(searchFocused, true, 'search owns keyboard focus at mount');
       await capture('search');
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
       await waitFor(`!document.querySelector('[role="dialog"]')`);
+      assert.equal(await win.webContents.executeJavaScript(`document.activeElement?.dataset.testid`), 'open-search');
       await win.webContents.executeJavaScript(`document.querySelector('[data-testid="profile-menu"]').click()`);
       await waitFor(`!!document.querySelector('.profile-menu')`);
       await capture('profile-menu');
       await win.webContents.executeJavaScript(`[...document.querySelectorAll('.profile-menu button')].find((button) => button.textContent.includes('設定')).click()`);
       await waitFor(`!!document.querySelector('select[aria-label="主題"]')`);
+      await waitFor(`document.activeElement?.closest('.settings-dialog') !== null`);
       await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="角色表情"]').click()`);
       await waitFor(`document.querySelector('.chat-shell').dataset.characterMotion === 'disabled'`);
       await win.webContents.executeJavaScript(`document.querySelector('button[aria-label="角色表情"]').click()`);
