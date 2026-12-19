@@ -45,7 +45,7 @@ Without mra, the gateway can answer questions covered by its loaded documentatio
 
 ### Prerequisites
 
-- Node.js ≥ 20; use Node.js 22 for the offline continuity replay tool
+- Use Node.js 22.12 or newer for a full install including Electron. The CLI supports Node.js 20. Use Node.js 22 for offline continuity replay.
 - Git
 
 ### Clone + install
