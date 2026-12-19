@@ -31,7 +31,6 @@
     "test:file": "node --import ./test/helpers/safe-home.mjs --import tsx --test"
   },
   "dependencies": {
-    "@clack/prompts": "^0.7.0",
     "@pmk/llm": "*",
     "@pmk/rag": "*",
     "@pmk/shared": "*",

@@ -5,7 +5,7 @@ import { handleAdminSlash } from "./admin";
 import { isInChannelKnowledgeCommand } from "./admin-knowledge";
 import { createKnowledgeWebClient } from "./knowledge-client";
 import type { KnowledgeWebClient } from "../knowledge-threads/slack-api";
-import type { RuntimeHealthSnapshot } from "./admin";
+import type { RuntimeHealthSnapshot } from "./admin-shared";
 import {
   channelCasesDir,
   loadChannelMeta,
@@ -23,14 +23,6 @@ import {
 } from "../../case";
 import * as path from "node:path";
 import * as fs from "node:fs";
-
-/**
- * v0.13 tranche 4: slash-command handler (envelope + parsed-arg paths),
- * extracted from `slack/index.ts` so the SlackAdapter shell stops being
- * the place where new `/pmk <verb>` cases land. Pure-helper types and
- * `slashCommandArgsFromBody` move with it; `slack/index.ts` re-exports
- * them so existing test imports (`gateway.test.ts`) keep working.
- */
 
 export type SlashCommandScope =
   | { kind: "user"; userId: string }

@@ -22,7 +22,7 @@ export function readPlistXml(plistPath: string | undefined, read: (p: string) =>
   }
 }
 
-export function realDeps(root: string): DeployDeps {
+export function realDeps(): DeployDeps {
   return {
     record: appendGatewayEvent,
     print: println,

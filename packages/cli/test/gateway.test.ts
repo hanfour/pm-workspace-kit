@@ -18,7 +18,7 @@ import {
   markGracefulShutdown,
   startHeartbeat,
 } from "../src/gateway/heartbeat";
-import { runWithConcurrency } from "../src/gateway/slack";
+import { runWithConcurrency } from "../src/gateway/slack/concurrency";
 import {
   clearThreadEscalation,
   listRecentChannels,
@@ -85,7 +85,7 @@ import {
   searchAtomsRanked,
 } from "../src/gateway/knowledge/atom-index";
 import { extractKnowledgeAtom } from "../src/gateway/knowledge/extractor";
-import { slashCommandArgsFromBody } from "../src/gateway/slack";
+import { slashCommandArgsFromBody } from "../src/gateway/slack/slash-command";
 import type { LlmProvider } from "../src/llm";
 
 // Never point HOME back at the operator's home. Test files run in separate
@@ -2360,7 +2360,7 @@ describe("Slack admin handler (#31)", () => {
   });
 
   it("extractUserId handles <@U…> mention, <@U…|name>, bare U…, garbage", async () => {
-    const { extractUserId } = await import("../src/gateway/slack/admin");
+    const { extractUserId } = await import("../src/gateway/slack/admin-shared");
     assert.equal(extractUserId("<@U0XYZ>"), "U0XYZ");
     assert.equal(extractUserId("<@U0XYZ|hanfour>"), "U0XYZ");
     assert.equal(extractUserId("U0XYZ"), "U0XYZ");

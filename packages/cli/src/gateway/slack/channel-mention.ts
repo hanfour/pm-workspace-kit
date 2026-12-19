@@ -12,12 +12,6 @@ import {
   loadChannelMeta,
   saveChannelMeta,
 } from "../conversation/session-store";
-import {
-  appendChannelTurns,
-  entriesToMessages,
-  loadChannelTurns,
-  type ChannelLogEntry,
-} from "../conversation/channel-log";
 import { PROMPT_CASE } from "../../prompts";
 import {
   applyCaseUpdate,
@@ -119,21 +113,8 @@ export class ChannelMentionHandler {
 
     const meta = loadChannelMeta(channelId);
     if (!meta.activeCase) {
-      // No active case → behave like a DM: free chat with PKB grounding,
-      // per-thread session (top-level mentions share one "main" session,
-      // each Slack thread gets an isolated session). Users who want
-      // bug-tracking semantics explicitly run `/pmk open <name>`.
-      //
-      // v0.13: switched from `ChannelChatSession` (read-modify-write
-      // `chat-session.json`) to append-only `channel-log.ts`. The legacy
-      // model raced when parallel @-mentions in the same channel both
-      // load → push → save (last write wins). The append-only log uses
-      // atomic `fs.appendFileSync` so two writers both land; the
-      // saveSession closure here only appends entries new since this
-      // turn's load, preserving distinct source IDs and required-check markers so prune-trimmed
-      // history (local to this request's LLM context) is NOT
-      // re-appended.
-
+      // Free chat uses the thread journal. An active case instead uses
+      // the channel-wide case selected by /pmk open.
       // Audio short-circuit: voice messages bypass attachment ingest and go
       // straight to the transcription pipeline. Detached so the user's turn
       // slot frees immediately (same rationale as review). The coordinator

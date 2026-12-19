@@ -18,7 +18,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { GatewayConfig } from "../config";
 import { resolveAudioConfig, resolveOpenAiKey } from "../config";
-import type { LlmProvider } from "../../llm/provider";
+import type { LlmProvider } from "../../llm";
 import { appendGatewayEvent } from "../events";
 import { upsertAttachment } from "../attachments/store";
 import { categoryFor } from "../attachments/registry";

@@ -94,14 +94,6 @@ export interface ChannelMeta {
   lastActiveAt: number;
 }
 
-/* v0.13: the `ChannelChatSession` type + `loadChannelChatSession` /
- * `saveChannelChatSession` helpers that previously lived here are
- * gone. They modelled the channel free-chat history as a single
- * read-modify-write blob (`chat-session.json`) which raced when
- * parallel @-mentions in the same channel both loaded → mutated →
- * saved. Free-chat now uses the append-only `gateway/channel-log.ts`
- * module; on-disk files migrate automatically on first load. */
-
 /**
  * Lenient validators for on-disk state. They check only the
  * load-bearing field (a session's `messages` array) and otherwise tolerate

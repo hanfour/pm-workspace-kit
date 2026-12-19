@@ -1,4 +1,4 @@
-import type { LlmProvider } from "../../llm/provider";
+import type { LlmProvider } from "../../llm";
 import {
   MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, INGEST_PHASE_TIMEOUT_MS,
   type ExtractResult, type FileStatus, type SlackFile, type ThreadKey,

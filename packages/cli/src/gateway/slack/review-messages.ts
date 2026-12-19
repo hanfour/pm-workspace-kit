@@ -1,8 +1,3 @@
-/**
- * Slack result-line formatting for review / approve outcomes, plus the mra
- * failure describer. Pure functions extracted from review.ts (re-exported there
- * for back-compat) so the coordinator holds orchestration, not copy.
- */
 import type { PrRef } from "../review/pr-ref";
 import type { FinalizedReview } from "../review/claim";
 import type { SaveOfferResult } from "../review/approval";

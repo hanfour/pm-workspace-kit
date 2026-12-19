@@ -48,7 +48,6 @@ import { expireThreadEscalation, listPendingEscalations } from "../conversation/
 import {
   logAdmin,
   extractUserId,
-  extractChannelId,
   type AdminSlashArgs,
   type AdminSlashResult,
 } from "./admin-shared";
@@ -58,11 +57,6 @@ import { adminAudience } from "./admin-audience";
 import { adminKnowledge, KNOWLEDGE_USAGE } from "./admin-knowledge";
 import { shareableReason } from "../shareable-error";
 import { configErrorAnswer, GatewayConfigError } from "../config-error";
-
-// Re-exported for back-compat: slash-command.ts imports the type and the tests
-// import the mention parsers; all three lived here before the domain split.
-export { extractUserId, extractChannelId, type RuntimeHealthSnapshot } from "./admin-shared";
-
 
 const SLACK_USER_ID_RE = /^[UW][A-Z0-9]{2,}$/;
 

@@ -1,9 +1,4 @@
-/**
- * Pure classifiers for the `:cr:` / `:a:` review-request surface. Each takes the
- * (bot-mention-stripped) message text and decides whether it is a particular
- * kind of review command. Extracted from review.ts to keep the coordinator lean;
- * re-exported from there for back-compat.
- */
+/** Classify review commands after the caller strips the bot mention. */
 import { parsePrRefs, type PrRef } from "../review/pr-ref";
 
 /** True when a message is a `:cr:` review request with at least one PR link. */

@@ -5,7 +5,18 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
-import { ReviewCoordinator, effectiveMraReviewStrategy, isReviewRequest, isRetryRequest, isRerunRequest, rerunPrRefs, isApproveRequest, isApproveConfirmationRequest, isReviewCommandMissingPr, canConfirmApproveFromReview, reviewResultText, mraFailureLogLine, protectionNotReadyMessage, type ReviewGateway } from "../src/gateway/slack/review";
+import { ReviewCoordinator, type ReviewGateway } from "../src/gateway/slack/review";
+import { effectiveMraReviewStrategy, protectionNotReadyMessage } from "../src/gateway/review/policy";
+import {
+  isReviewRequest,
+  isRetryRequest,
+  isRerunRequest,
+  rerunPrRefs,
+  isApproveRequest,
+  isApproveConfirmationRequest,
+  isReviewCommandMissingPr,
+} from "../src/gateway/slack/review-requests";
+import { canConfirmApproveFromReview, reviewResultText, mraFailureLogLine } from "../src/gateway/slack/review-messages";
 import { gatewayConfigPath, resolveReviewConfig, saveGatewayConfig } from "../src/gateway/config";
 import { ensureReviewWorkspaceMeta } from "../src/gateway/review/workspace";
 

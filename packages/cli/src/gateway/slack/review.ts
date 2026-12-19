@@ -25,63 +25,38 @@ import { localErrorText } from "../config-error";
 import { appendGatewayEvent } from "../events";
 import { parsePrRefs } from "../review/pr-ref";
 import {
-  resolveProjectByRemote as resolveProjectByRemoteImpl,
-  runMraReview as runMraReviewImpl,
-  resolveReviewPath as resolveReviewPathImpl,
-  runMraAnalyze as runMraAnalyzeImpl,
-  readMraPkbStatus as readMraPkbStatusImpl,
+  resolveProjectByRemote,
+  runMraReview,
+  resolveReviewPath,
+  runMraAnalyze,
+  readMraPkbStatus,
 } from "../../adapters/mra";
-import { runMraWhyCapture as runMraWhyCaptureImpl } from "../../adapters/mra-why-capture";
+import { runMraWhyCapture } from "../../adapters/mra-why-capture";
 import { effectiveMraReviewStrategy } from "../review/policy";
-export { effectiveMraReviewStrategy } from "../review/policy";
-// protectionNotReadyMessage moved to the leaf review/policy module so
-// review-approve-flow can import it without a runtime cycle back through here.
-// Re-exported so existing importers keep working unchanged.
-export { protectionNotReadyMessage } from "../review/policy";
 import {
-  resolveRepoSlug as resolveRepoSlugImpl,
-  repoVisibility as repoVisibilityImpl,
-  getAuthUser as getAuthUserImpl,
-  getPrHead as getPrHeadImpl,
-  listPrDiscussion as listPrDiscussionImpl,
-  approvalProtectionReady as approvalProtectionReadyImpl,
-  reviewGateStatus as reviewGateStatusImpl,
-  createPullRequestApproval as createPullRequestApprovalImpl,
-  hasPullRequestApproval as hasPullRequestApprovalImpl,
-  createPullRequestReview as createPullRequestReviewImpl,
-  findReviewByRunId as findReviewByRunIdImpl,
-  findMraReviewOnCommit as findMraReviewOnCommitImpl,
-  getPrDiffHunks as getPrDiffHunksImpl,
+  resolveRepoSlug,
+  repoVisibility,
+  getAuthUser,
+  getPrHead,
+  listPrDiscussion,
+  approvalProtectionReady,
+  reviewGateStatus,
+  createPullRequestApproval,
+  hasPullRequestApproval,
+  createPullRequestReview,
+  findReviewByRunId,
+  findMraReviewOnCommit,
+  getPrDiffHunks,
 } from "../../adapters/github";
 import {
-  prepareReviewClone as prepareReviewCloneImpl,
-  ensureReviewWorkspaceMeta as ensureReviewWorkspaceMetaImpl,
+  prepareReviewClone,
+  ensureReviewWorkspaceMeta,
 } from "../review/workspace";
 import { ApproveFlow } from "./review-approve-flow";
 import { ReviewRunner } from "./review-runner";
-// Pure request classifiers + result-text formatters live in sibling modules.
-// Imported for internal use, and re-exported so slack/index.ts and the review
-// tests keep importing them from "./review" unchanged.
 import { isReviewRequest, isApproveRequest, rerunPrRefs } from "./review-requests";
 import { threadReadFailedMessage } from "./review-messages";
 import { classifySlackError, describeFailure } from "../knowledge-threads/slack-api";
-export {
-  isReviewRequest,
-  isApproveRequest,
-  isApproveConfirmationRequest,
-  isReviewCommandMissingPr,
-  reviewCommandUsageText,
-  isRetryRequest,
-  isRerunRequest,
-  rerunPrRefs,
-} from "./review-requests";
-export {
-  type ReviewOutcome,
-  canConfirmApproveFromReview,
-  reviewResultText,
-  mraFailureLogLine,
-  threadReadFailedMessage,
-} from "./review-messages";
 
 /**
  * Outcome of reading one Slack message. `ok: true` with an undefined `text`
@@ -92,55 +67,33 @@ export type MessageTextRead =
   | { readonly ok: true; readonly text: string | undefined }
   | { readonly ok: false; readonly error: string };
 
-export interface ReviewGateway {
-  resolveProjectByRemote: typeof resolveProjectByRemoteImpl;
-  runMraReview: typeof runMraReviewImpl;
+export const realReviewGateway = {
+  resolveProjectByRemote,
+  runMraReview,
   /** Capture the history of a review's changed lines before the review (`review.history`). */
-  runMraWhyCapture: typeof runMraWhyCaptureImpl;
+  runMraWhyCapture,
   /** Who will post a review with this provider: PMK (`protocol`) or mra (`legacy`). */
-  resolveReviewPath: typeof resolveReviewPathImpl;
-  runMraAnalyze: typeof runMraAnalyzeImpl;
-  resolveRepoSlug: typeof resolveRepoSlugImpl;
-  repoVisibility: typeof repoVisibilityImpl;
-  getAuthUser: typeof getAuthUserImpl;
-  getPrHead: typeof getPrHeadImpl;
-  listPrDiscussion: typeof listPrDiscussionImpl;
-  approvalProtectionReady: typeof approvalProtectionReadyImpl;
-  reviewGateStatus: typeof reviewGateStatusImpl;
-  createPullRequestApproval: typeof createPullRequestApprovalImpl;
-  hasPullRequestApproval: typeof hasPullRequestApprovalImpl;
-  createPullRequestReview: typeof createPullRequestReviewImpl;
-  findReviewByRunId: typeof findReviewByRunIdImpl;
-  findMraReviewOnCommit: typeof findMraReviewOnCommitImpl;
-  getPrDiffHunks: typeof getPrDiffHunksImpl;
-  prepareReviewClone: typeof prepareReviewCloneImpl;
-  ensureReviewWorkspaceMeta: typeof ensureReviewWorkspaceMetaImpl;
-  readMraPkbStatus: typeof readMraPkbStatusImpl;
-}
-
-export const realReviewGateway: ReviewGateway = {
-  resolveProjectByRemote: resolveProjectByRemoteImpl,
-  runMraReview: runMraReviewImpl,
-  runMraWhyCapture: runMraWhyCaptureImpl,
-  resolveReviewPath: resolveReviewPathImpl,
-  runMraAnalyze: runMraAnalyzeImpl,
-  resolveRepoSlug: resolveRepoSlugImpl,
-  repoVisibility: repoVisibilityImpl,
-  getAuthUser: getAuthUserImpl,
-  getPrHead: getPrHeadImpl,
-  listPrDiscussion: listPrDiscussionImpl,
-  approvalProtectionReady: approvalProtectionReadyImpl,
-  reviewGateStatus: reviewGateStatusImpl,
-  createPullRequestApproval: createPullRequestApprovalImpl,
-  hasPullRequestApproval: hasPullRequestApprovalImpl,
-  createPullRequestReview: createPullRequestReviewImpl,
-  findReviewByRunId: findReviewByRunIdImpl,
-  findMraReviewOnCommit: findMraReviewOnCommitImpl,
-  getPrDiffHunks: getPrDiffHunksImpl,
-  prepareReviewClone: prepareReviewCloneImpl,
-  ensureReviewWorkspaceMeta: ensureReviewWorkspaceMetaImpl,
-  readMraPkbStatus: readMraPkbStatusImpl,
+  resolveReviewPath,
+  runMraAnalyze,
+  resolveRepoSlug,
+  repoVisibility,
+  getAuthUser,
+  getPrHead,
+  listPrDiscussion,
+  approvalProtectionReady,
+  reviewGateStatus,
+  createPullRequestApproval,
+  hasPullRequestApproval,
+  createPullRequestReview,
+  findReviewByRunId,
+  findMraReviewOnCommit,
+  getPrDiffHunks,
+  prepareReviewClone,
+  ensureReviewWorkspaceMeta,
+  readMraPkbStatus,
 };
+
+export type ReviewGateway = typeof realReviewGateway;
 
 export interface ReviewCoordinatorOptions {
   web: WebClient;
