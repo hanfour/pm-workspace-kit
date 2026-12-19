@@ -103,7 +103,12 @@ statechart Reopen.tla --config after.cfg --out /tmp/pmk-after
 
 [月帳本](../../packages/cli/src/gateway/audio/quota.ts) 在同一把月鎖內檢查與更新每日用量，並從每日用量推算月總額。[測試](../../packages/cli/test/audio-quota.test.ts) 涵蓋跨月退回、寫入中斷與兩個程序競爭最後一分鐘。這只能保證本機帳目一致，無法判斷程序中斷前外部服務是否完成轉錄。升級與復原請見[維運說明](../../apps/docs/i18n/zh-TW/docusaurus-plugin-content-docs/current/gateway/lifecycle.md)。
 
+## 已驗證的連續斷線計時
+
+[連線健康](../../packages/cli/src/gateway/socket-health.ts) 保留最新 SDK 狀態，並從啟動或最近一次離開 `connected` 時起計算連續未連線時間。只有恢復 `connected` 才結束這段計時。重複的 `connected` 事件不會縮短已累積的穩定時間。
+
+[Watchdog 測試](../../packages/cli/test/socket-watchdog.test.ts) 模擬第 1 秒斷線，之後每 30 秒檢查。第 30、60 秒仍在寬限期，第 90 秒已連續中斷 89 秒，觸發一次重連。第 91 秒恢復連線，第 120 秒不再重連。另有獨立的 pong 逾時判定。
+
 ## 尚待隔離驗證的風險
 
-- [連線健康](../../packages/cli/src/gateway/socket-health.ts) 切換不同非連線狀態會重設計時。應使用模擬時鐘檢查長時間交替時的重連決策。
 - [備份匯入](../../apps/desktop/src/renderer/src/chat/dialogs.tsx) 讀檔結束後才詢問是否取代資料。關閉對話框時仍在讀取的檔案可能稍後要求確認。

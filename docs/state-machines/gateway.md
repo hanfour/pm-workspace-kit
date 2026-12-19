@@ -10,7 +10,7 @@
 |顯式 [執行紀錄](../../packages/cli/src/gateway/service-control/run-state.ts)|啟動與就緒|無 → starting → ready → 清除|舊紀錄可能缺 release|判讀版本前需確認程序仍活著|
 |隱式 [心跳](../../packages/cli/src/gateway/heartbeat.ts)|定時寫入、重啟|更新 → 停寫 → 下次辨識離線與正常關閉標記|缺檔無前次時間，標記讀後消耗|程序存活與心跳時效分開|
 |顯式 [健康判定](../../packages/cli/src/gateway/health-verdict.ts)|讀取快照|fresh → aging → stale，更新可恢復|PID 死亡或過期為 down，老化為 degraded|無 socket 資料最多報 running|
-|顯式 [連線](../../packages/cli/src/gateway/socket-health.ts)|SDK 事件、pong 逾時|connecting / connected / reconnecting / disconnecting / disconnected|60 秒內至少 3 次逾時或單一非連線狀態超過 60 秒判異常|切換狀態會重計時，reset 只清 pong 證據|
+|顯式 [連線](../../packages/cli/src/gateway/socket-health.ts)|SDK 事件、pong 逾時|connecting / connected / reconnecting / disconnecting / disconnected|60 秒內至少 3 次 pong 逾時或連續未連線超過 60 秒判異常|只有進出 connected 才重新計時，reset 只清 pong 證據|
 |隱式 [重連](../../packages/cli/src/gateway/slack/socket-watchdog.ts)|定時評估|監看 → 強制重連 → 待評估 → 穩定|再異常累加失敗，達限封閉入口並退出|重連中不重入，持續穩定才清失敗數|
 |隱式 [上下線通知](../../packages/cli/src/gateway/slack/presence.ts)|啟停、離線恢復|決定略過或廣播 → 有限並行 → 收尾|個別 DM 失敗不阻塞其他收件者|快速重啟有抑制條件|
 |隱式 [防休眠](../../packages/cli/src/gateway/keep-awake.ts)|啟停|未啟動 → 子程序 → 已停止|異常結束記錄警告|僅 macOS 啟動|
