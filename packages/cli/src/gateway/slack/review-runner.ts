@@ -302,6 +302,8 @@ export class ReviewRunner {
       origin?: "cr" | "a";
       /** Set on the one automatic rerun after the PR moved mid-analysis. */
       headChangeRerun?: boolean;
+      /** Set on the one automatic rerun on the failover provider; a second one is never started. */
+      failoverRerun?: boolean;
     },
   ): Promise<void> {
     const { gateway, onLog } = this.deps;
@@ -445,9 +447,19 @@ export class ReviewRunner {
     const runClaimedAt = new Date().toISOString();
     const runStartedMs = Date.now();
     let retried = false;
+    // Set when this failure opened the breaker: the person's next trigger would
+    // run on the failover provider anyway, so the gateway starts it itself.
+    let rerunOnFailover = false;
     const fail = (failureClass: ReviewFailureClass, msg: string, failureCode?: MraFailureCode): Promise<void> => {
       const { reason, detail } = REVIEW_FAILURES[failureClass];
-      if (tracksCodex && failureCode === "provider_unavailable") this.providerBreaker.recordFailure();
+      if (tracksCodex && failureCode === "provider_unavailable") {
+        this.providerBreaker.recordFailure();
+        const next = this.providerBreaker.choose(ctx.review);
+        if (!ctx.failoverRerun && next !== providerMode) {
+          rerunOnFailover = true;
+          msg = `:warning: ${slug}#${ref.number} 的 review 因 codex 被限流而未完成，已自動改用 ${next} 重跑，不用再貼一次連結。`;
+        }
+      }
       return skip(reason, msg, {
         detail: failureCode ? `${detail} (${failureCode})` : detail,
         failureClass,
@@ -819,6 +831,12 @@ export class ReviewRunner {
           // a failure before its own error handling has nowhere else to go.
           void this.runOne(ref, { ...ctx, headChangeRerun: true, forceRerun: false }).catch((err) =>
             onLog(`review: rerun of ${slug}#${ref.number} for the new commit failed: ${(err as Error).message}`),
+          );
+        } else if (rerunOnFailover) {
+          // Same shape as the rerun above: its own claim, slot and workspace,
+          // and the provider is picked again before the claim.
+          void this.runOne(ref, { ...ctx, failoverRerun: true, forceRerun: false }).catch((err) =>
+            onLog(`review: failover rerun of ${slug}#${ref.number} failed: ${(err as Error).message}`),
           );
         } else this.announceFreeSlots();
       }
