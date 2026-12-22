@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.49.0] — 2026-12-22 — claude on the protocol path, approve gated off
+
 ### Added
 
 - **A claude review runs on the protocol path when the installed mra supports it.** The capability handshake now accepts `providers: ["codex", "claude"]` (it must list codex and only known names). On such an mra, `resolveReviewPath("claude")` returns `protocol`, so PMK posts the review with the pinned token and its run marker instead of mra posting it as the host's `gh` account, and a failed run no longer leaves a REVIEW_INCOMPLETE placeholder on the PR. An older mra lists codex alone and claude stays on the legacy path, so the failover keeps working. `fallback` and `dual` are unchanged. Needs the mra change that runs claude in the same isolation as codex (multi-repo-agent #112).
