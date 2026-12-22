@@ -337,11 +337,14 @@ export class ApproveFlow {
       // The MOST RECENT review.posted for this PR decides: a since-fixed PR
       // re-reviewed clean has a newer 0-blocker event and correctly falls through.
       const last = [...posted].reverse().find((e) => e.repo === slug && e.pr === ref.number) as
-        | { status?: string; blockerCount?: number } | undefined;
+        | { status?: string; blockerCount?: number; providerMode?: string } | undefined;
       if (last && ((last.blockerCount ?? 0) >= 1 || last.status === "CHANGES_REQUESTED")) {
         const n = last.blockerCount ?? 0;
         const count = n >= 1 ? `${n} 個 blocker` : "blocker";
         return `:information_source: ${slug}#${ref.number} 的 review 發現 ${count}（GitHub 已標記 CHANGES_REQUESTED），因此未提供 approve。請修正後重新 \`:cr:\` review。`;
+      }
+      if (last?.providerMode === "claude") {
+        return `:information_source: ${slug}#${ref.number} 最近一次 review 由 claude 審查，claude 的 review 不能用來 approve。要 approve 請在 codex 可用時重新 \`:cr:\` review。`;
       }
     }
     return generic;

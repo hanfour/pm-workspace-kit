@@ -34,6 +34,7 @@ function harness(
   codexResults: Array<typeof rateLimited | typeof posted>,
   failover: boolean | { afterFailures: number },
   claudeResult: typeof rateLimited | typeof posted = posted,
+  approvalEnabled = false,
 ) {
   const modes: Array<string | undefined> = [];
   const pathModes: Array<string | undefined> = [];
@@ -62,7 +63,7 @@ function harness(
     version: 1 as const, admins: ["U1"], blocklist: [], audience: {} as never,
     escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
     review: {
-      enabled: true, approval: { enabled: false }, providerMode: "codex",
+      enabled: true, approval: { enabled: approvalEnabled }, providerMode: "codex",
       ...(failover ? { providerFailover: { to: "claude", ...(typeof failover === "object" ? failover : {}) } } : {}),
     },
   } as never;
@@ -155,5 +156,42 @@ describe("the failed review that opens the breaker reruns itself on claude", () 
     await settle();
     // codex twice, claude twice (its own retry), and nothing after that.
     assert.deepEqual(modes, ["codex", "codex", "claude", "claude"]);
+  });
+});
+
+describe("a review that ran on claude says why it cannot be approved", () => {
+  const rootText = ":cr: https://github.com/acme/widgets/pull/1";
+  const allText = (web: FakeWebClient): string => slackText(web);
+
+  it("the result line says the claude review cannot be used to approve", async () => {
+    const { coordinator, modes, web } = harness([rateLimited], { afterFailures: 1 }, posted, true);
+    await coordinator.fromMessage(trigger(1));
+    await waitForCalls(modes, 3);
+    await settle();
+    const text = allText(web);
+    assert.ok(text.includes("這次由 claude 審查"), text);
+    assert.ok(text.includes("不能用來 approve"), text);
+    assert.ok(text.includes("codex 恢復後"), "a failed-over review says when approve works again");
+  });
+
+  it("replying approve names that reason, not 'run a review first'", async () => {
+    const { coordinator, modes, web } = harness([rateLimited], { afterFailures: 1 }, posted, true);
+    await coordinator.fromMessage(trigger(1));
+    await waitForCalls(modes, 3);
+    await settle();
+    web.conversationsHistoryResponse = { ok: true, messages: [{ text: rootText }] };
+    await coordinator.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });
+    const text = allText(web);
+    assert.ok(text.includes("claude 審查"), text);
+    assert.ok(!text.includes("請先完成"), "the review was just completed; do not tell them to run one");
+  });
+
+  it("a review that ran on codex does not carry the note", async () => {
+    const { coordinator, modes, web } = harness([posted], { afterFailures: 1 }, posted, true);
+    await coordinator.fromMessage(trigger(1));
+    await waitForCalls(modes, 1);
+    await settle();
+    assert.deepEqual(modes, ["codex"]);
+    assert.ok(!allText(web).includes("這次由 claude 審查"));
   });
 });
