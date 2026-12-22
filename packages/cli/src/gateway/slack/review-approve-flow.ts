@@ -343,7 +343,9 @@ export class ApproveFlow {
         const count = n >= 1 ? `${n} 個 blocker` : "blocker";
         return `:information_source: ${slug}#${ref.number} 的 review 發現 ${count}（GitHub 已標記 CHANGES_REQUESTED），因此未提供 approve。請修正後重新 \`:cr:\` review。`;
       }
-      if (last?.providerMode === "claude") {
+      // With the setting on, a protocol claude review can be approved, so a
+      // missing offer there is an expired or used one, not a refusal.
+      if (last?.providerMode === "claude" && !review.approval.allowClaudeProvider) {
         return `:information_source: ${slug}#${ref.number} 最近一次 review 由 claude 審查，claude 的 review 不能用來 approve。要 approve 請在 codex 可用時重新 \`:cr:\` review。`;
       }
     }

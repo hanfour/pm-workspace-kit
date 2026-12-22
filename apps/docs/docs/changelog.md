@@ -10,6 +10,11 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+### Added
+
+- **A claude review runs on the protocol path when the installed mra supports it.** The capability handshake now accepts `providers: ["codex", "claude"]` (it must list codex and only known names). On such an mra, `resolveReviewPath("claude")` returns `protocol`, so PMK posts the review with the pinned token and its run marker instead of mra posting it as the host's `gh` account, and a failed run no longer leaves a REVIEW_INCOMPLETE placeholder on the PR. An older mra lists codex alone and claude stays on the legacy path, so the failover keeps working. `fallback` and `dual` are unchanged. Needs the mra change that runs claude in the same isolation as codex (multi-repo-agent #112).
+- **`review.approval.allowClaudeProvider` (default `false`).** A protocol claude review carries the same artifact as a codex one, so without a gate it would have been offered for approve. The isolation says what the model could read, not how often it finds a real blocker, and that has not been measured. With the setting off, a clean claude review gets no approve offer and its result line says why; the note is chosen by path (legacy: no artifact; protocol: the setting is off). `pmk doctor` warns while it is on.
+
 ## [v0.48.2] — 2026-12-22 — A claude review says why it cannot be approved
 
 ### Fixed

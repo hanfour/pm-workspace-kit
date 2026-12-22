@@ -135,6 +135,14 @@ export interface ApprovalConfig {
    * `resolveReviewConfig` always fills this to a boolean (default false).
    */
   allowWhenNoReviewGate?: boolean;
+  /**
+   * Opt-in: let an approve rest on a review that ran on claude. Off by default
+   * even when mra runs claude on the protocol path with the same isolation as
+   * codex: the isolation says what the model could read, not how often it finds
+   * a real blocker, and that has not been measured. `resolveReviewConfig`
+   * always fills this to a boolean (default false).
+   */
+  allowClaudeProvider?: boolean;
 }
 
 /** Opt-in: send reviews to another provider while codex keeps failing. */
@@ -537,6 +545,8 @@ function normaliseReviewConfig(raw: unknown): Partial<ReviewConfig> | undefined 
       normalised.protectionExemptions = asProtectionExemptions(approval.protectionExemptions);
     if (typeof approval.allowWhenNoReviewGate === "boolean")
       normalised.allowWhenNoReviewGate = approval.allowWhenNoReviewGate;
+    if (typeof approval.allowClaudeProvider === "boolean")
+      normalised.allowClaudeProvider = approval.allowClaudeProvider;
     out.approval = normalised;
   }
   if (typeof o.allowPublicRepos === "boolean")
@@ -683,6 +693,7 @@ export function resolveReviewConfig(raw?: Partial<ReviewConfig>): ReviewConfig {
       allowWhenNoReviewGate: typeof raw?.approval?.allowWhenNoReviewGate === "boolean"
         ? raw.approval.allowWhenNoReviewGate
         : false,
+      allowClaudeProvider: raw?.approval?.allowClaudeProvider === true,
     },
     allowPublicRepos: raw?.allowPublicRepos ?? false,
     repoAllowlist: raw?.repoAllowlist,

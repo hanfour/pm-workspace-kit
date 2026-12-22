@@ -710,11 +710,26 @@ that fails is not rerun again. The count lives in memory, so
 a gateway restart clears it. Only `providerMode: "codex"` is affected, and the
 setting is read for each review.
 
-claude runs on mra's legacy path, which differs from the protocol path: mra posts
-the review itself as the host's `gh` account (without PMK's run marker), `:a:`
-approval cannot rest on it, and a run that fails leaves a neutral REVIEW_INCOMPLETE
-review on the PR. claude also needs a login mra can read: set
-`MRA_CLAUDE_CONFIG_DIR` in the gateway's environment to pin which one.
+claude needs a login mra can read: set `MRA_CLAUDE_CONFIG_DIR` in the gateway's
+environment to pin which one.
+
+Which path a claude review takes depends on the installed mra. An mra whose
+`integration describe` lists `claude` among its providers runs claude on the
+protocol path, in the same isolation as codex (an empty working directory, the
+sanitized snapshot as its only other tree, no project settings or MCP servers,
+read-only tools, the `sandbox-exec` profile, no GitHub token). PMK then posts the
+review with the pinned token and its run marker, and a run that fails posts
+nothing to the PR. An older mra lists codex alone, so claude stays on the legacy
+path: mra posts the review itself as the host's `gh` account (without PMK's run
+marker), and a run that fails leaves a neutral REVIEW_INCOMPLETE review on the PR.
+
+Neither path lets an approve rest on a claude review unless
+`review.approval.allowClaudeProvider` is `true` (default `false`). The isolation
+says what the model could read, not how often it finds a real blocker, and that
+has not been measured. With the setting off, a clean claude review says so in its
+result line, and replying `approve` names the same reason. On the legacy path
+approve stays impossible even with the setting on, because there is no artifact
+for it to rest on. `pmk doctor` warns while the setting is on.
 
 Admins can switch the provider from Slack DM without restarting the gateway:
 `/pmk admin review provider codex`, `/pmk admin review provider claude`,
