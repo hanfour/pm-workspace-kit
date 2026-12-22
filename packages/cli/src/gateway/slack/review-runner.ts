@@ -34,6 +34,7 @@ import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
   approveOfferNote,
+  claudeNoApproveNote,
   reviewInProgressMessage,
   postMayStillLandMessage,
   priorRunUnreadableMessage,
@@ -790,7 +791,10 @@ export class ReviewRunner {
       const resultText =
         reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
           !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
-        (offer ? approveOfferNote(offer) : "");
+        (offer ? approveOfferNote(offer) : "") +
+        (ctx.review.approval.enabled && providerMode === "claude" && (res.blockerCount ?? 0) === 0
+          ? claudeNoApproveNote(ctx.review.providerMode === "codex")
+          : "");
       await deliver(resultText);
     } catch (err) {
       if (posted) {

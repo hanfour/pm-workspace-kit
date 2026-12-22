@@ -58,6 +58,18 @@ export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
 }
 
 /**
+ * Why a clean review gets no approve offer when it ran on claude. A claude run
+ * takes the legacy path: mra posts it itself, with no protocol artifact for the
+ * approve step to rest on. `failedOver` is true when codex was the configured
+ * provider, so the note can say when approve works again.
+ */
+export function claudeNoApproveNote(failedOver: boolean): string {
+  return failedOver
+    ? "\n這次由 claude 審查（codex 被限流，已自動改用），claude 的 review 不能用來 approve；要 approve 請在 codex 恢復後重新 `:cr:`。"
+    : "\n這次由 claude 審查，claude 的 review 不能用來 approve。";
+}
+
+/**
  * Result line for a plain `:cr:` review. It never claims GitHub approval.
  *
  * `protectionExempted` is a CONFIG fact (the repo is on the exemption list),
