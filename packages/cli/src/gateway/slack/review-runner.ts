@@ -12,6 +12,7 @@
  * the bracket is NOT split — it moved whole, and the state it owns
  * (`inFlight`) moved with it.
  */
+import { ProviderBreaker } from "./provider-breaker";
 import { randomUUID } from "node:crypto";
 import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
@@ -121,6 +122,7 @@ export class ReviewRunner {
   private readonly inFlight = new Set<InFlightReview>();
   /** Each claimed run, settled once its finally has run (child closed, claim released or finalized). */
   private readonly runs = new Set<Promise<void>>();
+  private readonly providerBreaker = new ProviderBreaker();
   /** Set when the gateway starts to exit: no new review may claim from then on. */
   private admissionClosed = false;
 
@@ -306,7 +308,15 @@ export class ReviewRunner {
     // The configured review strategy for the selected provider; mra is
     // responsible for rejecting unsupported provider+strategy pairs explicitly.
     // The progress-bar pacing MUST match the strategy actually run.
-    const strategy = effectiveMraReviewStrategy(ctx.review.strategy, ctx.review.providerMode, false);
+    // The provider is chosen before anything is claimed: the review path
+    // (protocol or legacy) and who posts follow from it and cannot change
+    // mid-run. A failed-over run is not counted against codex either way.
+    const providerMode = this.providerBreaker.choose(ctx.review);
+    const tracksCodex = providerMode === "codex";
+    if (providerMode !== ctx.review.providerMode) {
+      onLog(`review ${ref.owner}/${ref.repo}#${ref.number}: codex keeps failing, running on ${providerMode} (providerFailover)`);
+    }
+    const strategy = effectiveMraReviewStrategy(ctx.review.strategy, providerMode, false);
     const slugDisplay = `${ref.owner}/${ref.repo}`;
 
     let progress: ReviewProgress | undefined = undefined;
@@ -353,7 +363,7 @@ export class ReviewRunner {
       return;
     }
     const { project, slug, head } = target;
-    const reviewPath = gateway.resolveReviewPath(ctx.review.providerMode);
+    const reviewPath = gateway.resolveReviewPath(providerMode);
     // The account the review will be posted as. Protocol: PMK posts with the
     // pinned token. Legacy: mra posts as the host's ambient account, with
     // GH_TOKEN stripped. Read before the claim, like the target: the
@@ -437,6 +447,7 @@ export class ReviewRunner {
     let retried = false;
     const fail = (failureClass: ReviewFailureClass, msg: string, failureCode?: MraFailureCode): Promise<void> => {
       const { reason, detail } = REVIEW_FAILURES[failureClass];
+      if (tracksCodex && failureCode === "provider_unavailable") this.providerBreaker.recordFailure();
       return skip(reason, msg, {
         detail: failureCode ? `${detail} (${failureCode})` : detail,
         failureClass,
@@ -552,7 +563,7 @@ export class ReviewRunner {
       // + the honest verdict cover it). One-time ~few-min cost the first time a
       // repo is reviewed (or after it goes stale).
       const mainClone = `${ctx.workspace}/${project}`;
-      const pkb = ctx.review.providerMode === "claude"
+      const pkb = providerMode === "claude"
         ? await gateway.readMraPkbStatus({ project, cwd: ctx.workspace, token: ctx.token })
         : undefined;
       if (pkbNeedsBuild(pkb)) {
@@ -631,7 +642,7 @@ export class ReviewRunner {
         project,
         pr: ref.number,
         strategy,
-        providerMode: ctx.review.providerMode,
+        providerMode,
         path: reviewPath,
         head,
         baseRef: prep.baseRef,
@@ -720,6 +731,7 @@ export class ReviewRunner {
       }
 
       posted = true;
+      if (tracksCodex) this.providerBreaker.recordSuccess();
       // Recorded before any local bookkeeping: whatever fails below, the post
       // itself is a fact and belongs in the log.
       appendGatewayEvent({
@@ -731,7 +743,7 @@ export class ReviewRunner {
         commentCount: res.commentCount ?? 0,
         blockerCount: res.blockerCount,
         intent: "review",
-        providerMode: ctx.review.providerMode,
+        providerMode,
         strategy,
         headSha: head.sha,
         forced: forceRerun,
