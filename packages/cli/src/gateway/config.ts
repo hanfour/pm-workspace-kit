@@ -137,6 +137,18 @@ export interface ApprovalConfig {
   allowWhenNoReviewGate?: boolean;
 }
 
+/** Opt-in: send reviews to another provider while codex keeps failing. */
+export interface ProviderFailover {
+  to: "claude";
+  /** Consecutive codex `provider_unavailable` failures that open the breaker. */
+  afterFailures: number;
+  /** How long after the last failure new reviews stay on `to`. */
+  windowMinutes: number;
+}
+
+const DEFAULT_FAILOVER_AFTER_FAILURES = 2;
+const DEFAULT_FAILOVER_WINDOW_MINUTES = 30;
+
 export interface ReviewConfig {
   enabled: boolean;
   approval: ApprovalConfig;
@@ -171,6 +183,13 @@ export interface ReviewConfig {
    * protocol review. Off when absent.
    */
   history: boolean;
+  /**
+   * Opt-in. While codex keeps ending in `provider_unavailable` (a rate limit),
+   * new reviews go to claude instead. Off when absent. claude runs on mra's
+   * legacy path: no PMK run marker, no `:a:` approval evidence, and a failed
+   * run leaves a placeholder review on the PR.
+   */
+  providerFailover?: ProviderFailover;
 }
 
 export interface GatewayConfig {
@@ -459,6 +478,22 @@ function normaliseRawConfig(raw: unknown): RawGatewayConfig {
   };
 }
 
+function positiveInt(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : fallback;
+}
+
+/** `review.providerFailover`: only a claude target is valid; numbers that cannot work take the defaults. */
+function asProviderFailover(raw: unknown): ProviderFailover | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  if (o.to !== "claude") return undefined;
+  return {
+    to: "claude",
+    afterFailures: positiveInt(o.afterFailures, DEFAULT_FAILOVER_AFTER_FAILURES),
+    windowMinutes: positiveInt(o.windowMinutes, DEFAULT_FAILOVER_WINDOW_MINUTES),
+  };
+}
+
 /**
  * Keep only well-formed exemptions. A dropped entry fails safe: no exemption
  * means the branch-protection preflight is enforced and the approve is
@@ -519,6 +554,8 @@ function normaliseReviewConfig(raw: unknown): Partial<ReviewConfig> | undefined 
   if (typeof o.expectedGhUser === "string")
     out.expectedGhUser = o.expectedGhUser;
   if (typeof o.history === "boolean") out.history = o.history;
+  const failover = asProviderFailover(o.providerFailover);
+  if (failover) out.providerFailover = failover;
   const ghToken = secretField(o.ghToken, "review.ghToken");
   if (ghToken !== undefined) out.ghToken = ghToken;
   return out;
@@ -660,6 +697,7 @@ export function resolveReviewConfig(raw?: Partial<ReviewConfig>): ReviewConfig {
     expectedGhUser: raw?.expectedGhUser,
     ghToken: raw?.ghToken,
     history: raw?.history === true,
+    providerFailover: asProviderFailover(raw?.providerFailover),
   };
 }
 

@@ -673,7 +673,8 @@ The `review` config block (all optional, safe-by-default):
     "maxConcurrent": 2,
     "maxConcurrentPerUser": 1,
     "ghToken": "",             // pinned review token (falls back to github.token)
-    "history": false           // review with the history of the changed lines
+    "history": false,          // review with the history of the changed lines
+    "providerFailover": { "to": "claude", "afterFailures": 2, "windowMinutes": 30 } // optional, off when absent
   }
 }
 ```
@@ -694,6 +695,22 @@ when the gateway's own environment sets it. The setting is read for each review,
 so no restart is needed. A history capture adds `history: {captured, prs, stopped, ms}`
 or `history: "failed"` to that review's `review.posted` or `review.skipped`
 event; `durationMs` stays the review's own time.
+
+With `providerFailover` set, new reviews run on claude while codex keeps being
+rate-limited. A codex review that ends in `provider_unavailable` after its retry
+counts as one failure. After `afterFailures` (default 2) in a row, the last one
+within `windowMinutes` (default 30), the next review starts on claude. Once the
+window has passed, the next review goes to codex as a probe: a posted review
+closes the breaker, another failure opens it again at once. The review that hits
+the limit still fails; only the ones after it move. The count lives in memory, so
+a gateway restart clears it. Only `providerMode: "codex"` is affected, and the
+setting is read for each review.
+
+claude runs on mra's legacy path, which differs from the protocol path: mra posts
+the review itself as the host's `gh` account (without PMK's run marker), `:a:`
+approval cannot rest on it, and a run that fails leaves a neutral REVIEW_INCOMPLETE
+review on the PR. claude also needs a login mra can read: set
+`MRA_CLAUDE_CONFIG_DIR` in the gateway's environment to pin which one.
 
 Admins can switch the provider from Slack DM without restarting the gateway:
 `/pmk admin review provider codex`, `/pmk admin review provider claude`,
