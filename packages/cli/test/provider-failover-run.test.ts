@@ -30,7 +30,11 @@ const rateLimited = { ok: false, incomplete: true, failureCode: "provider_unavai
 const posted = { ok: true, status: "COMMENTED", commentCount: 0, stdout: "", stderr: "" };
 
 /** codex answers from `codexResults` in turn (one entry per attempt); claude always posts. */
-function harness(codexResults: Array<typeof rateLimited | typeof posted>, failover: boolean) {
+function harness(
+  codexResults: Array<typeof rateLimited | typeof posted>,
+  failover: boolean | { afterFailures: number },
+  claudeResult: typeof rateLimited | typeof posted = posted,
+) {
   const modes: Array<string | undefined> = [];
   const pathModes: Array<string | undefined> = [];
   let i = 0;
@@ -49,7 +53,7 @@ function harness(codexResults: Array<typeof rateLimited | typeof posted>, failov
     runMraWhyCapture: async () => ({ ok: true, captured: 0, prs: 0, stopped: null, ms: 1 }),
     runMraReview: async (args: ReviewArgs) => {
       modes.push(args.providerMode);
-      return args.providerMode === "claude" ? posted : codexResults[Math.min(i++, codexResults.length - 1)];
+      return args.providerMode === "claude" ? claudeResult : codexResults[Math.min(i++, codexResults.length - 1)];
     },
     runMraAnalyze: async () => ({ ok: true, stdout: "", stderr: "" }),
     readMraPkbStatus: async () => ({ state: "fresh", reason: "r" }),
@@ -59,14 +63,15 @@ function harness(codexResults: Array<typeof rateLimited | typeof posted>, failov
     escalation: {} as never, slack: {}, mraWorkspace: path.join(tmp, "ws"),
     review: {
       enabled: true, approval: { enabled: false }, providerMode: "codex",
-      ...(failover ? { providerFailover: { to: "claude" } } : {}),
+      ...(failover ? { providerFailover: { to: "claude", ...(typeof failover === "object" ? failover : {}) } } : {}),
     },
   } as never;
   const logs: string[] = [];
+  const web = new FakeWebClient();
   const coordinator = new ReviewCoordinator({
-    web: new FakeWebClient() as never, config, onLog: (m) => logs.push(m), gateway, sleep: async () => {},
+    web: web as never, config, onLog: (m) => logs.push(m), gateway, sleep: async () => {},
   });
-  return { coordinator, modes, pathModes, logs };
+  return { coordinator, modes, pathModes, logs, web };
 }
 
 /** The provider each run started on: its first mra call. */
@@ -76,14 +81,17 @@ const firstModeOfRun = (modes: Array<string | undefined>, attemptsPerRun: number
 };
 
 describe("review.providerFailover in a run", () => {
-  it("moves the next review to claude on the legacy path after two rate-limited codex reviews", async () => {
+  it("moves new reviews to claude on the legacy path once the breaker has opened", async () => {
     const { coordinator, modes, pathModes, logs } = harness([rateLimited], true);
     await coordinator.fromMessage(trigger(1));
     await coordinator.fromMessage(trigger(2));
+    // The second failure opens the breaker, so the gateway reruns #2 on claude by itself.
+    await waitForCalls(modes, 5);
     await coordinator.fromMessage(trigger(3));
-    // Runs 1 and 2 each try codex twice (the retry); run 3 goes straight to claude.
-    assert.deepEqual(modes, ["codex", "codex", "codex", "codex", "claude"]);
-    assert.deepEqual(pathModes, ["codex", "codex", "claude"], "the path is chosen from the provider, before the claim");
+    await waitForCalls(modes, 6);
+    // #1 and #2 try codex twice each (the retry); the rerun of #2 and #3 go straight to claude.
+    assert.deepEqual(modes, ["codex", "codex", "codex", "codex", "claude", "claude"]);
+    assert.deepEqual(pathModes, ["codex", "codex", "claude", "claude"], "the path is chosen from the provider, before the claim");
     assert.ok(logs.some((l) => l.includes("providerFailover")), logs.join("\n"));
   });
 
@@ -98,5 +106,54 @@ describe("review.providerFailover in a run", () => {
     const { coordinator, modes } = harness([rateLimited, rateLimited, posted, rateLimited, rateLimited, rateLimited], true);
     for (const pr of [1, 2, 3, 4]) await coordinator.fromMessage(trigger(pr));
     assert.deepEqual(firstModeOfRun(modes, [2, 1, 2, 2]), ["codex", "codex", "codex", "codex"]);
+  });
+});
+
+/** The automatic rerun is detached from the trigger; wait until it has made `n` mra calls. */
+async function waitForCalls(modes: unknown[], n: number): Promise<void> {
+  for (let waited = 0; modes.length < n && waited < 3000; waited += 20) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const settle = () => new Promise((r) => setTimeout(r, 200));
+const slackText = (web: FakeWebClient): string =>
+  [...web.posted.map((p) => p.text ?? ""), ...web.updated.map((u) => u.text ?? "")].join("\n");
+
+describe("the failed review that opens the breaker reruns itself on claude", () => {
+  it("reruns once on claude and tells the thread, instead of asking for a retry", async () => {
+    const { coordinator, modes, pathModes, web } = harness([rateLimited], { afterFailures: 1 });
+    await coordinator.fromMessage(trigger(1));
+    await waitForCalls(modes, 3);
+    await settle();
+    // codex twice (the retry), then one run on claude, started by the gateway.
+    assert.deepEqual(modes, ["codex", "codex", "claude"]);
+    assert.deepEqual(pathModes, ["codex", "claude"], "the rerun picks its own path before its own claim");
+    const text = slackText(web);
+    assert.ok(text.includes("已自動改用 claude 重跑"), text);
+    assert.ok(!text.includes("請重試"), "no retry is asked of the person when the gateway is already retrying");
+  });
+
+  it("does not rerun while the breaker is still closed", async () => {
+    const { coordinator, modes, web } = harness([rateLimited], { afterFailures: 2 });
+    await coordinator.fromMessage(trigger(1));
+    await settle();
+    assert.deepEqual(modes, ["codex", "codex"]);
+    assert.ok(!slackText(web).includes("自動改用 claude"));
+  });
+
+  it("does not rerun without providerFailover", async () => {
+    const { coordinator, modes } = harness([rateLimited], false);
+    await coordinator.fromMessage(trigger(1));
+    await settle();
+    assert.deepEqual(modes, ["codex", "codex"]);
+  });
+
+  it("reruns only once: a claude run that fails is not run again", async () => {
+    const { coordinator, modes } = harness([rateLimited], { afterFailures: 1 }, rateLimited);
+    await coordinator.fromMessage(trigger(1));
+    await waitForCalls(modes, 4);
+    await settle();
+    // codex twice, claude twice (its own retry), and nothing after that.
+    assert.deepEqual(modes, ["codex", "codex", "claude", "claude"]);
   });
 });

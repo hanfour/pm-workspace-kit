@@ -702,7 +702,11 @@ counts as one failure. After `afterFailures` (default 2) in a row, the last one
 within `windowMinutes` (default 30), the next review starts on claude. Once the
 window has passed, the next review goes to codex as a probe: a posted review
 closes the breaker, another failure opens it again at once. The review that hits
-the limit still fails; only the ones after it move. The count lives in memory, so
+the limit still fails; only the ones after it move. When that failure is the one
+that opens the breaker, the gateway reruns the same PR once on claude by itself and
+tells the thread ("已自動改用 claude 重跑"), so nobody has to post the link again.
+That rerun is a run of its own (its own claim, slot and path), and a claude run
+that fails is not rerun again. The count lives in memory, so
 a gateway restart clears it. Only `providerMode: "codex"` is affected, and the
 setting is read for each review.
 
