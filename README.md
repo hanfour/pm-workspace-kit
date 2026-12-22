@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE) [![Docs](https://img.shields.io/badge/docs-live-blue)](https://hanfour.github.io/pm-workspace-kit/) [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](#prerequisites)
 
-## Current capabilities (v0.48.1)
+## Current capabilities (v0.48.2)
 
 - **Slack conversation continuity:** each free-chat thread has a persistent journal and a bounded task card for its original goal, corrections, constraints and unknowns. Replies and code investigations share that context.
 - **Answer verification:** generated answers are checked against available evidence. Missing or failed required code acquisition produces an unavailable response; earlier summaries do not establish a new verified conclusion.
@@ -216,7 +216,7 @@ Restart behavior and conversation-data recovery need separate attention. Review 
 
 ## Release history
 
-The current workspace package version is **v0.48.1**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
+The current workspace package version is **v0.48.2**. The [changelog](./apps/docs/docs/changelog.md) records the release history, including earlier gateway, knowledge-loop, attachment, review and audio work. Local host deployment SHAs and validation records are not GitHub release tags or universal end-to-end pass rates.
 
 ## Design principles
 
