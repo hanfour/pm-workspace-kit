@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.48.0] — 2026-12-22 — Optional failover to claude while codex is rate-limited
+
 ### Added
 
 - **`review.providerFailover` moves reviews to claude while codex is rate-limited.** Off when absent. A codex review that ends in `provider_unavailable` after its retry counts as a failure; after `afterFailures` (default 2) in a row, the last within `windowMinutes` (default 30), new reviews start on claude. Once the window has passed the next review goes to codex as a probe. The provider is chosen before the run is claimed, because the review path (protocol or legacy) and who posts follow from it and cannot change mid-run. The review that hits the limit still fails. claude runs on the legacy path: no PMK run marker, no `:a:` approval, and a failed run leaves a placeholder review on the PR. See [the review config](./gateway/onboarding).
