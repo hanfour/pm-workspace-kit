@@ -58,12 +58,18 @@ export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
 }
 
 /**
- * Why a clean review gets no approve offer when it ran on claude. A claude run
- * takes the legacy path: mra posts it itself, with no protocol artifact for the
- * approve step to rest on. `failedOver` is true when codex was the configured
- * provider, so the note can say when approve works again.
+ * Why a clean review that ran on claude gets no approve offer. `legacy`: mra
+ * posted it itself, so there is no protocol artifact for approve to rest on.
+ * `policy`: it ran on the protocol path, but `review.approval.allowClaudeProvider`
+ * is off. `failedOver` is true when codex was the configured provider, so the
+ * note can say when approve works again.
  */
-export function claudeNoApproveNote(failedOver: boolean): string {
+export function claudeNoApproveNote(failedOver: boolean, reason: "legacy" | "policy" = "legacy"): string {
+  if (reason === "policy") {
+    return failedOver
+      ? "\n這次由 claude 審查（codex 被限流，已自動改用），預設不用 claude 的 review 來 approve（`review.approval.allowClaudeProvider` 未開啟）；要 approve 請在 codex 恢復後重新 `:cr:`。"
+      : "\n這次由 claude 審查，預設不用 claude 的 review 來 approve（`review.approval.allowClaudeProvider` 未開啟）。";
+  }
   return failedOver
     ? "\n這次由 claude 審查（codex 被限流，已自動改用），claude 的 review 不能用來 approve；要 approve 請在 codex 恢復後重新 `:cr:`。"
     : "\n這次由 claude 審查，claude 的 review 不能用來 approve。";

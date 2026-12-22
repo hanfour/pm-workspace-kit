@@ -78,6 +78,12 @@ export const reviewDoctorCheck: DoctorCheck = async (
     );
   }
 
+  if (review.approval.allowClaudeProvider) {
+    warnings.push(
+      "allowClaudeProvider=on — an approve may rest on a review that ran on claude (its isolation matches codex's on a protocol-capable mra; its blocker accuracy is not measured)",
+    );
+  }
+
   const detail = `mra=${mraPresent ? "found" : "missing"}; protocol=${protocol ? "v1" : "legacy/unavailable"}; gh=${ghPresent ? "found" : "missing"}; provider=${review.providerMode}; strategy=${review.strategy}; approval=${review.approval.enabled ? "enabled" : "disabled"}; exemptions=${exemptions.length}; allowWhenNoReviewGate=${review.approval.allowWhenNoReviewGate ? "on" : "off"}`;
   const severity = problems.length ? "fail" : warnings.length ? "warn" : "pass";
   // Problems and warnings both render. A standing protection exemption (or a

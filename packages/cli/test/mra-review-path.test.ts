@@ -8,10 +8,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { resolveReviewPath, runMraReview } from "../src/adapters/mra";
 
-const CAPABILITIES = JSON.stringify({
+const capabilities = (providers: string[]): string => JSON.stringify({
   protocolVersion: "1.0",
   capabilities: { analysisOnly: true, shaBinding: true, sanitizedContext: true, blockerUnion: true, resultArtifact: true },
-  providers: ["codex"],
+  providers,
 });
 
 describe("the review path", () => {
@@ -20,10 +20,10 @@ describe("the review path", () => {
   let oldPath: string | undefined;
 
   /** A fake mra that records each command it is asked to run. */
-  function installMra(offersProtocol: boolean): void {
+  function installMra(offersProtocol: boolean, providers: string[] = ["codex"]): void {
     const bin = path.join(tmp, "bin");
     fs.mkdirSync(bin, { recursive: true });
-    const describe = offersProtocol ? `printf '%s' '${CAPABILITIES}'; exit 0` : "exit 1";
+    const describe = offersProtocol ? `printf '%s' '${capabilities(providers)}'; exit 0` : "exit 1";
     fs.writeFileSync(
       path.join(bin, "mra"),
       `#!/bin/sh\necho "$1 $2" >> "${log}"\nif [ "$1" = integration ] && [ "$2" = describe ]; then ${describe}; fi\nif [ "$1" = --help ]; then echo "--provider"; fi\nexit 0\n`,
@@ -49,6 +49,26 @@ describe("the review path", () => {
     assert.equal(resolveReviewPath("codex"), "protocol");
     assert.equal(resolveReviewPath(undefined), "protocol");
     assert.equal(resolveReviewPath("claude"), "legacy");
+  });
+
+  it("is protocol for claude only when the installed mra lists claude", () => {
+    installMra(true, ["codex", "claude"]);
+    assert.equal(resolveReviewPath("claude"), "protocol");
+    assert.equal(resolveReviewPath("codex"), "protocol");
+  });
+
+  it("fallback and dual stay legacy even when mra lists claude", () => {
+    installMra(true, ["codex", "claude"]);
+    assert.equal(resolveReviewPath("fallback"), "legacy");
+    assert.equal(resolveReviewPath("dual"), "legacy");
+  });
+
+  it("refuses a capability list that omits codex or names a provider it does not know", () => {
+    installMra(true, ["claude"]);
+    assert.equal(resolveReviewPath("claude"), "legacy");
+    assert.equal(resolveReviewPath("codex"), "legacy");
+    installMra(true, ["codex", "gemini"]);
+    assert.equal(resolveReviewPath("codex"), "legacy");
   });
 
   it("is legacy when the installed mra does not offer the protocol", () => {

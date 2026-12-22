@@ -775,7 +775,11 @@ export class ReviewRunner {
       // What the thread can actually accept, so the result line below never
       // invites an `approve` reply that would be refused.
       let offer: SaveOfferResult | undefined;
-      if (ctx.review.approval.enabled && canConfirmApproveFromReview(res)) {
+      // A claude review is not offered for approve unless the operator opted in,
+      // whatever path it ran on: its isolation is checked, its judgement is not.
+      const claudeApprovalOff = providerMode === "claude" && !ctx.review.approval.allowClaudeProvider;
+      const approvalOn = ctx.review.approval.enabled && !claudeApprovalOff;
+      if (approvalOn && canConfirmApproveFromReview(res)) {
         offer = saveApprovalOffer(ctx.channelId, ctx.threadTs, {
           owner: slugOwner,
           repo: slugRepo,
@@ -789,11 +793,11 @@ export class ReviewRunner {
       }
       const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
       const resultText =
-        reviewResultText(slug, ref, res, ctx.review.approval.enabled && offerUsable,
+        reviewResultText(slug, ref, res, approvalOn && offerUsable,
           !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
         (offer ? approveOfferNote(offer) : "") +
-        (ctx.review.approval.enabled && providerMode === "claude" && (res.blockerCount ?? 0) === 0
-          ? claudeNoApproveNote(ctx.review.providerMode === "codex")
+        (ctx.review.approval.enabled && providerMode === "claude" && !offer && (res.blockerCount ?? 0) === 0
+          ? claudeNoApproveNote(ctx.review.providerMode === "codex", reviewPath === "legacy" ? "legacy" : "policy")
           : "");
       await deliver(resultText);
     } catch (err) {

@@ -78,6 +78,17 @@ const WORKSPACE_MARKER_FALLBACKS = [
 
 const reviewProviderCapability = new Map<string, boolean>();
 
+export type ProtocolProvider = "codex" | "claude";
+const PROTOCOL_PROVIDERS: ReadonlySet<string> = new Set<ProtocolProvider>(["codex", "claude"]);
+
+/** `providers` from `mra integration describe`: known names only, and codex among them. */
+function parseProtocolProviders(raw: unknown): ProtocolProvider[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!raw.every((p) => typeof p === "string" && PROTOCOL_PROVIDERS.has(p))) return undefined;
+  const providers = [...new Set(raw as ProtocolProvider[])];
+  return providers.includes("codex") ? providers : undefined;
+}
+
 export interface MraIntegrationCapabilities {
   protocolVersion: "1.0";
   capabilities: {
@@ -87,7 +98,8 @@ export interface MraIntegrationCapabilities {
     blockerUnion: true;
     resultArtifact: true;
   };
-  providers: ["codex"];
+  /** Providers whose protocol run is held to the sanitized snapshot. Always lists codex. */
+  providers: ProtocolProvider[];
   /** Absent on an mra that states no bound, or states one that cannot be used. */
   limits?: { reviewMaxRunSeconds: number };
 }
@@ -152,12 +164,12 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
     const c = parsed.capabilities;
     if (parsed.protocolVersion === "1.0" && c?.analysisOnly === true && c.shaBinding === true &&
         c.sanitizedContext === true && c.blockerUnion === true && c.resultArtifact === true &&
-        Array.isArray(parsed.providers) && parsed.providers.length === 1 && parsed.providers[0] === "codex") {
+        parseProtocolProviders(parsed.providers)) {
       const reviewMaxRunSeconds = parseReviewMaxRunSeconds(parsed.limits);
       value = {
         protocolVersion: parsed.protocolVersion,
         capabilities: c,
-        providers: ["codex"],
+        providers: parseProtocolProviders(parsed.providers)!,
         ...(reviewMaxRunSeconds === undefined ? {} : { limits: { reviewMaxRunSeconds } }),
       };
     }
@@ -167,7 +179,14 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
 }
 
 function protocolCapabilities(binary: string, providerMode: ReviewProviderMode | undefined): MraIntegrationCapabilities | undefined {
-  return providerMode === "codex" || providerMode === undefined ? mraIntegrationCapabilities(binary) : undefined;
+  if (providerMode === "codex" || providerMode === undefined) return mraIntegrationCapabilities(binary);
+  // claude takes the protocol only on an mra that says it runs claude in the
+  // same isolation; an older mra lists codex alone and claude stays legacy.
+  if (providerMode === "claude") {
+    const caps = mraIntegrationCapabilities(binary);
+    return caps?.providers.includes("claude") ? caps : undefined;
+  }
+  return undefined;
 }
 
 /** Which path a review with this provider takes on the installed mra. */
