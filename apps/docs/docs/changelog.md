@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.48.2] — 2026-12-22 — A claude review says why it cannot be approved
+
 ### Fixed
 
 - **A review that ran on claude now says why it cannot be approved.** A claude run takes the legacy path, which has no protocol artifact for `approve` to rest on, so no approve offer is made. The result line only said "未執行 GitHub approve", and replying `approve` got "請先完成 `:cr:` review" right after a review had finished (erp#5105, 2026-12-22). The result line now says the review ran on claude and cannot be used to approve, and when codex was the configured provider it says to re-run `:cr:` once codex is back. The refusal to `approve` names the same reason. Reviews that ran on codex are unchanged.
