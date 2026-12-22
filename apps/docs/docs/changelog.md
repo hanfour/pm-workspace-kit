@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.48.1] — 2026-12-22 — A rate-limited review reruns itself on claude
+
 ### Changed
 
 - **A review whose failure opens the `providerFailover` breaker reruns itself once on claude.** Before, the person had to post the PR link again, and that second trigger was certain to run on claude anyway. The thread now says the rerun has started instead of asking for a retry. It follows the existing automatic rerun after a head change: its own claim, slot and workspace, and the provider is chosen again before the claim. A rerun that fails is not rerun again, and nothing changes while the breaker is closed or `providerFailover` is not set.
