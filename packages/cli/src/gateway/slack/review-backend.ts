@@ -33,6 +33,13 @@ import { FINDING_LABEL_LEGEND, formatFindingBody } from "../../adapters/mra-revi
 /** Backoff before a single transient-failure retry of the mra review call. */
 export const MRA_RETRY_BACKOFF_MS = 4000;
 
+/**
+ * Backoff when mra reports `provider_unavailable` (codex out of its own retries
+ * on a 429 or 5xx). 4s is shorter than a rate-limit window, so the second
+ * attempt failed the same way on 12/21-12/22 (7 of 7 runs).
+ */
+export const MRA_PROVIDER_BACKOFF_MS = 60_000;
+
 /** Argument shape of the mra review adapter, kept in sync via its own type. */
 type MraReviewArgs = Parameters<typeof runMraReviewImpl>[0];
 
@@ -149,10 +156,11 @@ export async function runMraReviewWithRetry(
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
       : `失敗 — ${mraFailureLogLine(res)}`;
+    const backoffMs = res.failureCode === "provider_unavailable" ? MRA_PROVIDER_BACKOFF_MS : MRA_RETRY_BACKOFF_MS;
     opts.onLog(
-      `mra ${opts.label} 第一次${why}，${MRA_RETRY_BACKOFF_MS / 1000}s 後重試一次`,
+      `mra ${opts.label} 第一次${why}，${backoffMs / 1000}s 後重試一次`,
     );
-    await opts.backoff(MRA_RETRY_BACKOFF_MS, opts.signal);
+    await opts.backoff(backoffMs, opts.signal);
     if (!opts.signal.aborted && opts.mayRetry && !(await opts.mayRetry())) {
       opts.onLog(`mra ${opts.label} 不重試：GitHub 上可能已有這次的 review，或無法確認`);
     } else if (!opts.signal.aborted) {

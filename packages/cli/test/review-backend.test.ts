@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildReviewMraArgs,
   runMraReviewWithRetry,
+  MRA_RETRY_BACKOFF_MS,
+  MRA_PROVIDER_BACKOFF_MS,
   postProtocolV1Review,
   reviewRanOutOfTime,
 } from "../src/gateway/slack/review-backend";
@@ -114,6 +116,29 @@ describe("runMraReviewWithRetry", () => {
     const { retried } = await runMraReviewWithRetry(gateway, {} as never, retryOpts(abortedSignal));
     assert.equal(calls.length, 1);
     assert.equal(retried, false);
+  });
+});
+
+describe("runMraReviewWithRetry backoff by failure code", () => {
+  const waits = async (first: Partial<MraReviewResult>) => {
+    const seen: number[] = [];
+    let i = 0;
+    const results = [failRes(first), okRes()];
+    await runMraReviewWithRetry(
+      { runMraReview: async () => results[Math.min(i++, 1)] },
+      {} as never,
+      { ...retryOpts(liveSignal), backoff: async (ms: number) => { seen.push(ms); } },
+    );
+    return seen;
+  };
+
+  it("waits a minute after the provider rate-limited the review", async () => {
+    assert.deepEqual(await waits({ failureCode: "provider_unavailable" }), [MRA_PROVIDER_BACKOFF_MS]);
+    assert.ok(MRA_PROVIDER_BACKOFF_MS >= 60_000);
+  });
+
+  it("keeps the short wait for other failures", async () => {
+    assert.deepEqual(await waits({}), [MRA_RETRY_BACKOFF_MS]);
   });
 });
 
