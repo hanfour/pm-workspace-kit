@@ -10,6 +10,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.47.1] — 2026-12-22 — Longer wait before retrying a rate-limited review
+
+### Fixed
+
+- **A review the provider rate-limited is retried after 60 s, not 4 s.** When mra reports `provider_unavailable` (codex ran out of its own retries on a 429 or 5xx), the gateway used to retry after 4 s, which is shorter than a rate-limit window. Between 2026-12-21 07:50 and 2026-12-22, 7 of 7 such reviews failed again on the retry (super-dsp-2.0, erp, agent-iq). Other failures keep the 4 s wait. The 60 s value is an estimate, not measured ([#155](https://github.com/hanfour/pm-workspace-kit/pull/155)).
+
 ## [v0.47.0] — 2026-12-19 — Gateway recovery, review history and safer desktop imports
 
 ### Upgrade notes
