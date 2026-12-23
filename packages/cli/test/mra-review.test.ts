@@ -321,6 +321,29 @@ describe("evaluateProtocolArtifact", () => {
     assert.equal(res.blockerCount, 0);
   });
 
+  // In production every claude failover since claude moved to the protocol path
+  // ended "invalid mra protocol artifact (failed: providers)": the check asked
+  // for codex whoever had been asked to review.
+  it("an artifact from the provider that was asked for is a review, claude included", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const fromClaude = await artifact({ providers: [{ provider: "claude", status: "complete" }] });
+    const res = evaluateProtocolArtifact(raw(true), fromClaude, { ...expected, provider: "claude" });
+    assert.deepEqual([res.ok, res.incomplete, res.reason], [true, false, undefined]);
+  });
+
+  it("an artifact from a provider that was not asked for is invalid, in either direction", async () => {
+    const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
+    const fromClaude = await artifact({ providers: [{ provider: "claude", status: "complete" }] });
+    for (const res of [
+      evaluateProtocolArtifact(raw(true), fromClaude, expected),
+      evaluateProtocolArtifact(raw(true), fromClaude, { ...expected, provider: "codex" }),
+      evaluateProtocolArtifact(raw(true), await artifact(), { ...expected, provider: "claude" }),
+    ]) {
+      assert.equal(res.ok, false);
+      assert.match(res.reason ?? "", /invalid mra protocol artifact \(failed: providers\)/);
+    }
+  });
+
   it("a tampered or mismatched artifact names the checks that failed", async () => {
     const { evaluateProtocolArtifact } = await import("../src/adapters/mra-review-protocol");
     const res = evaluateProtocolArtifact(raw(true), { ...(await artifact()), subject: { headSha: "x".repeat(40), baseSha: expected.baseSha } }, expected);

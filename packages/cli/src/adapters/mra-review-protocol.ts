@@ -286,7 +286,7 @@ const findingIsValid = (f: unknown): f is ProtocolFinding => {
  * Judge an mra protocol-v1 artifact in two steps.
  *
  * Integrity first: is this the artifact for THIS request, untampered, from the
- * sanitized codex path? Any failure there is "invalid", and the reason names
+ * sanitized path of the provider that was asked for? Any failure there is "invalid", and the reason names
  * the checks, because an approval may later rest on this artifact.
  *
  * Only then completeness. A well-formed artifact that says the analysis did not
@@ -298,7 +298,7 @@ const findingIsValid = (f: unknown): f is ProtocolFinding => {
 export function evaluateProtocolArtifact(
   raw: MraChildResult,
   artifact: ProtocolArtifact,
-  expected: { requestId: string; requestSha256: string; headSha: string; baseSha: string },
+  expected: { requestId: string; requestSha256: string; headSha: string; baseSha: string; provider?: ReviewProviderMode },
 ): MraReviewResult {
   const { artifactSha256, ...unsigned } = artifact;
   const findings = artifact.findings ?? [];
@@ -313,7 +313,9 @@ export function evaluateProtocolArtifact(
     ["artifactSha256", artifactSha256 === createHash("sha256").update(JSON.stringify(unsigned)).digest("hex")],
     ["producer", artifact.producer?.product === "multi-repo-agent"],
     ["context", artifact.context?.mode === "sanitized-untrusted" && artifact.context.nativeRepositoryInstructions === false],
-    ["providers", artifact.providers?.length === 1 && artifact.providers[0]?.provider === "codex"],
+    // The one provider the request named. Asking for codex whoever was asked
+    // made every claude review on this path an invalid artifact.
+    ["providers", artifact.providers?.length === 1 && artifact.providers[0]?.provider === (expected.provider ?? "codex")],
     ["errors", Array.isArray(artifact.errors)],
     ["findings", validFindings],
     ["blockerLedger", Array.isArray(artifact.blockerLedger) && JSON.stringify(artifact.blockerLedger) === JSON.stringify(blockers)],
