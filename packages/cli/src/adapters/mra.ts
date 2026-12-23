@@ -953,12 +953,13 @@ export async function runMraReview(
     const resultPath = path.join(runDir, "result.json");
     const eventsPath = path.join(runDir, "events.jsonl");
     const requestId = randomUUID();
+    const provider = args.providerMode ?? "codex";
     const requestJson = JSON.stringify({
       schema: "io.mra.integration.review-request/v1",
       protocolVersion: "1.0",
       requestId,
       subject: { checkout, project: args.project, pullRequest: args.pr, baseSha, headSha: expectedHead },
-      review: { provider: args.providerMode ?? "codex", strategy: "standard" },
+      review: { provider, strategy: "standard" },
       context: { pr: args.prContext ?? {} },
     });
     const requestSha256 = createHash("sha256").update(requestJson).digest("hex");
@@ -971,7 +972,7 @@ export async function runMraReview(
       const raw = await spawnMraCommand(binary, ["integration", "review", "--request", requestPath, "--result", resultPath, "--events", eventsPath], args.cwd, env, timeoutMs, opts.onProgress, args.signal);
       if (!existsSync(resultPath)) return { ...raw, ok: false, reason: raw.reason ?? "mra protocol result artifact missing" };
       const artifact = JSON.parse(readFileSync(resultPath, "utf8")) as ProtocolArtifact;
-      return evaluateProtocolArtifact(raw, artifact, { requestId, requestSha256, headSha: expectedHead, baseSha });
+      return evaluateProtocolArtifact(raw, artifact, { requestId, requestSha256, headSha: expectedHead, baseSha, provider });
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }
