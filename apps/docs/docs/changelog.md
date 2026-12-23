@@ -10,6 +10,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.49.1] — 2026-12-23 — An account failure may be an expired claude login
+
+### Fixed
+
+- **The reply for a model account failure no longer names codex alone.** mra now reports why a claude review failed: a login that is missing, expired or revoked arrives as `provider_account`, and one that is missing or already expired before the review as `provider_auth_missing`. The reply for `provider_account` said "codex 帳號目前無法使用", which named the wrong provider when the review ran on claude as the failover; it now covers both and says to log in again on the machine that runs the gateway. `provider_auth_missing` was not a known code, so its reply carried neither a code nor a meaning; it now has both. No behaviour change: both codes arrive not retryable, which already skipped the retry.
+
 ## [v0.49.0] — 2026-12-22 — claude on the protocol path, approve gated off
 
 ### Added
