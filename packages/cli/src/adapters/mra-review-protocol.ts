@@ -248,6 +248,7 @@ export interface ProtocolArtifact {
 const MRA_FAILURE_CODES = [
   "out_of_time", "input_too_large", "provider_account",
   "provider_unavailable", "analysis_incomplete", "invalid_output",
+  "provider_auth_missing",
 ] as const;
 export type MraFailureCode = (typeof MRA_FAILURE_CODES)[number];
 
@@ -262,7 +263,10 @@ function knownMraFailureCode(code: string | undefined): MraFailureCode | undefin
  */
 const NON_RETRYABLE_REASON: Record<string, string> = {
   input_too_large: "PR 的 diff 太大，超過模型單次能讀的上限，無法自動 review；請拆小 PR 或改由人工 review",
-  provider_account: "codex 帳號目前無法使用（額度、權限或金鑰），需要 host 處理",
+  // Either provider: codex reports a key, balance or access problem here, and
+  // claude a login that is missing, expired or revoked.
+  provider_account: "模型帳號目前無法使用（登入失效、額度、權限或金鑰），需要 host 處理；若是 claude，請在執行 gateway 的機器上重新登入",
+  provider_auth_missing: "模型的登入或金鑰不存在或已過期，review 沒有執行，需要 host 在執行 gateway 的機器上重新登入或設定金鑰",
   out_of_time: "review 在 mra 的時間上限內沒有完成",
 };
 
