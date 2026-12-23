@@ -10,6 +10,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.49.2] — 2026-12-23 — A claude review on the protocol path is accepted
+
+### Fixed
+
+- **A protocol artifact is checked against the provider that was asked for.** Since v0.49.0 a claude review runs on the protocol path, but the artifact's integrity check still asked for `codex` whoever had been asked to review. Every claude review on that path ended "invalid mra protocol artifact (failed: providers)", so the failover from a rate-limited codex could not produce a review; the gateway log shows it for two pull requests. `evaluateProtocolArtifact` now takes the provider the request named. An artifact from a provider that was not asked for is still invalid, in both directions.
+
 ## [v0.49.1] — 2026-12-23 — An account failure may be an expired claude login
 
 ### Fixed
