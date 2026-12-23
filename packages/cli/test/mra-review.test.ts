@@ -387,6 +387,22 @@ describe("evaluateProtocolArtifact and mra's failure code", () => {
     assert.match(res.reason ?? "", /2700s on 12000 changed lines/);
   });
 
+  it("an account failure does not name codex: the same code now comes from a claude login that expired", async () => {
+    const res = await failedWith({ code: "provider_account", retryable: false, message: "the claude login is missing, expired or revoked" });
+    assert.deepEqual([res.ok, res.retryable, res.failureCode], [false, false, "provider_account"]);
+    assert.doesNotMatch(res.reason?.split("（mra:")[0] ?? "", /codex/);
+    assert.match(res.reason ?? "", /登入/);
+    const { mraFailureCodeMeaning } = await import("../src/adapters/mra-review-protocol");
+    assert.match(mraFailureCodeMeaning("provider_account") ?? "", /重新登入/);
+  });
+
+  it("knows the code mra gives when it refuses a review for a missing or expired login", async () => {
+    const res = await failedWith({ code: "provider_auth_missing", retryable: false, message: "claude review requires a claude login that has not expired" });
+    assert.deepEqual([res.ok, res.incomplete, res.retryable, res.failureCode], [false, false, false, "provider_auth_missing"]);
+    assert.match(res.reason ?? "", /登入/);
+    assert.match(res.reason ?? "", /host/);
+  });
+
   it("carries no code for one mra does not document", async () => {
     for (const retryable of [false, undefined] as const) {
       const res = await failedWith({ code: "out_of_time because the provider said so", retryable, message: "something else" });
