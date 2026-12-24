@@ -4,6 +4,15 @@ import type { DoctorCheck, DoctorCheckResult } from "../doctor";
 import { resolveReviewConfig } from "../config";
 import { findMraBinary, mraIntegrationCapabilities, mraSupportsReviewProvider } from "../../adapters/mra";
 import { findGhBinary } from "../../adapters/github";
+import type { ApprovalMethod } from "../review-approval-policy";
+
+/** Which approval rule is in force, for the doctor line. */
+function describeApprovalRule(methods: readonly ApprovalMethod[] | undefined): string {
+  if (methods === undefined) return "legacy (by provider name)";
+  if (methods.length === 0) return "measured (no method has passed measurement)";
+  const listed = methods.map((m) => (m.confirm === null ? m.primary : `${m.primary} confirmed by ${m.confirm}`));
+  return `measured (${listed.join(", ")})`;
+}
 
 /**
  * Count exemption entries that normalisation threw away. The resolved
@@ -78,13 +87,16 @@ export const reviewDoctorCheck: DoctorCheck = async (
     );
   }
 
-  if (review.approval.allowClaudeProvider) {
+  const approvalMethods = protocol?.approvalMethods;
+  if (review.approval.allowClaudeProvider && approvalMethods !== undefined) {
+    warnings.push("allowClaudeProvider=on has no effect while mra reports measured approval methods");
+  } else if (review.approval.allowClaudeProvider) {
     warnings.push(
       "allowClaudeProvider=on — an approve may rest on a review that ran on claude (its isolation matches codex's on a protocol-capable mra; its blocker accuracy is not measured)",
     );
   }
 
-  const detail = `mra=${mraPresent ? "found" : "missing"}; protocol=${protocol ? "v1" : "legacy/unavailable"}; gh=${ghPresent ? "found" : "missing"}; provider=${review.providerMode}; strategy=${review.strategy}; approval=${review.approval.enabled ? "enabled" : "disabled"}; exemptions=${exemptions.length}; allowWhenNoReviewGate=${review.approval.allowWhenNoReviewGate ? "on" : "off"}`;
+  const detail = `mra=${mraPresent ? "found" : "missing"}; protocol=${protocol ? "v1" : "legacy/unavailable"}; gh=${ghPresent ? "found" : "missing"}; provider=${review.providerMode}; strategy=${review.strategy}; approval=${review.approval.enabled ? "enabled" : "disabled"}; approvalRule=${describeApprovalRule(approvalMethods)}; exemptions=${exemptions.length}; allowWhenNoReviewGate=${review.approval.allowWhenNoReviewGate ? "on" : "off"}`;
   const severity = problems.length ? "fail" : warnings.length ? "warn" : "pass";
   // Problems and warnings both render. A standing protection exemption (or a
   // dropped entry) is a warning, and it must stay visible even when the check

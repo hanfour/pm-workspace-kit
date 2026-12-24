@@ -11,6 +11,11 @@ export interface ApprovalOfferRef {
   baseRef: string;
   artifactSha256: string;
   contextVersion?: string;
+  /**
+   * The provider the reviewed run used, kept so approve can ask the approval
+   * policy again. Absent on an offer saved before this field existed.
+   */
+  provider?: string;
 }
 
 interface ApprovalOffer {

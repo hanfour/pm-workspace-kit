@@ -28,13 +28,14 @@ import {
 import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review/approval";
 import { isAdmin } from "../config";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review/policy";
+import { decideApproval } from "../review-approval-policy";
 import type { ReviewGateway } from "./review";
 import { admissionRefusal, admissionRefusalMessage, type AdmissionRequest } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
   approveOfferNote,
-  claudeNoApproveNote,
+  approvalWithheldNote,
   reviewInProgressMessage,
   postMayStillLandMessage,
   priorRunUnreadableMessage,
@@ -776,10 +777,16 @@ export class ReviewRunner {
       // What the thread can actually accept, so the result line below never
       // invites an `approve` reply that would be refused.
       let offer: SaveOfferResult | undefined;
-      // A claude review is not offered for approve unless the operator opted in,
-      // whatever path it ran on: its isolation is checked, its judgement is not.
-      const claudeApprovalOff = providerMode === "claude" && !ctx.review.approval.allowClaudeProvider;
-      const approvalOn = ctx.review.approval.enabled && !claudeApprovalOff;
+      // Whether this review's way of reviewing may be approved is the approval
+      // policy's call: mra's measured methods when it reports them, otherwise the
+      // provider-name rule (a claude review only with allowClaudeProvider).
+      const approvalMethods = gateway.approvalMethods?.();
+      const decision = decideApproval({
+        provider: providerMode,
+        approvalMethods,
+        allowClaudeProvider: ctx.review.approval.allowClaudeProvider,
+      });
+      const approvalOn = ctx.review.approval.enabled && decision.kind === "approve";
       if (approvalOn && canConfirmApproveFromReview(res)) {
         offer = saveApprovalOffer(ctx.channelId, ctx.threadTs, {
           owner: slugOwner,
@@ -790,6 +797,7 @@ export class ReviewRunner {
           baseRef: head.baseRef,
           artifactSha256: res.artifactSha256!,
           contextVersion: head.updatedAt,
+          provider: providerMode,
         });
       }
       const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
@@ -797,8 +805,14 @@ export class ReviewRunner {
         reviewResultText(slug, ref, res, approvalOn && offerUsable,
           !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
         (offer ? approveOfferNote(offer) : "") +
-        (ctx.review.approval.enabled && providerMode === "claude" && !offer && (res.blockerCount ?? 0) === 0
-          ? claudeNoApproveNote(ctx.review.providerMode === "codex", reviewPath === "legacy" ? "legacy" : "policy")
+        (ctx.review.approval.enabled && !offer && (res.blockerCount ?? 0) === 0
+          ? approvalWithheldNote({
+              decision,
+              provider: providerMode,
+              measured: approvalMethods !== undefined,
+              failedOver: ctx.review.providerMode === "codex",
+              legacyPath: reviewPath === "legacy",
+            })
           : "");
       await deliver(resultText);
     } catch (err) {

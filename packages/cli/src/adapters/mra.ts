@@ -83,6 +83,32 @@ function parseProtocolProviders(raw: unknown): ProtocolProvider[] | undefined {
   return providers.includes("codex") ? providers : undefined;
 }
 
+/** One way of reviewing that mra has measured: `primary` reviews, `confirm` (when set) must confirm. */
+export interface ApprovalMethod {
+  primary: ProtocolProvider;
+  confirm: ProtocolProvider | null;
+}
+
+/**
+ * `approvalMethods` from `mra integration describe`. Absent stays undefined (mra
+ * states no rule). Present but malformed, in whole or in any one entry, is an
+ * empty list: a rule that cannot be read approves nothing.
+ */
+function parseApprovalMethods(parsed: Record<string, unknown>): ApprovalMethod[] | undefined {
+  if (!("approvalMethods" in parsed) || parsed.approvalMethods === undefined) return undefined;
+  const raw = parsed.approvalMethods;
+  if (!Array.isArray(raw)) return [];
+  const methods: ApprovalMethod[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") return [];
+    const { primary, confirm } = entry as { primary?: unknown; confirm?: unknown };
+    if (typeof primary !== "string" || !PROTOCOL_PROVIDERS.has(primary)) return [];
+    if (confirm !== null && (typeof confirm !== "string" || !PROTOCOL_PROVIDERS.has(confirm))) return [];
+    methods.push({ primary: primary as ProtocolProvider, confirm: confirm as ProtocolProvider | null });
+  }
+  return methods;
+}
+
 export interface MraIntegrationCapabilities {
   protocolVersion: "1.0";
   capabilities: {
@@ -96,6 +122,11 @@ export interface MraIntegrationCapabilities {
   providers: ProtocolProvider[];
   /** Absent on an mra that states no bound, or states one that cannot be used. */
   limits?: { reviewMaxRunSeconds: number };
+  /**
+   * The review methods mra reports as measured and so approvable. Absent when mra
+   * states none; then the provider-name rule applies. See `decideApproval`.
+   */
+  approvalMethods?: ApprovalMethod[];
 }
 
 /** The gateway's limit for one review run when mra states no bound of its own. */
@@ -154,22 +185,38 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
       stdio: ["ignore", "pipe", "pipe"],
       env: strippedChildEnv(),
     });
-    const parsed = JSON.parse(raw) as Partial<Omit<MraIntegrationCapabilities, "limits">> & { limits?: unknown };
+    const parsed = JSON.parse(raw) as Partial<Omit<MraIntegrationCapabilities, "limits" | "approvalMethods">> & { limits?: unknown };
     const c = parsed.capabilities;
     if (parsed.protocolVersion === "1.0" && c?.analysisOnly === true && c.shaBinding === true &&
         c.sanitizedContext === true && c.blockerUnion === true && c.resultArtifact === true &&
         parseProtocolProviders(parsed.providers)) {
       const reviewMaxRunSeconds = parseReviewMaxRunSeconds(parsed.limits);
+      const approvalMethods = parseApprovalMethods(parsed as Record<string, unknown>);
       value = {
         protocolVersion: parsed.protocolVersion,
         capabilities: c,
         providers: parseProtocolProviders(parsed.providers)!,
         ...(reviewMaxRunSeconds === undefined ? {} : { limits: { reviewMaxRunSeconds } }),
+        ...(approvalMethods === undefined ? {} : { approvalMethods }),
       };
     }
   } catch { /* legacy or unavailable */ }
   integrationCapabilityCache.set(key, { expiresAt: Date.now() + MRA_PROBE_TTL_MS, value });
   return value;
+}
+
+/**
+ * What the installed mra says an approve may rest on, from the cached probe:
+ * its measured methods, undefined when it states no rule, or "unreadable" when
+ * the probe gave nothing. An approve needs a protocol review, so an mra whose
+ * capabilities cannot be read has no approve to offer either way; treating
+ * that as "no rule" would let one failed probe bring the name rule back.
+ */
+export type ApprovalRule = ApprovalMethod[] | undefined | "unreadable";
+export function mraApprovalMethods(): ApprovalRule {
+  const binary = findMraBinary();
+  const capabilities = binary ? mraIntegrationCapabilities(binary) : undefined;
+  return capabilities ? capabilities.approvalMethods : "unreadable";
 }
 
 function protocolCapabilities(binary: string, providerMode: ReviewProviderMode | undefined): MraIntegrationCapabilities | undefined {
