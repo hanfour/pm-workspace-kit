@@ -10,6 +10,12 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+### Fixed
+
+- **A review moves to claude after one failed codex run, not two.** With `review.providerFailover` set, a codex review that ended in `provider_unavailable` was retried on codex after a 60-second wait, and only the second failure started the rerun on claude. When the first failure is the one that opens the breaker, the gateway now skips the codex retry and starts the claude run at once. A failure that does not open the breaker is retried as before.
+- **The gateway says at start when it cannot find `codex` or `claude`.** mra starts the model CLI by name, through the PATH of the gateway process; under launchd that is the plist's PATH, which `gateway doctor` run from a terminal does not see. On 2026-12-23 the plist's node directory was replaced, `codex` had been installed in the old one, and every review failed until someone read the log. The gateway now checks its own PATH when it starts: a missing CLI is logged, recorded as a `review.tools-missing` event and sent to each admin as a DM.
+- **The failover messages no longer say codex was rate-limited.** A review also moves to claude when codex cannot start, so the thread now reads "codex 目前無法使用".
+
 ## [v0.49.3] — 2026-12-24 — A restart checks the program first, and the gateway loads no known advisories
 
 ### Fixed

@@ -87,11 +87,12 @@ describe("review.providerFailover in a run", () => {
     await coordinator.fromMessage(trigger(1));
     await coordinator.fromMessage(trigger(2));
     // The second failure opens the breaker, so the gateway reruns #2 on claude by itself.
-    await waitForCalls(modes, 5);
+    await waitForCalls(modes, 4);
     await coordinator.fromMessage(trigger(3));
-    await waitForCalls(modes, 6);
-    // #1 and #2 try codex twice each (the retry); the rerun of #2 and #3 go straight to claude.
-    assert.deepEqual(modes, ["codex", "codex", "codex", "codex", "claude", "claude"]);
+    await waitForCalls(modes, 5);
+    // #1 tries codex twice (the retry). #2's failure opens the breaker, so codex is not
+    // run a second time for it; its rerun and #3 go straight to claude.
+    assert.deepEqual(modes, ["codex", "codex", "codex", "claude", "claude"]);
     assert.deepEqual(pathModes, ["codex", "codex", "claude", "claude"], "the path is chosen from the provider, before the claim");
     assert.ok(logs.some((l) => l.includes("providerFailover")), logs.join("\n"));
   });
@@ -124,10 +125,10 @@ describe("the failed review that opens the breaker reruns itself on claude", () 
   it("reruns once on claude and tells the thread, instead of asking for a retry", async () => {
     const { coordinator, modes, pathModes, web } = harness([rateLimited], { afterFailures: 1 });
     await coordinator.fromMessage(trigger(1));
-    await waitForCalls(modes, 3);
+    await waitForCalls(modes, 2);
     await settle();
-    // codex twice (the retry), then one run on claude, started by the gateway.
-    assert.deepEqual(modes, ["codex", "codex", "claude"]);
+    // codex once (claude takes over, so codex is not retried), then one run on claude, started by the gateway.
+    assert.deepEqual(modes, ["codex", "claude"]);
     assert.deepEqual(pathModes, ["codex", "claude"], "the rerun picks its own path before its own claim");
     const text = slackText(web);
     assert.ok(text.includes("已自動改用 claude 重跑"), text);
@@ -152,10 +153,10 @@ describe("the failed review that opens the breaker reruns itself on claude", () 
   it("reruns only once: a claude run that fails is not run again", async () => {
     const { coordinator, modes } = harness([rateLimited], { afterFailures: 1 }, rateLimited);
     await coordinator.fromMessage(trigger(1));
-    await waitForCalls(modes, 4);
+    await waitForCalls(modes, 3);
     await settle();
-    // codex twice, claude twice (its own retry), and nothing after that.
-    assert.deepEqual(modes, ["codex", "codex", "claude", "claude"]);
+    // codex once, claude twice (its own retry), and nothing after that.
+    assert.deepEqual(modes, ["codex", "claude", "claude"]);
   });
 });
 
@@ -166,7 +167,7 @@ describe("a review that ran on claude says why it cannot be approved", () => {
   it("the result line says the claude review cannot be used to approve", async () => {
     const { coordinator, modes, web } = harness([rateLimited], { afterFailures: 1 }, posted, true);
     await coordinator.fromMessage(trigger(1));
-    await waitForCalls(modes, 3);
+    await waitForCalls(modes, 2);
     await settle();
     const text = allText(web);
     assert.ok(text.includes("這次由 claude 審查"), text);
@@ -177,7 +178,7 @@ describe("a review that ran on claude says why it cannot be approved", () => {
   it("replying approve names that reason, not 'run a review first'", async () => {
     const { coordinator, modes, web } = harness([rateLimited], { afterFailures: 1 }, posted, true);
     await coordinator.fromMessage(trigger(1));
-    await waitForCalls(modes, 3);
+    await waitForCalls(modes, 2);
     await settle();
     web.conversationsHistoryResponse = { ok: true, messages: [{ text: rootText }] };
     await coordinator.confirmApproveInThread({ channelId: "C1", threadTs: "1.1", userId: "U1" });

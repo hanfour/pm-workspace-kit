@@ -34,6 +34,17 @@ export class ProviderBreaker {
     this.state = CLOSED;
   }
 
+  /**
+   * Whether one more codex failure would send reviews to the failover
+   * provider. When it would, running codex a second time for the same review
+   * only delays the run that can succeed.
+   */
+  opensOnNextFailure(review: { providerMode: ReviewProviderMode; providerFailover?: ProviderFailover }): boolean {
+    const failover = review.providerFailover;
+    if (!failover || review.providerMode !== "codex") return false;
+    return this.state.consecutiveFailures + 1 >= failover.afterFailures;
+  }
+
   choose(review: { providerMode: ReviewProviderMode; providerFailover?: ProviderFailover }): ReviewProviderMode {
     const failover = review.providerFailover;
     if (!failover || review.providerMode !== "codex") return review.providerMode;

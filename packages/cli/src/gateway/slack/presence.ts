@@ -181,6 +181,14 @@ export class PresenceBroadcaster {
     }
   }
 
+  /**
+   * Tell each admin something only an operator can act on. Best-effort, as
+   * every DM here is: one that fails is skipped.
+   */
+  async alertAdmins(adminIds: string[], text: string): Promise<void> {
+    await Promise.allSettled(adminIds.map((id) => this.dmSafe(id, text)));
+  }
+
   private async dmSafe(uid: string, text: string): Promise<void> {
     try {
       const im = await this.opts.web.conversations.open({ users: uid });

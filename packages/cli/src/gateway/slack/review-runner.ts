@@ -458,7 +458,7 @@ export class ReviewRunner {
         const next = this.providerBreaker.choose(ctx.review);
         if (!ctx.failoverRerun && next !== providerMode) {
           rerunOnFailover = true;
-          msg = `:warning: ${slug}#${ref.number} 的 review 因 codex 被限流而未完成，已自動改用 ${next} 重跑，不用再貼一次連結。`;
+          msg = `:warning: ${slug}#${ref.number} 的 review 因 codex 目前無法使用而未完成，已自動改用 ${next} 重跑，不用再貼一次連結。`;
         }
       }
       return skip(reason, msg, {
@@ -678,6 +678,7 @@ export class ReviewRunner {
         label: `review ${slug}#${ref.number}`,
         // A failed child may have posted before it failed; a second one would post again.
         mayRetry: async () => (await this.reconcile(thisRun(), ctx.token)).kind === "none",
+        anotherProviderTakesOver: tracksCodex && !ctx.failoverRerun && this.providerBreaker.opensOnNextFailure(ctx.review),
         onRetry: () => { retried = true; },
       });
       const { res } = attempt;

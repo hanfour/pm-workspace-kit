@@ -363,6 +363,13 @@ export interface ReviewApprovedEvent {
   exemptionReason?: string;
 }
 
+/** The gateway started without a model CLI its review configuration needs. */
+export interface ReviewToolsMissingEvent {
+  type: "review.tools-missing";
+  /** CLI names (`codex`, `claude`) not found on the gateway process's PATH. */
+  missing: string[];
+}
+
 export interface ReviewSkippedEvent {
   type: "review.skipped";
   actor: string;
@@ -474,6 +481,7 @@ export type GatewayEvent =
   | ReviewPostedEvent
   | ReviewApprovedEvent
   | ReviewSkippedEvent
+  | ReviewToolsMissingEvent
   | ReviewDedupedEvent
   | AudioTranscribedEvent
   | AudioSummarizedEvent
@@ -519,6 +527,7 @@ const EVENT_TYPE_TABLE: Record<GatewayEvent["type"], true> = {
   "review.posted": true,
   "review.approved": true,
   "review.skipped": true,
+  "review.tools-missing": true,
   "review.deduped": true,
   "audio.transcribed": true,
   "audio.summarized": true,

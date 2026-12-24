@@ -67,11 +67,11 @@ export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
 export function claudeNoApproveNote(failedOver: boolean, reason: "legacy" | "policy" = "legacy"): string {
   if (reason === "policy") {
     return failedOver
-      ? "\n這次由 claude 審查（codex 被限流，已自動改用），預設不用 claude 的 review 來 approve（`review.approval.allowClaudeProvider` 未開啟）；要 approve 請在 codex 恢復後重新 `:cr:`。"
+      ? "\n這次由 claude 審查（codex 目前無法使用，已自動改用），預設不用 claude 的 review 來 approve（`review.approval.allowClaudeProvider` 未開啟）；要 approve 請在 codex 恢復後重新 `:cr:`。"
       : "\n這次由 claude 審查，預設不用 claude 的 review 來 approve（`review.approval.allowClaudeProvider` 未開啟）。";
   }
   return failedOver
-    ? "\n這次由 claude 審查（codex 被限流，已自動改用），claude 的 review 不能用來 approve；要 approve 請在 codex 恢復後重新 `:cr:`。"
+    ? "\n這次由 claude 審查（codex 目前無法使用，已自動改用），claude 的 review 不能用來 approve；要 approve 請在 codex 恢復後重新 `:cr:`。"
     : "\n這次由 claude 審查，claude 的 review 不能用來 approve。";
 }
 

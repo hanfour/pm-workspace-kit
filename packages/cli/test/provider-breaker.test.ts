@@ -76,3 +76,21 @@ describe("ProviderBreaker.choose", () => {
     }
   });
 });
+
+describe("ProviderBreaker.opensOnNextFailure", () => {
+  const one = { to: "claude" as const, afterFailures: 1, windowMinutes: 30 };
+
+  it("is true when one more codex failure reaches the threshold", () => {
+    const { breaker } = setup();
+    assert.equal(breaker.opensOnNextFailure({ providerMode: "codex", providerFailover: one }), true);
+    assert.equal(breaker.opensOnNextFailure({ providerMode: "codex", providerFailover: failover }), false);
+    breaker.recordFailure();
+    assert.equal(breaker.opensOnNextFailure({ providerMode: "codex", providerFailover: failover }), true);
+  });
+
+  it("is false without a failover, or for a provider mode other than codex", () => {
+    const { breaker } = setup();
+    assert.equal(breaker.opensOnNextFailure({ providerMode: "codex" }), false);
+    assert.equal(breaker.opensOnNextFailure({ providerMode: "claude", providerFailover: one }), false);
+  });
+});

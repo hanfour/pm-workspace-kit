@@ -142,6 +142,40 @@ describe("runMraReviewWithRetry backoff by failure code", () => {
   });
 });
 
+describe("runMraReviewWithRetry when another provider takes over", () => {
+  const run = async (first: Partial<MraReviewResult>, anotherProviderTakesOver: boolean) => {
+    const results = [failRes(first), okRes()];
+    const logs: string[] = [];
+    let calls = 0;
+    const out = await runMraReviewWithRetry(
+      { runMraReview: async () => results[Math.min(calls++, 1)] },
+      {} as never,
+      { ...retryOpts(liveSignal), onLog: (m: string) => { logs.push(m); }, anotherProviderTakesOver },
+    );
+    return { ...out, calls, logs };
+  };
+
+  it("does not run the unavailable provider a second time", async () => {
+    const { res, retried, calls, logs } = await run({ failureCode: "provider_unavailable" }, true);
+    assert.equal(calls, 1);
+    assert.equal(retried, false);
+    assert.equal(res.failureCode, "provider_unavailable");
+    assert.ok(logs.some((l) => l.includes("不重試")), logs.join("\n"));
+  });
+
+  it("still retries the same provider when nothing takes over", async () => {
+    const { retried, calls } = await run({ failureCode: "provider_unavailable" }, false);
+    assert.equal(calls, 2);
+    assert.equal(retried, true);
+  });
+
+  it("still retries a failure that is not the provider being unavailable", async () => {
+    const { retried, calls } = await run({}, true);
+    assert.equal(calls, 2);
+    assert.equal(retried, true);
+  });
+});
+
 describe("runMraReviewWithRetry and timeouts", () => {
   it("does not run a second full review after the first one timed out", async () => {
     let calls = 0;
