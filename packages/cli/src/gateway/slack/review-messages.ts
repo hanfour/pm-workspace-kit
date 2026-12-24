@@ -65,7 +65,7 @@ export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
  */
 export function approvalRefusalReason(decision: ApprovalDecision, provider: string): string | undefined {
   if (decision.kind === "needs-confirmation") {
-    return `這種審查方式（${provider}）需要先由 ${decision.by} 複核才能 approve，目前尚未支援複核`;
+    return `這種審查方式（${provider}）需要先由 ${decision.by} 複核才能 approve，這個 review 沒有通過 ${decision.by} 的複核`;
   }
   if (decision.kind === "refuse" && decision.reason === "rule-unreadable") {
     return "目前讀不到 mra 回報的 approve 規則，暫時不能 approve，請稍後再試";

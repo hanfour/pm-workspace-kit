@@ -54,6 +54,7 @@ import {
   ensureReviewWorkspaceMeta,
 } from "../review/workspace";
 import { ApproveFlow } from "./review-approve-flow";
+import { isOnPath } from "../review-tools";
 import { ReviewRunner } from "./review-runner";
 import { isReviewRequest, isApproveRequest, rerunPrRefs } from "./review-requests";
 import { threadReadFailedMessage } from "./review-messages";
@@ -77,6 +78,8 @@ export const realReviewGateway = {
   resolveReviewPath,
   /** The review methods the installed mra reports as measured; undefined when it states none. */
   approvalMethods: mraApprovalMethods,
+  /** Whether this process can find a model CLI by name, as mra will. */
+  modelCliOnPath: isOnPath,
   runMraAnalyze,
   resolveRepoSlug,
   repoVisibility,

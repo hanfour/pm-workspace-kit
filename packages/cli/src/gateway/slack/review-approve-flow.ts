@@ -29,7 +29,7 @@ import { parsePrRefs, type PrRef } from "../review/pr-ref";
 import { AUTOMATIC_APPROVAL_RELEASE_READY, findProtectionExemption } from "../review/policy";
 import { withAuthorizationLock } from "../authorization-lock";
 import type { ReviewGateway } from "./review";
-import { decideApproval } from "../review-approval-policy";
+import { decideApproval, offerMeetsDecision } from "../review-approval-policy";
 import { approvalRefusalReason } from "./review-messages";
 import { protectionNotReadyMessage } from "../review/policy";
 
@@ -92,7 +92,7 @@ export class ApproveFlow {
           approvalMethods: gateway.approvalMethods?.(),
           allowClaudeProvider: review.approval.allowClaudeProvider,
         });
-        if (decision.kind !== "approve") {
+        if (!offerMeetsDecision(decision, ref.confirmation?.by)) {
           throw new Error(
             approvalRefusalReason(decision, ref.provider ?? "未知")
               ?? "claude 的 review 不能用來 approve（`review.approval.allowClaudeProvider` 未開啟）",
@@ -184,6 +184,7 @@ export class ApproveFlow {
           reviewId: posted.reviewId,
           approvalBasis,
           exemptionReason: approvalBasis === "exempt" ? exemption!.reason : undefined,
+          method: { provider: ref.provider, confirmedBy: ref.confirmation?.by },
         });
         // A push that lands right after the POST does not undo the approval; it
         // only changes what the approval covers. Say so instead of reporting an

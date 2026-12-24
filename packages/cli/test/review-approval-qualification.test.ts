@@ -10,7 +10,7 @@ import { FakeWebClient } from "./harness/slack-fakes";
 import { ReviewCoordinator, type ReviewGateway } from "../src/gateway/slack/review";
 import { ApproveFlow, type ApproveFlowDeps } from "../src/gateway/slack/review-approve-flow";
 import { peekApprovalOffer, type ApprovalReservation } from "../src/gateway/review/approval";
-import { appendGatewayEvent } from "../src/gateway/events";
+import { appendGatewayEvent, readGatewayEvents } from "../src/gateway/events";
 import type { ApprovalMethod } from "../src/gateway/review-approval-policy";
 
 const SAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "pmk-safe-home-"));
@@ -101,11 +101,11 @@ describe("the review runner under measured approval methods", () => {
     assert.ok(!text().includes("allowClaudeProvider"), text());
   });
 
-  it("a method that needs confirmation offers nothing yet and names who must confirm", async () => {
+  it("a method that needs confirmation offers approve only once the named provider has confirmed", async () => {
     const { coordinator, text } = run({ providerMode: "claude", methods: [m("codex", null), m("claude", "codex")] });
     await coordinator.fromMessage(trigger);
-    assert.equal(peekApprovalOffer("C1", "1.1")?.length ?? 0, 0);
-    assert.ok(text().includes("需要先由 codex 複核"), text());
+    assert.equal(peekApprovalOffer("C1", "1.1")?.[0].confirmation?.by, "codex");
+    assert.ok(text().includes("要再由 codex 獨立複核"), text());
     assert.ok(!text().includes("allowClaudeProvider"), text());
   });
 
@@ -130,7 +130,7 @@ describe("the review runner under measured approval methods", () => {
   });
 });
 
-function reservation(provider: string | undefined): ApprovalReservation {
+function reservation(provider: string | undefined, confirmedBy?: "codex" | "claude"): ApprovalReservation {
   const reservedPath = path.join(tmp, "reserved.json");
   fs.writeFileSync(reservedPath, JSON.stringify({ channelId: "C1", threadTs: "1.1" }));
   return {
@@ -141,6 +141,7 @@ function reservation(provider: string | undefined): ApprovalReservation {
       owner: "o", repo: "r", number: 7, url: "https://github.com/o/r/pull/7",
       headSha: HEAD, baseRef: "main", artifactSha256: ARTIFACT,
       ...(provider === undefined ? {} : { provider }),
+      ...(confirmedBy === undefined ? {} : { confirmation: { by: confirmedBy, artifactSha256: "c".repeat(64) } }),
     }],
   };
 }
@@ -216,6 +217,27 @@ describe("approve re-checks the policy at approve time", () => {
       assert.equal(posted.length, 0, `no POST for ${provider}`);
       assert.ok(replies.some((r) => r.includes("讀不到 mra 回報的 approve 規則")), replies.join("\n"));
     }
+  });
+
+  it("approves an offer confirmed by the provider the rule names, and records the method", async () => {
+    const { flow: f, posted } = flow({ methods: [m("claude", "codex")] });
+    await f.publishReservation(reservation("claude", "codex"), "U_ADMIN");
+    assert.equal(posted.length, 1);
+    const approved = readGatewayEvents().find((e) => e.type === "review.approved");
+    assert.deepEqual(approved && "method" in approved ? approved.method : undefined, { provider: "claude", confirmedBy: "codex" });
+  });
+
+  it("refuses an offer confirmed by a provider other than the one the rule now names", async () => {
+    const { flow: f, posted, replies } = flow({ methods: [m("claude", "codex")] });
+    await f.publishReservation(reservation("claude", "claude"), "U_ADMIN");
+    assert.equal(posted.length, 0);
+    assert.ok(replies.some((r) => r.includes("需要先由 codex 複核")), replies.join("\n"));
+  });
+
+  it("an outright method needs no confirmation, recorded or not", async () => {
+    const { flow: f, posted } = flow({ methods: [m("claude", null)] });
+    await f.publishReservation(reservation("claude", "codex"), "U_ADMIN");
+    assert.equal(posted.length, 1);
   });
 
   it("refuses a confirm-only method and names the confirmer", async () => {

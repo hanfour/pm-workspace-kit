@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gatewayDir } from "../config";
+import type { ProtocolProvider } from "../../adapters/mra";
 
 export interface ApprovalOfferRef {
   owner: string;
@@ -16,6 +17,11 @@ export interface ApprovalOfferRef {
    * policy again. Absent on an offer saved before this field existed.
    */
   provider?: string;
+  /**
+   * The independent review that confirmed this one, when the approval policy
+   * asked for one: its provider and its artifact. Absent: not confirmed.
+   */
+  confirmation?: { by: ProtocolProvider; artifactSha256: string };
 }
 
 interface ApprovalOffer {
