@@ -80,6 +80,16 @@ describe("approvalMethods from the mra probe", () => {
     });
   }
 
+  it("mraApprovalMethods says no rule when a readable mra states none", () => {
+    installMra(describeJson({}));
+    assert.equal(mraApprovalMethods(), undefined);
+  });
+
+  it("mraApprovalMethods is unreadable, not 'no rule', when the probe gives nothing", () => {
+    installMra("not json");
+    assert.equal(mraApprovalMethods(), "unreadable");
+  });
+
   it("mraApprovalMethods reads the mra on PATH", () => {
     installMra(describeJson({ approvalMethods: [{ primary: "codex", confirm: null }] }));
     assert.deepEqual(mraApprovalMethods(), [{ primary: "codex", confirm: null }]);

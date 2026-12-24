@@ -19,6 +19,17 @@ describe("decideApproval, legacy rule (approvalMethods absent)", () => {
   });
 });
 
+describe("decideApproval, a rule that could not be read", () => {
+  it("approves nothing, whichever provider reviewed and whatever the switch says", () => {
+    for (const provider of ["codex", "claude", undefined]) {
+      assert.deepEqual(
+        decideApproval({ provider, approvalMethods: "unreadable", allowClaudeProvider: true }),
+        { kind: "refuse", reason: "rule-unreadable" },
+      );
+    }
+  });
+});
+
 describe("decideApproval, measured rule (approvalMethods present)", () => {
   it("refuses everything on an empty list, switch on or off", () => {
     for (const provider of ["codex", "claude"] as const) {

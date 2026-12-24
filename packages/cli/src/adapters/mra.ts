@@ -206,12 +206,17 @@ export function mraIntegrationCapabilities(binary: string, fresh = false): MraIn
 }
 
 /**
- * The installed mra's measured approval methods, from the cached probe. Undefined
- * when there is no mra, no protocol, or mra states no rule.
+ * What the installed mra says an approve may rest on, from the cached probe:
+ * its measured methods, undefined when it states no rule, or "unreadable" when
+ * the probe gave nothing. An approve needs a protocol review, so an mra whose
+ * capabilities cannot be read has no approve to offer either way; treating
+ * that as "no rule" would let one failed probe bring the name rule back.
  */
-export function mraApprovalMethods(): ApprovalMethod[] | undefined {
+export type ApprovalRule = ApprovalMethod[] | undefined | "unreadable";
+export function mraApprovalMethods(): ApprovalRule {
   const binary = findMraBinary();
-  return binary ? mraIntegrationCapabilities(binary)?.approvalMethods : undefined;
+  const capabilities = binary ? mraIntegrationCapabilities(binary) : undefined;
+  return capabilities ? capabilities.approvalMethods : "unreadable";
 }
 
 function protocolCapabilities(binary: string, providerMode: ReviewProviderMode | undefined): MraIntegrationCapabilities | undefined {

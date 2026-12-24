@@ -67,6 +67,9 @@ export function approvalRefusalReason(decision: ApprovalDecision, provider: stri
   if (decision.kind === "needs-confirmation") {
     return `這種審查方式（${provider}）需要先由 ${decision.by} 複核才能 approve，目前尚未支援複核`;
   }
+  if (decision.kind === "refuse" && decision.reason === "rule-unreadable") {
+    return "目前讀不到 mra 回報的 approve 規則，暫時不能 approve，請稍後再試";
+  }
   if (decision.kind === "refuse" && decision.reason === "not-qualified") {
     return `這種審查方式（${provider}）尚未通過量測，不能用來 approve`;
   }
