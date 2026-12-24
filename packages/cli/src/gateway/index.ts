@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { SlackAdapter } from "./slack";
+import { gatewayLogLine } from "./log-line";
 import { createDryRunStats } from "./slack/dry-run-wrapper";
 import {
   hasValidSlackTokens,
@@ -73,7 +74,7 @@ export interface GatewayRunOptions {
  * persistent terminal, tmux pane, etc.
  */
 export async function runGateway(opts: GatewayRunOptions = {}): Promise<void> {
-  const log = opts.onLog ?? ((m: string) => console.log(`[pmk-gw] ${m}`));
+  const log = opts.onLog ?? ((m: string) => console.log(gatewayLogLine(m)));
   if (opts.dryRun) {
     process.env.PMK_DRY_RUN = "1";
     log("");
