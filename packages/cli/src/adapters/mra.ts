@@ -19,7 +19,7 @@ import type { PrDiscussionItem } from "./github";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { spawnLeashed, stopLeashed } from "./process-group";
 import { promisify } from "node:util";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -50,7 +50,11 @@ export {
   type ReviewProviderMode,
   type ReviewPath,
 } from "./mra-review-protocol";
-import { homeDir } from "../home";
+// Locating mra, and `mra ask`, live in sibling modules too.
+import { WORKSPACE_MARKER_PRIMARY, findMraBinary, findMraWorkspace, type ReposJson } from "./mra-locate";
+export { findMraBinary, findMraWorkspace, resolveMraRepo, resolveProjectByRemote } from "./mra-locate";
+import { MAX_MRA_STDOUT_BYTES } from "./mra-ask";
+export { MAX_MRA_STDOUT_BYTES, runMraAsk, runMraAskWithBinary, type MraAskResult } from "./mra-ask";
 
 /**
  * Documents pmk pulls when ingesting `mra:<repo>`. Aligned to mra's
@@ -65,16 +69,6 @@ export const PKB_BASE_DOCS = [
 
 /** Subpath inside each repo where PKB summaries live. */
 export const PKB_DIR_RELATIVE = path.join(".mra", "pkb");
-
-/** File mra creates at `mra init`; presence = workspace root. */
-const WORKSPACE_MARKER_PRIMARY = path.join(".collab", "repos.json");
-
-/** Older / alternate markers we still detect for forward-compat. */
-const WORKSPACE_MARKER_FALLBACKS = [
-  ".collab",
-  ".mra-config",
-  "mra-workspace.json",
-];
 
 const reviewProviderCapability = new Map<string, boolean>();
 
@@ -280,71 +274,6 @@ export interface MraDoctorReport {
   reason?: string;
 }
 
-const FALLBACK_BIN_PATHS: string[] =
-  process.platform === "win32"
-    ? []
-    : [
-        path.join(homeDir(), ".local", "bin", "mra"),
-        path.join(homeDir(), "multi-repo-agent", "bin", "mra.sh"),
-        "/opt/homebrew/bin/mra",
-        "/usr/local/bin/mra",
-      ];
-
-/**
- * Locate the `mra` executable. PATH first, then known install
- * locations. Returns undefined when mra is not installed.
- *
- * Note: many users alias `mra` as a shell function pointing at
- * `~/multi-repo-agent/bin/mra.sh`. `which mra` won't see shell
- * functions from non-interactive shells, so the fs fallback list
- * includes that canonical path.
- */
-export function findMraBinary(): string | undefined {
-  if (process.env.PMK_SKIP_MRA_PROBE === "1") return undefined;
-  try {
-    const out = execFileSync(
-      process.platform === "win32" ? "where" : "which",
-      ["mra"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    )
-      .toString()
-      .trim();
-    const first = out.split(/\r?\n/)[0];
-    if (first) return first;
-  } catch {
-    /* fall through to fs probe */
-  }
-  for (const p of FALLBACK_BIN_PATHS) {
-    try {
-      if (existsSync(p) && statSync(p).isFile()) return p;
-    } catch {
-      /* ignore */
-    }
-  }
-  return undefined;
-}
-
-/**
- * Walk up from `start` looking for a directory that holds an mra
- * workspace. Primary signal is `.collab/repos.json` (what `mra init`
- * creates); fallbacks accept just the `.collab` dir or older marker
- * files for forward-compat.
- */
-export function findMraWorkspace(
-  start: string = process.cwd(),
-): string | undefined {
-  let cur = path.resolve(start);
-  while (true) {
-    if (existsSync(path.join(cur, WORKSPACE_MARKER_PRIMARY))) return cur;
-    for (const m of WORKSPACE_MARKER_FALLBACKS) {
-      if (existsSync(path.join(cur, m))) return cur;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return undefined;
-    cur = parent;
-  }
-}
-
 /**
  * Pre-flight check used by both explore and ingest mra:. Returns a
  * structured report so callers can format error UX consistently.
@@ -396,22 +325,6 @@ export function mraDoctor(
   return { ok: true, binaryPath, workspace };
 }
 
-/**
- * Resolve a repo identifier within the current mra workspace. Accepts
- * either a bare name (`erp/order` → `<workspace>/erp/order`) or an
- * absolute path. Returns the resolved absolute path or undefined if
- * the directory doesn't exist.
- */
-export function resolveMraRepo(
-  workspace: string,
-  repo: string,
-): string | undefined {
-  const abs = path.isAbsolute(repo) ? repo : path.join(workspace, repo);
-  if (!existsSync(abs)) return undefined;
-  if (!statSync(abs).isDirectory()) return undefined;
-  return abs;
-}
-
 export interface PkbDoc {
   name: string;
   path: string;
@@ -456,283 +369,6 @@ export function loadPkbBase(repoPath: string): PkbDoc[] {
  */
 export function buildExploreArgv(repo: string): string[] {
   return [repo, "--with-deps"];
-}
-
-/**
- * Soft cap on captured mra stdout. Matches the old execFile maxBuffer
- * default (10 MiB). When exceeded, the child is SIGTERM'd and the
- * result returns ok=false with a reason mentioning the cap. Defence
- * in depth: mra runs are KB-scale in practice, but switching to
- * chunks + cap removes both the O(n²) string-concat risk and the
- * unbounded-memory risk in one lift.
- */
-export const MAX_MRA_STDOUT_BYTES = 10 * 1024 * 1024;
-
-export interface MraAskResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-  reason?: string;
-  /** How many subprocess attempts were made (1 = no retry). */
-  attempts: number;
-}
-
-/**
- * Heuristic for "this looks transient enough to retry once". Live
- * dogfood (2026-04-28) saw `mra ask` return `Command failed: <argv>`
- * with **empty stderr** while a manual retry succeeded — the kind of
- * non-deterministic flake worth one retry. Excluded:
- *
- *   - timeouts (the next try will likely also time out)
- *   - explicit stderr (mra clearly reported a problem; not transient)
- *   - binary-not-found (won't suddenly appear)
- */
-function looksTransient(result: MraAskResult): boolean {
-  if (!result.reason) return false;
-  if (result.reason.includes("not found on PATH")) return false;
-  if (result.reason.includes("timed out")) return false;
-  if (result.reason.includes("stdout exceeded")) return false;
-  if (result.stderr.trim().length > 0) return false;
-  return true;
-}
-
-interface RunMraAskOpts {
-  /** Max retries on transient failures (default 1 = at most one extra try). */
-  maxRetries?: number;
-  /** Optional progress callback fired before each retry. */
-  onRetry?: (attempt: number, prevResult: MraAskResult) => void;
-  /**
-   * Optional per-line stdout callback (v0.10 / #22). Fired for each
-   * non-empty line as soon as it crosses the newline boundary —
-   * caller is responsible for any throttling. Not fired for stderr.
-   * `\r` is stripped; partial trailing lines (no terminating newline)
-   * are not surfaced via this callback but DO appear in
-   * {@link MraAskResult.stdout}. Errors thrown by the callback are
-   * swallowed so a sink failure can't tear down the subprocess read.
-   */
-  onProgress?: (line: string) => void;
-}
-
-/**
- * Run `mra ask <repo> "<question>"` as a subprocess. Used by the
- * gateway when the LLM emits an `mra-ask` directive — pmk delegates
- * the deep code-search round to mra and feeds the answer back into
- * the next LLM turn.
- *
- * The mra binary is resolved via findMraBinary() so users with a
- * shell-function alias still work (PATH won't see those, but the fs
- * fallback list does).
- *
- * Timeout defaults to 120s — `mra ask` involves an embedded LLM call
- * over the repo, which routinely takes 30–60s.
- *
- * Retries: on a transient-looking failure (see {@link looksTransient}),
- * this function silently retries once. The returned `attempts` field
- * lets callers see whether a retry happened.
- */
-export async function runMraAsk(
-  args: {
-    repo: string;
-    question: string;
-    cwd: string;
-    timeoutMs?: number;
-  },
-  opts: RunMraAskOpts = {},
-): Promise<MraAskResult> {
-  const binary = findMraBinary();
-  if (!binary) {
-    return {
-      ok: false,
-      stdout: "",
-      stderr: "",
-      reason: "`mra` binary not found on PATH",
-      attempts: 1,
-    };
-  }
-  return runMraAskWithBinary(binary, args, opts);
-}
-
-/**
- * Inner half of {@link runMraAsk} that takes an explicit binary path.
- * Exposed for testing — production callers should use runMraAsk so
- * the PATH probe and fallback list run the same way for everyone.
- */
-export async function runMraAskWithBinary(
-  binary: string,
-  args: {
-    repo: string;
-    question: string;
-    cwd: string;
-    timeoutMs?: number;
-  },
-  opts: RunMraAskOpts = {},
-): Promise<MraAskResult> {
-  const maxRetries = opts.maxRetries ?? 1;
-  // 300s default — bumped from 120s in v0.7.5. Live dogfood (2026-04-28)
-  // showed a complex multi-clause CJK question took 160s of mra-internal
-  // LLM time, so the v0.7.0 cap of 120s was killing legitimate queries
-  // mid-flight. 300s gives ~2× headroom for the worst we've observed.
-  const timeoutMs = args.timeoutMs ?? 300_000;
-  let last: MraAskResult | undefined;
-  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
-    const result = await runMraAskOnce(binary, args, timeoutMs, opts);
-    if (result.ok || !looksTransient(result) || attempt > maxRetries) {
-      return { ...result, attempts: attempt };
-    }
-    last = result;
-    opts.onRetry?.(attempt, result);
-  }
-  // Unreachable in practice but appeases the type checker.
-  return { ...(last as MraAskResult), attempts: maxRetries + 1 };
-}
-
-/**
- * One subprocess invocation. Switched from `execFile` (buffered) to
- * `spawn` in v0.10 (#22) so callers can subscribe to a per-line
- * progress callback without losing the buffered stdout/stderr they
- * already depended on. Behaviour preservation:
- *
- *   - full stdout / stderr concatenated and returned
- *   - timeout via SIGTERM kill (matches execFile.killSignal default)
- *   - timeout-vs-error classification via {@link isTimeoutKill}
- *   - 'error' event resolves as a non-ok result with the error message
- *
- * Stdout is line-buffered: we accumulate chunks until we see `\n`,
- * then deliver complete lines (with `\r` stripped) to onProgress.
- * The trailing partial line at process exit is part of `result.stdout`
- * but is not surfaced via onProgress — most mra runs end with a
- * newline anyway, and a partial-line "progress" update is rarely
- * meaningful UX.
- */
-function runMraAskOnce(
-  binary: string,
-  args: { repo: string; question: string; cwd: string },
-  timeoutMs: number,
-  opts: RunMraAskOpts,
-): Promise<MraAskResult> {
-  return new Promise<MraAskResult>((resolve) => {
-    // Declared before settle so the catch block below can call settle
-    // without tripping a TDZ ReferenceError when spawn throws
-    // synchronously (e.g. NUL byte in binary path). clearTimeout
-    // tolerates undefined per the Node API.
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    let settled = false;
-    const settle = (r: MraAskResult): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      resolve(r);
-    };
-
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(binary, ["ask", args.repo, args.question], {
-        cwd: args.cwd,
-        stdio: ["ignore", "pipe", "pipe"],
-        // The question is LLM-generated from untrusted chat and mra runs agents
-        // over the repo, so strip secrets from the child env (mra self-auths via
-        // its claude CLI). Same guard the review path already relies on.
-        env: strippedChildEnv(),
-      });
-    } catch (err) {
-      settle({
-        ok: false,
-        stdout: "",
-        stderr: "",
-        reason: (err as Error).message,
-        attempts: 1,
-      });
-      return;
-    }
-
-    // Chunks instead of string += to avoid O(n²) concat on large
-    // outputs and to keep accumulation O(1) per data event.
-    const stdoutChunks: string[] = [];
-    const stderrChunks: string[] = [];
-    let stdoutBytes = 0;
-    let lineBuf = "";
-    let timedOut = false;
-    let stdoutOverflowed = false;
-
-    timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }, timeoutMs);
-
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      if (!stdoutOverflowed) {
-        stdoutChunks.push(chunk);
-        stdoutBytes += Buffer.byteLength(chunk, "utf8");
-        if (stdoutBytes > MAX_MRA_STDOUT_BYTES) {
-          stdoutOverflowed = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            /* already gone */
-          }
-        }
-      }
-      // Progress streaming continues regardless: by the time we set
-      // the flag we already kicked SIGTERM, but the child may still
-      // emit a few more lines before it actually dies. Surface those
-      // to the caller — only the accumulator is capped.
-      lineBuf += chunk;
-      let idx: number;
-      while ((idx = lineBuf.indexOf("\n")) >= 0) {
-        const raw = lineBuf.slice(0, idx);
-        lineBuf = lineBuf.slice(idx + 1);
-        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-        if (line.length === 0) continue;
-        try {
-          opts.onProgress?.(line);
-        } catch {
-          /* sink failures must not tear down stdout reading */
-        }
-      }
-    });
-
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk: string) => {
-      stderrChunks.push(chunk);
-    });
-
-    child.on("error", (err) => {
-      settle({
-        ok: false,
-        stdout: stdoutChunks.join(""),
-        stderr: stderrChunks.join(""),
-        reason: err.message,
-        attempts: 1,
-      });
-    });
-
-    child.on("close", (code, signal) => {
-      const stdout = stdoutChunks.join("");
-      const stderr = stderrChunks.join("");
-      const ok = !timedOut && !stdoutOverflowed && code === 0;
-      if (ok) {
-        settle({ ok: true, stdout, stderr, attempts: 1 });
-        return;
-      }
-      let reason: string;
-      if (stdoutOverflowed) {
-        reason = `mra ask stdout exceeded ${MAX_MRA_STDOUT_BYTES} bytes`;
-      } else if (timedOut) {
-        reason = `mra ask timed out after ${timeoutMs}ms`;
-      } else {
-        const lastStderrLine = stderr.trim().split("\n").pop();
-        reason = `mra ask exited with code=${code ?? "null"}${
-          signal ? ` signal=${signal}` : ""
-        }${stderr.trim() ? `: ${lastStderrLine}` : ""}`;
-      }
-      settle({ ok: false, stdout, stderr, reason, attempts: 1 });
-    });
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1039,10 +675,6 @@ export async function runMraAnalyze(
   );
 }
 
-interface ReposJson {
-  repos: Array<{ name: string; archived?: boolean; clone?: boolean }>;
-}
-
 /**
  * Read `<workspace>/.collab/repos.json` and return the names of every
  * repo that (a) is not archived and (b) has a `.mra/pkb/` directory
@@ -1069,81 +701,4 @@ export function listMraWorkspaceReposWithPkb(workspace: string): string[] {
     if (loadPkbBase(repoPath).length > 0) out.push(r.name);
   }
   return out;
-}
-
-/**
- * Map a GitHub `owner/repo` slug to the mra project NAME whose local clone's
- * origin points at it. Enumerates `.collab/repos.json` (all non-archived repos,
- * not just PKB-having ones). Used by the review flow to turn a PR link into the
- * `<project>` arg for `mra review`. Case-insensitive; `.git` stripped.
- */
-export function resolveProjectByRemote(
-  workspace: string,
-  ownerRepo: string,
-): string | undefined {
-  const want = normalizeSlug(ownerRepo);
-  // 1. Preferred: repos.json-registered (non-archived) repos — the mra-managed
-  //    manifest. Fast path that respects the operator's curated set.
-  const fromManifest = matchManifestRepo(workspace, want);
-  if (fromManifest) return fromManifest;
-  // 2. Fallback: any git repo physically present under the workspace whose
-  //    origin matches. A cloned-but-UNREGISTERED repo (not in repos.json) can
-  //    still be reviewed — `mra review` only needs the dir to exist; dep-graph
-  //    context just degrades. Without this, a valid clone missing from the
-  //    manifest is wrongly reported as "not in workspace" (live-found 2026-06-23).
-  return matchWorkspaceDir(workspace, want);
-}
-
-function matchManifestRepo(workspace: string, want: string): string | undefined {
-  const reposJson = path.join(workspace, ".collab", "repos.json");
-  if (!existsSync(reposJson)) return undefined;
-  let manifest: ReposJson;
-  try {
-    manifest = JSON.parse(readFileSync(reposJson, "utf8")) as ReposJson;
-  } catch {
-    return undefined;
-  }
-  for (const r of manifest.repos ?? []) {
-    if (r.archived) continue;
-    if (originSlugOf(path.join(workspace, r.name)) === want) return r.name;
-  }
-  return undefined;
-}
-
-function matchWorkspaceDir(workspace: string, want: string): string | undefined {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(workspace, { withFileTypes: true });
-  } catch {
-    return undefined;
-  }
-  for (const e of entries) {
-    if (!e.isDirectory() || e.name.startsWith(".")) continue;
-    if (originSlugOf(path.join(workspace, e.name)) === want) return e.name;
-  }
-  return undefined;
-}
-
-/** `owner/repo` slug of a repo's `origin` remote, or undefined (not a git repo / no origin). */
-function originSlugOf(repoPath: string): string | undefined {
-  if (!existsSync(path.join(repoPath, ".git"))) return undefined;
-  let remote = "";
-  try {
-    remote = execFileSync("git", ["-C", repoPath, "remote", "get-url", "origin"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .toString()
-      .trim();
-  } catch {
-    return undefined;
-  }
-  return remote ? normalizeSlug(remote) : undefined;
-}
-
-/** Reduce a remote URL or `owner/repo` to a lowercase `owner/repo` (no `.git`). */
-function normalizeSlug(s: string): string {
-  const noGit = s.replace(/\.git$/, "");
-  const m = /[:/]([^/:]+\/[^/]+)$/.exec(noGit) ?? /^([^/]+\/[^/]+)$/.exec(noGit);
-  return (m ? m[1] : noGit).toLowerCase();
 }
