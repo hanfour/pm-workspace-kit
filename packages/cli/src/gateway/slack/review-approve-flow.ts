@@ -29,6 +29,8 @@ import { parsePrRefs, type PrRef } from "../review/pr-ref";
 import { AUTOMATIC_APPROVAL_RELEASE_READY, findProtectionExemption } from "../review/policy";
 import { withAuthorizationLock } from "../authorization-lock";
 import type { ReviewGateway } from "./review";
+import { decideApproval } from "../review-approval-policy";
+import { approvalRefusalReason } from "./review-messages";
 import { protectionNotReadyMessage } from "../review/policy";
 
 export interface ApproveFlowDeps {
@@ -83,6 +85,19 @@ export class ApproveFlow {
           throw new Error("approval policy or admin authorization was revoked");
         if (review.repoAllowlist && !review.repoAllowlist.includes(slug))
           throw new Error("repository is no longer allowlisted");
+        // The offer may have been saved under another rule: mra can report new
+        // measured methods, or the switch can change, in the hours it stays open.
+        const decision = decideApproval({
+          provider: ref.provider,
+          approvalMethods: gateway.approvalMethods?.(),
+          allowClaudeProvider: review.approval.allowClaudeProvider,
+        });
+        if (decision.kind !== "approve") {
+          throw new Error(
+            approvalRefusalReason(decision, ref.provider ?? "未知")
+              ?? "claude 的 review 不能用來 approve（`review.approval.allowClaudeProvider` 未開啟）",
+          );
+        }
         const token = resolveReviewGhToken(live.review) ?? resolveGithubToken(live.github);
         const policyRevision = JSON.stringify({
           admins: [...live.admins].sort(), blocklist: [...live.blocklist].sort(), review,
@@ -343,10 +358,19 @@ export class ApproveFlow {
         const count = n >= 1 ? `${n} 個 blocker` : "blocker";
         return `:information_source: ${slug}#${ref.number} 的 review 發現 ${count}（GitHub 已標記 CHANGES_REQUESTED），因此未提供 approve。請修正後重新 \`:cr:\` review。`;
       }
-      // With the setting on, a protocol claude review can be approved, so a
-      // missing offer there is an expired or used one, not a refusal.
-      if (last?.providerMode === "claude" && !review.approval.allowClaudeProvider) {
-        return `:information_source: ${slug}#${ref.number} 最近一次 review 由 claude 審查，claude 的 review 不能用來 approve。要 approve 請在 codex 可用時重新 \`:cr:\` review。`;
+      // When the policy would approve this provider, a missing offer is an
+      // expired or used one, not a refusal.
+      if (last?.providerMode) {
+        const decision = decideApproval({
+          provider: last.providerMode,
+          approvalMethods: this.deps.gateway.approvalMethods?.(),
+          allowClaudeProvider: review.approval.allowClaudeProvider,
+        });
+        const reason = approvalRefusalReason(decision, last.providerMode);
+        if (reason) return `:information_source: ${slug}#${ref.number} 最近一次 review 由 ${last.providerMode} 審查，${reason}。`;
+        if (decision.kind === "refuse") {
+          return `:information_source: ${slug}#${ref.number} 最近一次 review 由 claude 審查，claude 的 review 不能用來 approve。要 approve 請在 codex 可用時重新 \`:cr:\` review。`;
+        }
       }
     }
     return generic;

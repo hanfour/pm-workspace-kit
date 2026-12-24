@@ -1,0 +1,49 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { decideApproval, type ApprovalMethod } from "../src/gateway/review-approval-policy";
+
+const m = (primary: "codex" | "claude", confirm: "codex" | "claude" | null): ApprovalMethod => ({ primary, confirm });
+
+describe("decideApproval, legacy rule (approvalMethods absent)", () => {
+  it("approves codex whatever the switch says", () => {
+    assert.deepEqual(decideApproval({ provider: "codex", approvalMethods: undefined, allowClaudeProvider: false }), { kind: "approve" });
+    assert.deepEqual(decideApproval({ provider: "codex", approvalMethods: undefined, allowClaudeProvider: true }), { kind: "approve" });
+  });
+  it("approves claude only with the switch on", () => {
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: undefined, allowClaudeProvider: true }), { kind: "approve" });
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: undefined, allowClaudeProvider: false }),
+      { kind: "refuse", reason: "claude-switch-off" });
+  });
+  it("keeps approving a provider mode that names no single agent, as before", () => {
+    assert.deepEqual(decideApproval({ provider: "fallback", approvalMethods: undefined, allowClaudeProvider: false }), { kind: "approve" });
+  });
+});
+
+describe("decideApproval, measured rule (approvalMethods present)", () => {
+  it("refuses everything on an empty list, switch on or off", () => {
+    for (const provider of ["codex", "claude"] as const) {
+      for (const allowClaudeProvider of [true, false]) {
+        assert.deepEqual(decideApproval({ provider, approvalMethods: [], allowClaudeProvider }), { kind: "refuse", reason: "not-qualified" });
+      }
+    }
+  });
+  it("approves outright on a confirm-less entry for that provider only", () => {
+    const list = [m("codex", null)];
+    assert.deepEqual(decideApproval({ provider: "codex", approvalMethods: list, allowClaudeProvider: false }), { kind: "approve" });
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: list, allowClaudeProvider: true }), { kind: "refuse", reason: "not-qualified" });
+  });
+  it("lets a qualified claude through with the switch off", () => {
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: [m("claude", null)], allowClaudeProvider: false }), { kind: "approve" });
+  });
+  it("asks for confirmation when only confirmed entries exist", () => {
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: [m("codex", null), m("claude", "codex")], allowClaudeProvider: false }),
+      { kind: "needs-confirmation", by: "codex" });
+  });
+  it("prefers the outright entry when both exist for one provider", () => {
+    assert.deepEqual(decideApproval({ provider: "claude", approvalMethods: [m("claude", "codex"), m("claude", null)], allowClaudeProvider: false }), { kind: "approve" });
+  });
+  it("refuses a provider mode that is not a single agent", () => {
+    assert.deepEqual(decideApproval({ provider: "dual", approvalMethods: [m("codex", null)], allowClaudeProvider: true }), { kind: "refuse", reason: "not-qualified" });
+    assert.deepEqual(decideApproval({ provider: undefined, approvalMethods: [m("codex", null)], allowClaudeProvider: true }), { kind: "refuse", reason: "not-qualified" });
+  });
+});

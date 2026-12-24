@@ -1,6 +1,7 @@
 import type { PrRef } from "../review/pr-ref";
 import type { FinalizedReview } from "../review/claim";
 import type { SaveOfferResult } from "../review/approval";
+import type { ApprovalDecision } from "../review-approval-policy";
 import { mraFailureCodeMeaning, type MraFailureCode } from "../../adapters/mra-review-protocol";
 
 /** Fields of an mra review result that shape the Slack result line. */
@@ -55,6 +56,40 @@ export function canConfirmApproveFromReview(res: ReviewOutcome): boolean {
   return res.protocolVersion === "1.0" && typeof res.artifactSha256 === "string" &&
     typeof res.analyzedHeadSha === "string" && res.blockerCount === 0 &&
     (res.status === "COMMENT" || res.status === "COMMENTED");
+}
+
+/**
+ * The clause saying why a measured-rule decision withholds approve, or
+ * undefined when the decision is not one of those (approve, or the name rule's
+ * claude-switch-off, which keeps its own text).
+ */
+export function approvalRefusalReason(decision: ApprovalDecision, provider: string): string | undefined {
+  if (decision.kind === "needs-confirmation") {
+    return `這種審查方式（${provider}）需要先由 ${decision.by} 複核才能 approve，目前尚未支援複核`;
+  }
+  if (decision.kind === "refuse" && decision.reason === "not-qualified") {
+    return `這種審查方式（${provider}）尚未通過量測，不能用來 approve`;
+  }
+  return undefined;
+}
+
+/**
+ * The note under a clean review that got no approve offer. A measured-rule
+ * refusal names its own reason. Otherwise only a claude review has anything to
+ * say, and the switch is named only when the name rule is the one in force.
+ */
+export function approvalWithheldNote(args: {
+  decision: ApprovalDecision;
+  provider: string;
+  measured: boolean;
+  failedOver: boolean;
+  legacyPath: boolean;
+}): string {
+  const reason = approvalRefusalReason(args.decision, args.provider);
+  if (reason) return `\n這次由 ${args.provider} 審查，${reason}。`;
+  if (args.provider !== "claude") return "";
+  if (args.legacyPath) return claudeNoApproveNote(args.failedOver, "legacy");
+  return args.measured ? "" : claudeNoApproveNote(args.failedOver, "policy");
 }
 
 /**

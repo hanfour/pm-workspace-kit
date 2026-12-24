@@ -28,6 +28,7 @@ import {
   resolveProjectByRemote,
   runMraReview,
   resolveReviewPath,
+  mraApprovalMethods,
   runMraAnalyze,
   readMraPkbStatus,
 } from "../../adapters/mra";
@@ -74,6 +75,8 @@ export const realReviewGateway = {
   runMraWhyCapture,
   /** Who will post a review with this provider: PMK (`protocol`) or mra (`legacy`). */
   resolveReviewPath,
+  /** The review methods the installed mra reports as measured; undefined when it states none. */
+  approvalMethods: mraApprovalMethods,
   runMraAnalyze,
   resolveRepoSlug,
   repoVisibility,
