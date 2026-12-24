@@ -18,28 +18,24 @@ import { markPriorReviewComments } from "../../adapters/github";
 import type { WebClient } from "@slack/web-api";
 import type { GatewayConfig, resolveReviewConfig } from "../config";
 import { appendGatewayEvent, type ReviewDedupedEvent, type ReviewFailureClass, type ReviewHistoryRecord, type ReviewSkippedEvent } from "../events";
-import type { MraFailureCode } from "../../adapters/mra-review-protocol";
+import type { MraFailureCode, ReviewStrategy } from "../../adapters/mra-review-protocol";
 import type { PrRef } from "../review/pr-ref";
 import { redactSecrets } from "../redact";
 import {
   claimReview, forceClaimReview, finalizeReview, markReviewUnconfirmed, readFinalizedReview, readReviewClaimState,
   releaseReview, setRunPhase, settleRunClaim, type ReviewRef, type ReviewRun, type RunOutcome, type RunPhase,
 } from "../review/claim";
-import { peekApprovalOffer, saveApprovalOffer, type SaveOfferResult } from "../review/approval";
+import { peekApprovalOffer } from "../review/approval";
 import { isAdmin } from "../config";
-import { effectiveMraReviewStrategy, findProtectionExemption } from "../review/policy";
-import { decideApproval } from "../review-approval-policy";
+import { effectiveMraReviewStrategy } from "../review/policy";
 import type { ReviewGateway } from "./review";
 import { admissionRefusal, admissionRefusalMessage, type AdmissionRequest } from "./review-admission";
 import { resolveReviewTarget } from "./review-target";
 import {
   alreadyReviewedMessage,
-  approveOfferNote,
-  approvalWithheldNote,
   reviewInProgressMessage,
   postMayStillLandMessage,
   priorRunUnreadableMessage,
-  canConfirmApproveFromReview,
   reviewResultText,
   reviewOutOfTimeMessage,
   mraFailureLogLine,
@@ -54,6 +50,7 @@ import {
   reviewRanOutOfTime,
 } from "./review-backend";
 import { ReviewProgress } from "./review-progress";
+import { concludeApproval } from "./review-approval-step";
 import { newReviewRunDir, pkbNeedsBuild, removeReviewRunDir } from "../review/workspace";
 import { mraChildGhEnv, reconcileRun } from "../review/reconcile";
 
@@ -280,6 +277,12 @@ export class ReviewRunner {
       this.deps.onLog(`review: reply failed: ${(err as Error).message}`);
       return undefined;
     }
+  }
+
+  /** A progress message of its own, for a step that runs after the review was posted. */
+  private async startProgress(channel: string, threadTs: string, headline: string, strategy: ReviewStrategy): Promise<ReviewProgress | undefined> {
+    const ts = await this.replyWithTs(channel, threadTs, `${headline}\n▱▱▱▱▱ 5%\n目前:準備工作區`);
+    return ts ? new ReviewProgress({ web: this.deps.web, channel, ts, strategy, headline, onLog: this.deps.onLog }) : undefined;
   }
 
   /**
@@ -774,47 +777,21 @@ export class ReviewRunner {
         blockerCount: res.blockerCount,
         commentCount: res.commentCount,
       });
-      // What the thread can actually accept, so the result line below never
-      // invites an `approve` reply that would be refused.
-      let offer: SaveOfferResult | undefined;
-      // Whether this review's way of reviewing may be approved is the approval
-      // policy's call: mra's measured methods when it reports them, otherwise the
-      // provider-name rule (a claude review only with allowClaudeProvider).
-      const approvalMethods = gateway.approvalMethods?.();
-      const decision = decideApproval({
-        provider: providerMode,
-        approvalMethods,
-        allowClaudeProvider: ctx.review.approval.allowClaudeProvider,
+      await concludeApproval({
+        gateway,
+        breaker: this.providerBreaker,
+        onLog,
+        currentConfig: this.deps.currentConfig,
+        signal: controller.signal,
+        backoff: (ms, signal) => this.backoff(ms, signal),
+        deliver,
+        startProgress: (headline, confirmStrategy) => this.startProgress(ctx.channelId, ctx.threadTs, headline, confirmStrategy),
+        reply: (text) => this.deps.reply(ctx.channelId, ctx.threadTs, text),
+      }, {
+        slug, owner: slugOwner, repo: slugRepo, ref, head, res, provider: providerMode, reviewPath,
+        review: ctx.review, channelId: ctx.channelId, threadTs: ctx.threadTs, actor: ctx.reactorUserId,
+        origin: ctx.origin, token: ctx.token, mraArgs,
       });
-      const approvalOn = ctx.review.approval.enabled && decision.kind === "approve";
-      if (approvalOn && canConfirmApproveFromReview(res)) {
-        offer = saveApprovalOffer(ctx.channelId, ctx.threadTs, {
-          owner: slugOwner,
-          repo: slugRepo,
-          number: ref.number,
-          url: ref.url,
-          headSha: head.sha,
-          baseRef: head.baseRef,
-          artifactSha256: res.artifactSha256!,
-          contextVersion: head.updatedAt,
-          provider: providerMode,
-        });
-      }
-      const offerUsable = offer === undefined || (offer.saved && offer.refCount === 1);
-      const resultText =
-        reviewResultText(slug, ref, res, approvalOn && offerUsable,
-          !!findProtectionExemption(ctx.review.approval, slug), ctx.origin) +
-        (offer ? approveOfferNote(offer) : "") +
-        (ctx.review.approval.enabled && !offer && (res.blockerCount ?? 0) === 0
-          ? approvalWithheldNote({
-              decision,
-              provider: providerMode,
-              measured: approvalMethods !== undefined,
-              failedOver: ctx.review.providerMode === "codex",
-              legacyPath: reviewPath === "legacy",
-            })
-          : "");
-      await deliver(resultText);
     } catch (err) {
       if (posted) {
         // The review is on GitHub. What failed is our own bookkeeping after it,

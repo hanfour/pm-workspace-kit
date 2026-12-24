@@ -104,6 +104,8 @@ function parseApprovalMethods(parsed: Record<string, unknown>): ApprovalMethod[]
     const { primary, confirm } = entry as { primary?: unknown; confirm?: unknown };
     if (typeof primary !== "string" || !PROTOCOL_PROVIDERS.has(primary)) return [];
     if (confirm !== null && (typeof confirm !== "string" || !PROTOCOL_PROVIDERS.has(confirm))) return [];
+    // A reviewer confirming itself is not a second opinion.
+    if (confirm === primary) return [];
     methods.push({ primary: primary as ProtocolProvider, confirm: confirm as ProtocolProvider | null });
   }
   return methods;
