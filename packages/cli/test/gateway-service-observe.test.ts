@@ -22,6 +22,18 @@ describe("Job from launchctl print", () => {
     assert.equal(jobFrom({ kind: "printed", text: "gui/501/com.pmk.gateway = {\n}" }, PLIST).kind, "unknown");
   });
 
+  it("a loaded job whose program is gone says so; one that can run, or was not checked, does not", () => {
+    const text = printText(PLIST, ["/gone/node", "/e", "gateway", "start"], 47334);
+    const gone = jobFrom({ kind: "printed", text }, PLIST, () => false);
+    assert.equal(gone.kind === "loaded" ? gone.missingProgram : "not loaded", "/gone/node");
+    for (const job of [jobFrom({ kind: "printed", text }, PLIST, () => true), jobFrom({ kind: "printed", text }, PLIST)]) {
+      assert.equal(job.kind === "loaded" && "missingProgram" in job, false);
+    }
+    // A bare command name is resolved by launchd through PATH: nothing to check here.
+    const bare = jobFrom({ kind: "printed", text: printText(PLIST, ["node", "/e"], 1) }, PLIST, () => false);
+    assert.equal(bare.kind === "loaded" && "missingProgram" in bare, false);
+  });
+
   it("loaded from the installed plist is ours, with args and pid", () => {
     const job = jobFrom({ kind: "printed", text: printText(PLIST, ["/n", "/e", "gateway", "start"], 47334) }, PLIST);
     assert.deepEqual(job, { kind: "loaded", owner: "ours", path: PLIST, args: ["/n", "/e", "gateway", "start"], pid: 47334 });

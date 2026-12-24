@@ -5,7 +5,16 @@ import type { GatewayRunState } from "./run-state";
 /** What launchd reports for the label. `owner` compares the loaded path with the installed plist path. */
 export type Job =
   | { kind: "absent" }
-  | { kind: "loaded"; owner: "ours" | "foreign"; path: string; args: readonly string[]; pid?: number }
+  | {
+      kind: "loaded"; owner: "ours" | "foreign"; path: string; args: readonly string[]; pid?: number;
+      /**
+       * The program launchd would start, when it is an absolute path that can
+       * no longer be run. launchd keeps the definition it loaded, so a plist
+       * rewritten since, or a runtime removed since, leaves a job whose running
+       * process is fine and whose next start cannot happen.
+       */
+      missingProgram?: string;
+    }
   | { kind: "unknown"; reason: string };
 
 /** The gateway process runtime.json names, checked against `ps`. */
@@ -53,6 +62,8 @@ export interface ObserveDeps {
   ps: (pid: number) => PsResult;
   readRunState: () => RunStateRead;
   plistExists: () => boolean;
+  /** Whether a file at this absolute path can be executed. Without it the loaded program is not checked. */
+  canRun?: (file: string) => boolean;
 }
 
 /** ps reports a start floored to the second; a clock may round the other way by up to this much. */
@@ -70,17 +81,21 @@ export function recordedBy(psStartMs: number, recordedMs: number): boolean {
   return recordedMs >= psStartMs - EARLY_MS;
 }
 
-export function jobFrom(print: PrintResult, plistPath: string): Job {
+export function jobFrom(print: PrintResult, plistPath: string, canRun?: (file: string) => boolean): Job {
   if (print.kind === "not-listed") return { kind: "absent" };
   if (print.kind === "failed") return { kind: "unknown", reason: print.reason };
   const def = parseLaunchctlPrint(print.text);
   if (!def || def.path === undefined) return { kind: "unknown", reason: "launchctl print output did not parse" };
+  // launchd resolves a bare name through PATH; only an absolute path can be checked here.
+  const program = def.programArguments[0];
+  const missing = canRun !== undefined && program?.startsWith("/") && !canRun(program);
   return {
     kind: "loaded",
     owner: def.path === plistPath ? "ours" : "foreign",
     path: def.path,
     args: def.programArguments,
     ...(def.pid === undefined ? {} : { pid: def.pid }),
+    ...(missing ? { missingProgram: program } : {}),
   };
 }
 
@@ -114,7 +129,7 @@ export function procFrom(read: RunStateRead, ps: (pid: number) => PsResult): Pro
 }
 
 export function observeJob(d: ObserveDeps): Job {
-  return jobFrom(d.print(), d.plistPath);
+  return jobFrom(d.print(), d.plistPath, d.canRun);
 }
 
 export function observe(d: ObserveDeps): Observation {

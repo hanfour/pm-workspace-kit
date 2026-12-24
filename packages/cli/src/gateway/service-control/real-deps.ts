@@ -103,6 +103,14 @@ export function realServiceDeps(): ServiceDeps {
     ps: realPs,
     readRunState: () => readRunStateFile(),
     plistExists: () => launchd && fs.existsSync(plistPath),
+    canRun: (file) => {
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     removePlist: () => fs.rmSync(plistPath, { force: true }),
     kill: (pid, signal) => {
       refuseInsideTests(`kill ${signal}`);

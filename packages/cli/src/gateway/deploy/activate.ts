@@ -22,7 +22,7 @@ export interface ActivateResult {
 }
 
 /** restart outcomes that changed nothing. */
-const REFUSALS: ReadonlySet<RestartOutcome> = new Set(["unknown", "foreign-job", "stopping", "standalone-running", "changed"]);
+const REFUSALS: ReadonlySet<RestartOutcome> = new Set(["unknown", "foreign-job", "stopping", "standalone-running", "stale-definition", "changed"]);
 
 type Runs = "current" | "other" | "undetermined";
 

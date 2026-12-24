@@ -10,6 +10,10 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+### Fixed
+
+- **A restart is refused when launchd would start a program that is gone.** launchd keeps the definition it loaded. On 2026-12-23 it still named a node that had been removed while the plist on disk already named the new one; the running gateway was fine until `gateway deploy` restarted it, launchd answered 78 (EX_CONFIG), the rollback failed the same way, and the gateway was down for about 6 minutes. `restart`, `activate`, `deploy` and `rollback` now check that the loaded definition's program can be run, refuse with `stale-definition` before changing anything (links restored), and print the reload steps.
+
 ## [v0.49.2] — 2026-12-23 — A claude review on the protocol path is accepted
 
 ### Fixed

@@ -45,7 +45,7 @@ export type Changed = "changed";
 export type StopOutcome =
   | "stopped" | "stopping" | "failed" | "standalone-running" | "still-running" | "not-running" | Changed | Refusal;
 export type RestartOutcome =
-  | "restarted" | "not-ready" | "failed" | "still-running" | "stopping" | "standalone-running" | Changed | Refusal;
+  | "restarted" | "not-ready" | "failed" | "still-running" | "stopping" | "standalone-running" | "stale-definition" | Changed | Refusal;
 export type InstallLoadOutcome = "loaded" | "written" | Changed;
 export type UninstallOutcome = "uninstalled" | "stopping" | "standalone-running" | "failed" | "unknown" | Changed;
 
@@ -320,6 +320,14 @@ export async function restartService(d: ServiceDeps): Promise<RestartResult> {
         return result(a.outcome, [
           `a standalone gateway runs (${old ? pidOf(old) : "unknown pid"}) and the LaunchAgent is not loaded; starting launchd beside it would run two bots. Nothing was changed.`,
           "Stop it with `pmk gateway stop`, then run `pmk gateway restart` to start the LaunchAgent.",
+        ]);
+      }
+      if (a.outcome === "stale-definition") {
+        const program = o.job.kind === "loaded" ? o.job.missingProgram : undefined;
+        return result(a.outcome, [
+          `the definition launchd has loaded for ${d.label} starts ${program}, which is not there or cannot be run; a restart would stop the running gateway and nothing could start. Nothing was changed.`,
+          "If the plist names the same program, first run `pmk gateway install-service --force` with the node you want. Then reload the LaunchAgent (this stops, then starts the gateway):",
+          ...reloadSteps(d.uid, d.plistPath, d.label).map((l) => `  ${l}`),
         ]);
       }
       return result(a.outcome, refusalLines(d, o, a.outcome));

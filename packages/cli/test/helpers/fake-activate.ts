@@ -6,7 +6,7 @@ import type { GatewayProc, Job, Observation } from "../../src/gateway/service-co
 const PLIST = "/home/x/Library/LaunchAgents/com.pmk.gateway.plist";
 
 /** What one restart does: start the release `current` names, fail and keep or lose the old process, or refuse. */
-export type Step = "ready" | "ready-other-release" | "not-ready-old-kept" | "not-ready-down" | "throws" | "unknown" | "foreign-job" | "stopping" | "standalone-running" | "changed";
+export type Step = "ready" | "ready-other-release" | "not-ready-old-kept" | "not-ready-down" | "throws" | "unknown" | "foreign-job" | "stopping" | "standalone-running" | "stale-definition" | "changed";
 
 export type Where = "loaded-current" | "loaded-other" | "loaded-foreign" | "job-unknown" | "plist-current" | "plist-other" | "no-plist";
 
