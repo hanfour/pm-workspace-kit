@@ -366,6 +366,9 @@ export class ApproveFlow {
           approvalMethods: this.deps.gateway.approvalMethods?.(),
           allowClaudeProvider: review.approval.allowClaudeProvider,
         });
+        // A rule that cannot be read right now says nothing about why the
+        // offer is missing; the approve step reports it when there is one.
+        if (decision.kind === "refuse" && decision.reason === "rule-unreadable") continue;
         const reason = approvalRefusalReason(decision, last.providerMode);
         if (reason) return `:information_source: ${slug}#${ref.number} 最近一次 review 由 ${last.providerMode} 審查，${reason}。`;
         if (decision.kind === "refuse") {

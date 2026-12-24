@@ -88,10 +88,12 @@ export function approvalWithheldNote(args: {
   failedOver: boolean;
   legacyPath: boolean;
 }): string {
+  // A legacy-path review never had an approve to offer, whatever the rule is
+  // or whether it could be read, so it keeps the text it always had.
+  if (args.legacyPath) return args.provider === "claude" ? claudeNoApproveNote(args.failedOver, "legacy") : "";
   const reason = approvalRefusalReason(args.decision, args.provider);
   if (reason) return `\n這次由 ${args.provider} 審查，${reason}。`;
   if (args.provider !== "claude") return "";
-  if (args.legacyPath) return claudeNoApproveNote(args.failedOver, "legacy");
   return args.measured ? "" : claudeNoApproveNote(args.failedOver, "policy");
 }
 

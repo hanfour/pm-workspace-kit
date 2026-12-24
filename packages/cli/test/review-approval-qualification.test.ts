@@ -34,7 +34,8 @@ const protocolResult = {
 };
 const m = (primary: "codex" | "claude", confirm: "codex" | "claude" | null): ApprovalMethod => ({ primary, confirm });
 
-function run(opts: { providerMode: "codex" | "claude"; allowClaude?: boolean; methods?: ApprovalMethod[] }) {
+type Rule = ApprovalMethod[] | "unreadable";
+function run(opts: { providerMode: "codex" | "claude"; allowClaude?: boolean; methods?: Rule; path?: "protocol" | "legacy" }) {
   const gateway = {
     resolveProjectByRemote: () => "widgets",
     resolveRepoSlug: async () => "acme/widgets",
@@ -43,7 +44,7 @@ function run(opts: { providerMode: "codex" | "claude"; allowClaude?: boolean; me
     repoVisibility: async () => "private",
     getAuthUser: async () => "review-bot",
     createPullRequestReview: async () => ({ reviewId: 98, state: "COMMENTED" }),
-    resolveReviewPath: () => "protocol",
+    resolveReviewPath: () => opts.path ?? "protocol",
     approvalMethods: () => opts.methods,
     findMraReviewOnCommit: async () => null,
     findReviewByRunId: async () => null,
@@ -107,6 +108,26 @@ describe("the review runner under measured approval methods", () => {
     assert.ok(text().includes("需要先由 codex 複核"), text());
     assert.ok(!text().includes("allowClaudeProvider"), text());
   });
+
+  it("a rule that cannot be read offers nothing and says to try again", async () => {
+    const { coordinator, text } = run({ providerMode: "codex", methods: "unreadable", allowClaude: true });
+    await coordinator.fromMessage(trigger);
+    assert.equal(peekApprovalOffer("C1", "1.1")?.length ?? 0, 0);
+    assert.ok(text().includes("讀不到 mra 回報的 approve 規則"), text());
+  });
+
+  it("a legacy-path codex review says nothing about a rule that cannot be read", async () => {
+    const { coordinator, text } = run({ providerMode: "codex", methods: "unreadable", path: "legacy" });
+    await coordinator.fromMessage(trigger);
+    assert.ok(!text().includes("讀不到"), text());
+  });
+
+  it("a legacy-path claude review keeps its old note when the rule cannot be read", async () => {
+    const { coordinator, text } = run({ providerMode: "claude", methods: "unreadable", path: "legacy" });
+    await coordinator.fromMessage(trigger);
+    assert.ok(!text().includes("讀不到"), text());
+    assert.ok(text().includes("claude 的 review 不能用來 approve"), text());
+  });
 });
 
 function reservation(provider: string | undefined): ApprovalReservation {
@@ -124,7 +145,7 @@ function reservation(provider: string | undefined): ApprovalReservation {
   };
 }
 
-function flow(opts: { methods?: ApprovalMethod[]; allowClaude?: boolean; fetchText?: string }) {
+function flow(opts: { methods?: Rule; allowClaude?: boolean; fetchText?: string }) {
   const posted: unknown[] = [];
   const replies: string[] = [];
   const deps: ApproveFlowDeps = {
@@ -186,6 +207,15 @@ describe("approve re-checks the policy at approve time", () => {
     const { flow: f, posted } = flow({ methods: [m("codex", null)] });
     await f.publishReservation(reservation(undefined), "U_ADMIN");
     assert.equal(posted.length, 0);
+  });
+
+  it("refuses every offer while the rule cannot be read, whatever the switch says", async () => {
+    for (const provider of ["codex", "claude", undefined]) {
+      const { flow: f, posted, replies } = flow({ methods: "unreadable", allowClaude: true });
+      await f.publishReservation(reservation(provider), "U_ADMIN");
+      assert.equal(posted.length, 0, `no POST for ${provider}`);
+      assert.ok(replies.some((r) => r.includes("讀不到 mra 回報的 approve 規則")), replies.join("\n"));
+    }
   });
 
   it("refuses a confirm-only method and names the confirmer", async () => {
