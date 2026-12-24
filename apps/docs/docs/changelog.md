@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.49.3] — 2026-12-24 — A restart checks the program first, and the gateway loads no known advisories
+
 ### Fixed
 
 - **`doctor` no longer reports its own time limit as a network failure.** The setup section gives its Slack checks one shared deadline. When that deadline passed a moment before the section's own timer fired, the channel check threw "timeout", the read check classified it like any Slack error, and the report said "the request to Slack failed (unexpected error); check the network and run it again" for a request that had never been sent. A deadline is now its own error (`SlackDeadlineReached`) that the read check lets through, so the line reads "not checked: timeout". A request cut off by the deadline while in flight is treated the same way. Found through a test that failed once on a slow CI machine.
