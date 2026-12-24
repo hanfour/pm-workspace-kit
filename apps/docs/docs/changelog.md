@@ -10,6 +10,19 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.50.0] — 2026-12-24 — An approve follows what mra has measured, when mra reports it
+
+### Changed
+
+- **Whether a finished review can be approved follows mra's report.** `mra integration describe` may now list `approvalMethods`: the ways of reviewing that passed measurement (a provider alone, or a provider confirmed by a second one). When the list is there it is the whole rule. A review on a provider listed alone can be approved; one listed only with a confirming provider is not offered yet (confirming reviews are a later change); one that is not listed is not offered, and Slack says its way of reviewing has not passed measurement. `review.approval.allowClaudeProvider` has no effect under this rule.
+- **Nothing changes until mra reports the list.** mra reports it only once the operator keeps a qualification file. Without it the rule is the one before: codex can be approved, claude only with `allowClaudeProvider`.
+- The approve step asks the rule again before any GitHub call, so an offer saved under one rule is not approved under another. A refusal there does not use up the authorization.
+- A probe of mra that returns nothing approves nothing until it answers.
+
+### Added
+
+- `gateway doctor` shows which rule is in force: `approvalRule=legacy (by provider name)` or `approvalRule=measured (...)`, and warns when `allowClaudeProvider` is on under the measured rule.
+
 ## [v0.49.4] — 2026-12-24 — A review moves to claude after one failed codex run, and a missing model CLI is reported at start
 
 ### Fixed
