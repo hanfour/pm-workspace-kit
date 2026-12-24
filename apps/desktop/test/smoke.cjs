@@ -593,6 +593,11 @@ app.on('browser-window-created', (_event, win) => {
         await win.webContents.executeJavaScript(`document.querySelector('.monaco-editor .native-edit-context, .monaco-editor textarea.inputarea').focus()`);
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: [modifier] });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: [modifier] });
+        // insertText does not travel with the key events: it can reach the
+        // editor before select-all has, and is then added to the document
+        // instead of replacing it (3 of 72 CI runs). Type only once the
+        // editor shows the selection.
+        await waitFor(`document.querySelector('.monaco-editor .selected-text') !== null`);
         await win.webContents.insertText('---\ndoc_id: ' + id + '\n---\n');
       };
       await editGraph('broken"]]]');
