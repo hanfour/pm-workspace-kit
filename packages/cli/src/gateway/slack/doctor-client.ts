@@ -1,5 +1,5 @@
 import { WebClient } from "@slack/web-api";
-import type { KnowledgeWebClient } from "../knowledge-threads/slack-api";
+import { SlackDeadlineReached, type KnowledgeWebClient } from "../knowledge-threads/slack-api";
 
 /**
  * When a doctor request to Slack must be over. `signal` ends it early: once
@@ -22,9 +22,19 @@ export const DOCTOR_SLACK_LIMITS = (() => {
   return { timeoutMs, retries, backoffMs, worstMs: (retries + 1) * timeoutMs + retries * backoffMs };
 })();
 
+/**
+ * The deadline of a call nobody gave one: past the call's own worst case, so
+ * its attempts end on their own limits and what it reports is what happened
+ * to them (no answer, an HTTP status), not a deadline.
+ */
 export function defaultDeadline(): SlackDeadline {
-  return { at: Date.now() + DOCTOR_SLACK_LIMITS.worstMs };
+  return { at: Date.now() + DOCTOR_SLACK_LIMITS.worstMs + OWN_LIMITS_MARGIN_MS };
 }
+
+const OWN_LIMITS_MARGIN_MS = 1_000;
+
+/** A timer may fire this much before the moment it was set for. */
+const TIMER_EARLY_MS = 5;
 
 /** A request that failed before Slack answered it, or an HTTP error status. */
 const RETRYABLE = new Set(["slack_webapi_request_error", "slack_webapi_http_error"]);
@@ -45,7 +55,7 @@ export async function doctorSlackCall<T>(
   const { timeoutMs, retries, backoffMs } = DOCTOR_SLACK_LIMITS;
   for (let attempt = 0; ; attempt++) {
     const left = deadline.at - Date.now();
-    if (deadline.signal?.aborted || left <= 0) throw new Error("timeout");
+    if (deadline.signal?.aborted || left <= 0) throw new SlackDeadlineReached();
     const client = new WebClient(token, {
       timeout: Math.min(timeoutMs, left),
       retryConfig: { retries: 0 },
@@ -55,6 +65,10 @@ export async function doctorSlackCall<T>(
     try {
       return await call(client);
     } catch (err) {
+      // The attempt's HTTP timeout was what was left before the deadline, so a
+      // request that failed at the deadline was cut off by it. Reported as a
+      // network failure, it sent the operator to check a network that was fine.
+      if (deadline.signal?.aborted || deadline.at - Date.now() <= TIMER_EARLY_MS) throw new SlackDeadlineReached();
       const retryable = RETRYABLE.has((err as { code?: string }).code ?? "");
       if (attempt >= retries || !retryable || deadline.at - Date.now() <= backoffMs) throw err;
       await new Promise((resolve) => setTimeout(resolve, backoffMs));

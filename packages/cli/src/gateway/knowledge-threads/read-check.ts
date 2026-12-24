@@ -1,4 +1,4 @@
-import { classifySlackError, type KnowledgeWebClient, type SlackFailure } from "./slack-api";
+import { classifySlackError, type KnowledgeWebClient, type SlackFailure, SlackDeadlineReached } from "./slack-api";
 
 export type ReadCheck =
   | { ok: true; checked: "replies" | "empty-channel" }
@@ -16,6 +16,8 @@ export async function checkChannelReadable(client: KnowledgeWebClient, channel: 
     await client.conversations.replies({ channel, ts: latest.thread_ts ?? latest.ts, limit: 1 });
     return { ok: true, checked: "replies" };
   } catch (err) {
+    // The caller's own deadline: it reports that, not a failure of Slack's.
+    if (err instanceof SlackDeadlineReached) throw err;
     return { ok: false, failure: classifySlackError(err) };
   }
 }

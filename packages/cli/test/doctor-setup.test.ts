@@ -187,6 +187,41 @@ describe("doctor setup section", () => {
     }
   });
 
+  // Seen on a slow CI machine: the shared deadline passed a moment before the
+  // section's own timer fired, and the channel was reported as "the request to
+  // Slack failed (unexpected error); check the network". Nothing had been sent.
+  it("a deadline already passed is a timeout, not a network failure, and sends nothing", async () => {
+    const slack = await localSlack(() => ({ delayMs: 0, body: { ok: true, messages: [] } }));
+    try {
+      const ctx = realSlackCtx(slack.url);
+      await assert.rejects(ctx.runners.knowledgeReadCheck("xoxb-test", "C0123ABCD", { at: Date.now() - 1 }), { name: "SlackDeadlineReached", message: "timeout" });
+      assert.deepEqual(slack.requests, []);
+    } finally {
+      slack.close();
+    }
+  });
+
+  it("a request its deadline cut off is a timeout, not a network failure", { timeout: 10_000 }, async () => {
+    const slack = await localSlack(() => ({ delayMs: 800, body: { ok: true, messages: [] } }));
+    try {
+      const ctx = realSlackCtx(slack.url);
+      await assert.rejects(ctx.runners.knowledgeReadCheck("xoxb-test", "C0123ABCD", { at: Date.now() + 150 }), { name: "SlackDeadlineReached", message: "timeout" });
+      assert.equal(slack.requests.length, 1);
+    } finally {
+      slack.close();
+    }
+  });
+
+  it("a network failure before the deadline is still reported as one", async () => {
+    const slack = await localSlack(() => ({ delayMs: 0, body: {} }));
+    const dead = slack.url;
+    slack.close();
+    const ctx = realSlackCtx(dead);
+    const r = await ctx.runners.knowledgeReadCheck("xoxb-test", "C0123ABCD", { at: Date.now() + 5_000 });
+    assert.equal(r.ok, false);
+    assert.equal(r.ok === false && r.failure.kind, "other");
+  });
+
   it("sends no retry after the budget, even when Slack never answers the request it cut off", { timeout: 20_000 }, async () => {
     const slack = await localSlack(() => "never");
     try {
