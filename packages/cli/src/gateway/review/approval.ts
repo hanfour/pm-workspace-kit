@@ -148,6 +148,39 @@ export function saveApprovalOffer(
 }
 
 /**
+ * Take back every offer for this pull request, in every thread. A newly posted
+ * review is the latest word on the pull request: what an earlier review of it
+ * earned must not stay approvable when the new one found a blocker or could
+ * not be confirmed, and when the new one earns an offer it saves its own.
+ * An offer with an approve already in flight, or one whose lock is held, is
+ * left: the approve step pins the commit and asks the policy again itself.
+ * Returns how many offers lost the pull request.
+ */
+export function withdrawApprovalOffers(pr: { owner: string; repo: string; number: number }): number {
+  const dir = offerDir();
+  let withdrawn = 0;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".json"))) {
+    const p = path.join(dir, name);
+    const lock = acquireOfferLock(p);
+    if (!lock) continue;
+    try {
+      if (liveReservationNames(p).length > 0) continue;
+      const offer = JSON.parse(fs.readFileSync(p, "utf8")) as ApprovalOffer;
+      const refs = offer.refs.filter((r) => !(r.owner === pr.owner && r.repo === pr.repo && r.number === pr.number));
+      if (refs.length === offer.refs.length) continue;
+      if (refs.length === 0) fs.rmSync(p, { force: true });
+      else writeOfferAtomic(p, { ...offer, refs });
+      withdrawn += 1;
+    } catch {
+      // An offer file that cannot be read offers nothing; the sweep removes it.
+    } finally {
+      releaseOfferLock(lock);
+    }
+  }
+  return withdrawn;
+}
+
+/**
  * Read a thread's live offer WITHOUT touching it — the read-only counterpart to
  * reserve, used to decide what a message should say ("reply `approve`")
  * rather than to act. A reserved offer (an approve already in flight) is not

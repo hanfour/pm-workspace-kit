@@ -14,7 +14,7 @@ import type { GatewayConfig, resolveReviewConfig } from "../config";
 import type { PrRef } from "../review/pr-ref";
 import { appendGatewayEvent } from "../events";
 import { redactSecrets } from "../redact";
-import { saveApprovalOffer, type SaveOfferResult } from "../review/approval";
+import { saveApprovalOffer, withdrawApprovalOffers, type SaveOfferResult } from "../review/approval";
 import { effectiveMraReviewStrategy, findProtectionExemption } from "../review/policy";
 import { decideApproval, type ApprovalDecision } from "../review-approval-policy";
 import type { ReviewGateway } from "./review";
@@ -68,6 +68,11 @@ export interface ApprovalStepInput {
 }
 
 export async function concludeApproval(deps: ApprovalStepDeps, input: ApprovalStepInput): Promise<void> {
+  // This review replaces whatever an earlier review of the pull request
+  // earned. Without this, a rerun that finds a blocker, or whose confirming
+  // review does, would leave the earlier offer approvable.
+  const withdrawn = withdrawApprovalOffers({ owner: input.owner, repo: input.repo, number: input.ref.number });
+  if (withdrawn > 0) deps.onLog(`review ${input.slug}#${input.ref.number}: withdrew ${withdrawn} earlier approve offer(s)`);
   const approvalMethods = deps.gateway.approvalMethods?.();
   const decision = decideApproval({
     provider: input.provider,

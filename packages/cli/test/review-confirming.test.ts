@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { FakeWebClient } from "./harness/slack-fakes";
 import { ReviewCoordinator, type ReviewGateway } from "../src/gateway/slack/review";
-import { peekApprovalOffer } from "../src/gateway/review/approval";
+import { peekApprovalOffer, saveApprovalOffer } from "../src/gateway/review/approval";
 import { readGatewayEvents, type ReviewConfirmationEvent } from "../src/gateway/events";
 import type { ApprovalMethod } from "../src/gateway/review-approval-policy";
 import type { MraReviewResult } from "../src/adapters/mra-review-protocol";
@@ -57,6 +57,8 @@ interface HarnessOptions {
   cliOnPath?: boolean;
   /** The head GitHub reports once the confirming review has started. */
   headAfterConfirm?: string;
+  /** GitHub cannot be asked for the head once the confirming review has started. */
+  headUnreadable?: boolean;
   /** The confirming review's COMMENT post throws. */
   confirmPostFails?: boolean;
   failover?: { afterFailures: number };
@@ -70,7 +72,10 @@ function harness(opts: HarnessOptions) {
     resolveProjectByRemote: () => "widgets",
     resolveRepoSlug: async () => "acme/widgets",
     listPrDiscussion: async () => [{ kind: "comment", author: "dev", body: "context", createdAt: "2026-12-01T00:00:00Z" }],
-    getPrHead: async () => ({ sha: opts.headAfterConfirm && calls.length >= 2 ? opts.headAfterConfirm : HEAD, baseRef: "main" }),
+    getPrHead: async () => {
+      if (opts.headUnreadable && calls.length >= 2) throw new Error("ECONNRESET");
+      return { sha: opts.headAfterConfirm && calls.length >= 2 ? opts.headAfterConfirm : HEAD, baseRef: "main" };
+    },
     repoVisibility: async () => "private",
     getAuthUser: async () => "review-bot",
     createPullRequestReview: async (args: ReviewPost) => {
@@ -211,6 +216,16 @@ describe("a review whose method needs confirmation", () => {
     assert.equal(confirmations()[0].cause, "head-moved");
   });
 
+  it("a head GitHub cannot confirm after the second review: nothing is offered", async () => {
+    const h = harness({
+      primary: "claude", methods: NEEDS_CODEX, headUnreadable: true,
+      results: { claude: [clean(PRIMARY_ARTIFACT)], codex: [clean(CONFIRM_ARTIFACT)] },
+    });
+    await h.coordinator.fromMessage(trigger);
+    assert.equal(offer().length, 0);
+    assert.equal(confirmations()[0].cause, "head-unreadable");
+  });
+
   it("a primary review with blockers never starts a confirming review", async () => {
     const h = harness({ primary: "claude", methods: NEEDS_CODEX, results: { claude: [blocking(PRIMARY_ARTIFACT)] } });
     await h.coordinator.fromMessage(trigger);
@@ -232,6 +247,63 @@ describe("a review whose method needs confirmation", () => {
     await h.coordinator.fromMessage(trigger);
     await settle();
     assert.deepEqual(h.providers(), ["claude", "codex"]);
+    assert.equal(offer()[0].confirmation?.by, "codex");
+  });
+});
+
+describe("a new review replaces what an earlier review of the pull request earned", () => {
+  const earlier = (channelId: string, threadTs: string, number = 1): void => {
+    saveApprovalOffer(channelId, threadTs, {
+      owner: "acme", repo: "widgets", number, url: `https://github.com/acme/widgets/pull/${number}`,
+      headSha: HEAD, baseRef: "main", artifactSha256: PRIMARY_ARTIFACT, provider: "claude",
+      confirmation: { by: "codex", artifactSha256: CONFIRM_ARTIFACT },
+    });
+  };
+  const offersLeft = (): number =>
+    (peekApprovalOffer("C1", "1.1") ?? []).length + (peekApprovalOffer("C2", "9.9") ?? []).length;
+
+  it("the confirming review now blocks: the earlier offers are gone, in this thread and another", async () => {
+    earlier("C1", "1.1"); earlier("C2", "9.9");
+    const h = harness({
+      primary: "claude", methods: NEEDS_CODEX,
+      results: { claude: [clean(PRIMARY_ARTIFACT)], codex: [blocking(CONFIRM_ARTIFACT)] },
+    });
+    await h.coordinator.fromMessage(trigger);
+    assert.equal(offersLeft(), 0);
+  });
+
+  it("the confirming review now cannot finish: the earlier offers are gone", async () => {
+    earlier("C1", "1.1"); earlier("C2", "9.9");
+    const h = harness({
+      primary: "claude", methods: NEEDS_CODEX,
+      results: { claude: [clean(PRIMARY_ARTIFACT)], codex: [failed({ incomplete: true })] },
+    });
+    await h.coordinator.fromMessage(trigger);
+    assert.equal(offersLeft(), 0);
+  });
+
+  it("the review now finds a blocker under the name rule: the earlier offers are gone", async () => {
+    earlier("C1", "1.1"); earlier("C2", "9.9");
+    const h = harness({ primary: "codex", results: { codex: [blocking(PRIMARY_ARTIFACT)] } });
+    await h.coordinator.fromMessage(trigger);
+    assert.equal(offersLeft(), 0);
+  });
+
+  it("an offer for another pull request in the same thread is kept", async () => {
+    earlier("C1", "1.1"); earlier("C1", "1.1", 2);
+    const h = harness({ primary: "codex", results: { codex: [blocking(PRIMARY_ARTIFACT)] } });
+    await h.coordinator.fromMessage(trigger);
+    assert.deepEqual((peekApprovalOffer("C1", "1.1") ?? []).map((r) => r.number), [2]);
+  });
+
+  it("a clean review that earns its own offer leaves exactly that one", async () => {
+    earlier("C1", "1.1"); earlier("C2", "9.9");
+    const h = harness({
+      primary: "claude", methods: NEEDS_CODEX,
+      results: { claude: [clean(PRIMARY_ARTIFACT)], codex: [clean(CONFIRM_ARTIFACT)] },
+    });
+    await h.coordinator.fromMessage(trigger);
+    assert.equal(offersLeft(), 1);
     assert.equal(offer()[0].confirmation?.by, "codex");
   });
 });
