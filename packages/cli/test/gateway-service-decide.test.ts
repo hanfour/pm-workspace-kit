@@ -14,6 +14,10 @@ const JOBS: Record<string, Job> = {
   absent: { kind: "absent" },
   "loaded ours": { kind: "loaded", owner: "ours", path: "/p", args: ["node", "e"], pid: 70 },
   "loaded ours, no pid": { kind: "loaded", owner: "ours", path: "/p", args: ["node", "e"] },
+  // The 2026-12-23 outage: launchd still held a definition naming a node that
+  // had been removed. The running gateway was fine until a restart killed it.
+  "loaded ours, program gone": { kind: "loaded", owner: "ours", path: "/p", args: ["/gone/node", "e"], pid: 70, missingProgram: "/gone/node" },
+  "loaded ours, program gone, no pid": { kind: "loaded", owner: "ours", path: "/p", args: ["/gone/node", "e"], missingProgram: "/gone/node" },
   "loaded foreign": { kind: "loaded", owner: "foreign", path: "/other", args: ["node", "e"], pid: 90 },
   unknown: { kind: "unknown", reason: "print timed out" },
 };
@@ -51,6 +55,7 @@ const SPEC = {
   restart(o: Observation): string {
     if (o.job.kind === "unknown") return "refuse unknown";
     if (foreignJob(o)) return "refuse foreign-job";
+    if (o.job.kind === "loaded" && o.job.missingProgram !== undefined) return "refuse stale-definition";
     if (o.job.kind === "loaded" && (o.job.pid !== undefined || o.proc.kind === "none" || o.proc.kind === "foreign")) return "kickstart";
     if (loaded(o) && gw(o)?.supervised === null) return "refuse standalone-running";
     if (loaded(o)) return "refuse unknown";

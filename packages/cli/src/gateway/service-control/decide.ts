@@ -14,7 +14,7 @@ export type StopAction =
   | { kind: "sigterm"; proc: GatewayProc };
 
 export type RestartAction =
-  | { kind: "refuse"; outcome: Refusal | "stopping" | "standalone-running" }
+  | { kind: "refuse"; outcome: Refusal | "stopping" | "standalone-running" | "stale-definition" }
   | { kind: "kickstart" }
   | { kind: "bootstrap" }
   /** SIGTERM the standalone process, wait for it to exit, only then spawn. */
@@ -62,6 +62,9 @@ export function decideRestart(o: Observation): RestartAction {
   const refused = refusal(o);
   if (refused) return { kind: "refuse", outcome: refused };
   if (o.job.kind === "loaded") {
+    // kickstart -k would stop the running gateway and start a program that is
+    // not there. Refused whether or not a process runs: nothing could start.
+    if (o.job.missingProgram !== undefined) return { kind: "refuse", outcome: "stale-definition" };
     // kickstart -k replaces launchd's own process. For a job with none (after
     // crashes, or throttled) it starts one, which is safe only when no other
     // gateway is recorded.

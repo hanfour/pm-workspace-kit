@@ -203,6 +203,18 @@ describe("stop", () => {
 });
 
 describe("restart", () => {
+  it("the loaded definition starts a program that is gone: refused, the running gateway is left alone (1)", async () => {
+    const w = new FakeLaunchd({ release: "0.47.0-aaaaaaa" });
+    w.launchdRunning();
+    const r = await restartService({ ...w.deps(), canRun: () => false });
+    assert.equal(r.outcome, "stale-definition");
+    assert.equal(r.exitCode, 1);
+    assert.deepEqual(w.changes(), []);
+    assert.match(text(r), /Nothing was changed/);
+    assert.match(text(r), /reload the LaunchAgent/);
+    assert.match(text(r), /launchctl bootout[\s\S]*launchctl bootstrap/);
+  });
+
   it("Job loaded, ours: one kickstart -k; a different process reports ready: restarted (0)", async () => {
     const w = new FakeLaunchd({ release: "0.47.0-aaaaaaa" });
     const old = w.launchdRunning();
