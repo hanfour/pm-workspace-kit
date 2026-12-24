@@ -10,6 +10,8 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.49.4] — 2026-12-24 — A review moves to claude after one failed codex run, and a missing model CLI is reported at start
+
 ### Fixed
 
 - **A review moves to claude after one failed codex run, not two.** With `review.providerFailover` set, a codex review that ended in `provider_unavailable` was retried on codex after a 60-second wait, and only the second failure started the rerun on claude. When the first failure is the one that opens the breaker, the gateway now skips the codex retry and starts the claude run at once. A failure that does not open the breaker is retried as before.
