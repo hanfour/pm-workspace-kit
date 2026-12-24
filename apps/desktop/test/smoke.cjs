@@ -218,12 +218,19 @@ app.on('browser-window-created', (_event, win) => {
         assert.ok(transparent && opaque, `${name} must contain real transparent and opaque pixels`);
       }
       console.log('STEP: validated 30 face expression PNG assets');
+      // What the window showed when a wait gave up: without it a timeout says
+      // which condition never held and nothing about what happened instead.
+      const observed = () => win.webContents.executeJavaScript(`JSON.stringify({
+        editor: document.querySelector('.monaco-editor .view-lines')?.innerText.slice(0, 300) ?? null,
+        pane: document.querySelector('aside:last-of-type')?.textContent.slice(0, 300) ?? null,
+        focus: document.activeElement ? document.activeElement.tagName + '.' + String(document.activeElement.className).slice(0, 60) : null,
+      })`).catch((error) => `unavailable (${error.message})`);
       const waitFor = async (expression) => {
         for (let attempt = 0; attempt < 120; attempt++) {
           if (await win.webContents.executeJavaScript(expression)) return;
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        throw new Error(`UI condition timed out: ${expression}`);
+        throw new Error(`UI condition timed out: ${expression}\nobserved: ${await observed()}`);
       };
       const waitForGate = async (kind) => {
         for (let attempt = 0; attempt < 120; attempt++) {
@@ -586,6 +593,11 @@ app.on('browser-window-created', (_event, win) => {
         await win.webContents.executeJavaScript(`document.querySelector('.monaco-editor .native-edit-context, .monaco-editor textarea.inputarea').focus()`);
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: [modifier] });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: [modifier] });
+        // insertText does not travel with the key events: it can reach the
+        // editor before select-all has, and is then added to the document
+        // instead of replacing it (3 of 72 CI runs). Type only once the
+        // editor shows the selection.
+        await waitFor(`document.querySelector('.monaco-editor .selected-text') !== null`);
         await win.webContents.insertText('---\ndoc_id: ' + id + '\n---\n');
       };
       await editGraph('broken"]]]');
