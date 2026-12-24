@@ -696,9 +696,11 @@ so no restart is needed. A history capture adds `history: {captured, prs, stoppe
 or `history: "failed"` to that review's `review.posted` or `review.skipped`
 event; `durationMs` stays the review's own time.
 
-With `providerFailover` set, new reviews run on claude while codex keeps being
-rate-limited. A codex review that ends in `provider_unavailable` after its retry
-counts as one failure. After `afterFailures` (default 2) in a row, the last one
+With `providerFailover` set, new reviews run on claude while codex cannot be
+used (rate-limited, or its CLI missing). A codex review that ends in
+`provider_unavailable` counts as one failure. The gateway retries codex once
+first, except when that failure is the one that opens the breaker: claude takes
+the review over, so codex is not run a second time. After `afterFailures` (default 2) in a row, the last one
 within `windowMinutes` (default 30), the next review starts on claude. Once the
 window has passed, the next review goes to codex as a probe: a posted review
 closes the breaker, another failure opens it again at once. The review that hits
@@ -709,6 +711,12 @@ That rerun is a run of its own (its own claim, slot and path), and a claude run
 that fails is not rerun again. The count lives in memory, so
 a gateway restart clears it. Only `providerMode: "codex"` is affected, and the
 setting is read for each review.
+
+When it starts, the gateway looks for the CLIs its review configuration can use
+(`codex`, `claude`) on its own PATH. Under launchd that is the PATH in the
+service's plist, which `gateway doctor` in a terminal does not see. A missing
+one is logged, written as a `review.tools-missing` event (`missing: [...]`) and
+sent to each admin as a DM.
 
 claude needs a login mra can read: set `MRA_CLAUDE_CONFIG_DIR` in the gateway's
 environment to pin which one.

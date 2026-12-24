@@ -41,6 +41,7 @@ import {
   QueueFullError,
 } from "./inflight-queue";
 import { PresenceBroadcaster } from "./presence";
+import { reportMissingReviewTools } from "./review-tools-alert";
 import { SlashCommandHandler, slashCommandArgsFromBody } from "./slash-command";
 import {
   isDryRunActive,
@@ -443,6 +444,13 @@ export class SlackAdapter {
     // module itself decides whether to actually broadcast based on
     // offlineDurationMs / gracefulShutdown.
     await this.presence.backOnline();
+    if (this.realTransport) {
+      await reportMissingReviewTools({
+        config: this.config,
+        alertAdmins: (ids, text) => this.presence.alertAdmins(ids, text),
+        onLog: this.onLog,
+      });
+    }
     return this.botInfo;
   }
 

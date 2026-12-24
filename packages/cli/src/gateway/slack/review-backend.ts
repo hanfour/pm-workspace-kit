@@ -142,6 +142,12 @@ export async function runMraReviewWithRetry(
      * retry so it cannot post a second one.
      */
     mayRetry?: () => Promise<boolean>;
+    /**
+     * True when a `provider_unavailable` failure makes the caller run the
+     * review again on another provider. The same provider is then not tried a
+     * second time: it would end the same way, after its own wait.
+     */
+    anotherProviderTakesOver?: boolean;
   },
 ): Promise<{ res: MraReviewResult; retried: boolean }> {
   let res = await gateway.runMraReview(mraArgs, { onProgress: opts.onProgress });
@@ -152,6 +158,11 @@ export async function runMraReviewWithRetry(
   // mra can say outright that a second run would end the same way (diff over
   // the input limit, unusable provider account).
   const hopeless = reviewRanOutOfTime(res) || res.retryable === false;
+  const handedOver = !res.ok && res.failureCode === "provider_unavailable" && opts.anotherProviderTakesOver === true;
+  if (handedOver && !opts.signal.aborted) {
+    opts.onLog(`mra ${opts.label} 不重試：${mraFailureLogLine(res)}；改由另一個 provider 重跑`);
+    return { res, retried };
+  }
   if ((!res.ok || res.incomplete) && !hopeless && !opts.signal.aborted) {
     const why = res.incomplete
       ? "回報 REVIEW_INCOMPLETE"
