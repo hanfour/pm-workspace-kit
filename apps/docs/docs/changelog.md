@@ -10,6 +10,9 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+### Fixed
+
+- **`doctor` no longer reports its own time limit as a network failure.** The setup section gives its Slack checks one shared deadline. When that deadline passed a moment before the section's own timer fired, the channel check threw "timeout", the read check classified it like any Slack error, and the report said "the request to Slack failed (unexpected error); check the network and run it again" for a request that had never been sent. A deadline is now its own error (`SlackDeadlineReached`) that the read check lets through, so the line reads "not checked: timeout". A request cut off by the deadline while in flight is treated the same way. Found through a test that failed once on a slow CI machine.
 ### Changed
 
 - **Every line the gateway writes to its own log starts with the time.** `gateway.out.log` had none: launchd adds no timestamps, so the log could say that two failover reviews had been rejected and not when. Lines are now `2026-12-23T14:41:07.918Z [pmk-gw] …`, UTC, in the form the events log uses. Lines from the Slack SDK are unchanged.

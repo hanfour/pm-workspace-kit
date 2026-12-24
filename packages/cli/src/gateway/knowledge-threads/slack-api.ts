@@ -71,6 +71,19 @@ type SdkError = {
   message?: string;
 };
 
+/**
+ * A call that stopped because its caller's deadline was reached, before or
+ * while it was sent. Not a failure of Slack or the network: whoever set the
+ * deadline reports it as time running out. Kept apart so that code which
+ * classifies every other error as a Slack failure can let this one through.
+ */
+export class SlackDeadlineReached extends Error {
+  constructor() {
+    super("timeout");
+    this.name = "SlackDeadlineReached";
+  }
+}
+
 export function isSlackSdkError(err: unknown): boolean {
   const code = (err as SdkError | undefined)?.code;
   return typeof code === "string" && code.startsWith("slack_webapi_");
