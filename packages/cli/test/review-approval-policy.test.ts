@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { decideApproval, type ApprovalMethod } from "../src/gateway/review-approval-policy";
+import { decideApproval, offerMeetsDecision, type ApprovalMethod } from "../src/gateway/review-approval-policy";
 
 const m = (primary: "codex" | "claude", confirm: "codex" | "claude" | null): ApprovalMethod => ({ primary, confirm });
 
@@ -56,5 +56,23 @@ describe("decideApproval, measured rule (approvalMethods present)", () => {
   it("refuses a provider mode that is not a single agent", () => {
     assert.deepEqual(decideApproval({ provider: "dual", approvalMethods: [m("codex", null)], allowClaudeProvider: true }), { kind: "refuse", reason: "not-qualified" });
     assert.deepEqual(decideApproval({ provider: undefined, approvalMethods: [m("codex", null)], allowClaudeProvider: true }), { kind: "refuse", reason: "not-qualified" });
+  });
+});
+
+describe("offerMeetsDecision, approve time", () => {
+  it("an outright decision needs no confirmation, recorded or not", () => {
+    assert.equal(offerMeetsDecision({ kind: "approve" }, undefined), true);
+    assert.equal(offerMeetsDecision({ kind: "approve" }, "codex"), true);
+  });
+  it("a confirmation decision is met only by an offer confirmed by that provider", () => {
+    const decision = { kind: "needs-confirmation", by: "codex" } as const;
+    assert.equal(offerMeetsDecision(decision, "codex"), true);
+    assert.equal(offerMeetsDecision(decision, undefined), false, "unconfirmed");
+    assert.equal(offerMeetsDecision(decision, "claude"), false, "confirmed by another provider");
+  });
+  it("a refusal is never met", () => {
+    for (const reason of ["not-qualified", "claude-switch-off", "rule-unreadable"] as const) {
+      assert.equal(offerMeetsDecision({ kind: "refuse", reason }, "codex"), false);
+    }
   });
 });

@@ -44,3 +44,19 @@ export function decideApproval(input: ApprovalPolicyInput): ApprovalDecision {
   if (confirmed?.confirm) return { kind: "needs-confirmation", by: confirmed.confirm };
   return { kind: "refuse", reason: "not-qualified" };
 }
+
+/**
+ * Whether an offer meets the decision the policy gives now, at approve time.
+ * `confirmedBy` is the provider whose independent review of the same commit
+ * also found no blocker, as recorded on the offer.
+ */
+export function offerMeetsDecision(decision: ApprovalDecision, confirmedBy: ProtocolProvider | undefined): boolean {
+  switch (decision.kind) {
+    case "approve":
+      return true;
+    case "needs-confirmation":
+      return confirmedBy === decision.by;
+    case "refuse":
+      return false;
+  }
+}

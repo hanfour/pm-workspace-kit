@@ -73,6 +73,7 @@ describe("approvalMethods from the mra probe", () => {
     ["a missing primary", [{ confirm: null }]],
     ["an unknown confirm", [{ primary: "codex", confirm: "grok" }]],
     ["a missing confirm", [{ primary: "codex" }]],
+    ["a reviewer confirming itself", [{ primary: "codex", confirm: "codex" }]],
     ["one bad entry among good ones", [{ primary: "codex", confirm: null }, { primary: 3, confirm: null }]],
   ] as const) {
     it(`fails closed to an empty list on ${name}`, () => {

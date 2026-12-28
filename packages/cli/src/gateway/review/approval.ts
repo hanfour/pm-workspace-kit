@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gatewayDir } from "../config";
+import type { ProtocolProvider } from "../../adapters/mra";
 
 export interface ApprovalOfferRef {
   owner: string;
@@ -16,6 +17,11 @@ export interface ApprovalOfferRef {
    * policy again. Absent on an offer saved before this field existed.
    */
   provider?: string;
+  /**
+   * The independent review that confirmed this one, when the approval policy
+   * asked for one: its provider and its artifact. Absent: not confirmed.
+   */
+  confirmation?: { by: ProtocolProvider; artifactSha256: string };
 }
 
 interface ApprovalOffer {
@@ -139,6 +145,39 @@ export function saveApprovalOffer(
   } finally {
     releaseOfferLock(lock);
   }
+}
+
+/**
+ * Take back every offer for this pull request, in every thread. A newly posted
+ * review is the latest word on the pull request: what an earlier review of it
+ * earned must not stay approvable when the new one found a blocker or could
+ * not be confirmed, and when the new one earns an offer it saves its own.
+ * An offer with an approve already in flight, or one whose lock is held, is
+ * left: the approve step pins the commit and asks the policy again itself.
+ * Returns how many offers lost the pull request.
+ */
+export function withdrawApprovalOffers(pr: { owner: string; repo: string; number: number }): number {
+  const dir = offerDir();
+  let withdrawn = 0;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".json"))) {
+    const p = path.join(dir, name);
+    const lock = acquireOfferLock(p);
+    if (!lock) continue;
+    try {
+      if (liveReservationNames(p).length > 0) continue;
+      const offer = JSON.parse(fs.readFileSync(p, "utf8")) as ApprovalOffer;
+      const refs = offer.refs.filter((r) => !(r.owner === pr.owner && r.repo === pr.repo && r.number === pr.number));
+      if (refs.length === offer.refs.length) continue;
+      if (refs.length === 0) fs.rmSync(p, { force: true });
+      else writeOfferAtomic(p, { ...offer, refs });
+      withdrawn += 1;
+    } catch {
+      // An offer file that cannot be read offers nothing; the sweep removes it.
+    } finally {
+      releaseOfferLock(lock);
+    }
+  }
+  return withdrawn;
 }
 
 /**

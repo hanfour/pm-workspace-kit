@@ -361,6 +361,34 @@ export interface ReviewApprovedEvent {
   approvalBasis: "protected" | "exempt" | "ungated";
   /** The waiver's recorded justification, when the basis is "exempt". */
   exemptionReason?: string;
+  /** The review method the approval rests on, as the offer recorded it. */
+  method?: { provider?: string; confirmedBy?: string };
+}
+
+/**
+ * How a confirming review ended: the second, independent review the approval
+ * policy asks for before a clean review may be approved. Counted to see how
+ * often confirmation withholds an approve.
+ */
+export interface ReviewConfirmationEvent {
+  type: "review.confirmation";
+  actor: string;
+  repo: string;
+  pr: number;
+  headSha: string;
+  /** The provider of the posted review being confirmed. */
+  primary: string;
+  /** The confirming provider. */
+  provider: string;
+  outcome: "confirmed" | "blocked" | "unfinished";
+  /** Why it did not finish; set when outcome is `unfinished`. */
+  cause?: string;
+  /** mra's documented failure code, when it gave one. */
+  failureCode?: MraFailureCode;
+  blockerCount?: number;
+  /** Whether the blocker findings reached the PR as a comment; set when outcome is `blocked`. */
+  posted?: boolean;
+  durationMs: number;
 }
 
 /** The gateway started without a model CLI its review configuration needs. */
@@ -480,6 +508,7 @@ export type GatewayEvent =
   | ReviewTriggeredEvent
   | ReviewPostedEvent
   | ReviewApprovedEvent
+  | ReviewConfirmationEvent
   | ReviewSkippedEvent
   | ReviewToolsMissingEvent
   | ReviewDedupedEvent
@@ -526,6 +555,7 @@ const EVENT_TYPE_TABLE: Record<GatewayEvent["type"], true> = {
   "review.triggered": true,
   "review.posted": true,
   "review.approved": true,
+  "review.confirmation": true,
   "review.skipped": true,
   "review.tools-missing": true,
   "review.deduped": true,
