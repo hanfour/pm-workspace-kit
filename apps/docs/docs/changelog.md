@@ -10,6 +10,26 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/
 
 ## [Unreleased]
 
+## [v0.51.0] — 2026-12-28 — The confirming review a measured method asks for, and a new review takes back an earlier approve offer
+
+### Added
+
+- **The confirming review.** When mra reports a method as "this reviewer, confirmed by that one" and the first review is clean on the protocol path, the gateway runs an independent protocol review by the confirming provider of the same commit. It is sent the first review's own request, so it never sees the first review's findings. Both clean: approve is offered and the offer records who confirmed it. The confirming reviewer finds a blocker: no offer, its findings are posted to the pull request as a plain COMMENT review marked as the confirming review. It cannot run or finish (provider unavailable, out of time, incomplete, missing CLI, the head moved): no offer, Slack says why, and the first review stays as posted.
+- The approve step asks the rule again: a method that needs confirmation by a provider is met only by an offer that provider confirmed.
+- Event `review.confirmation` (confirmed, blocked or unfinished with its cause), and `method` on `review.approved`.
+
+Nothing starts a confirming review until mra reports such a method, which needs a qualification file on the host. Under the name rule, and for a method that needs no confirmation, no second review runs.
+
+### Changed
+
+- **A posted review takes back the approve offer an earlier review of the same pull request earned**, in every thread, and saves its own if it earns one. Before, a rerun that found a blocker left the earlier offer approvable for up to 24 hours. This applies under every rule.
+- A method whose confirming reviewer is the reviewer itself is not a rule and approves nothing.
+
+### Known limits
+
+- A confirming review that did not finish cannot be retried on its own: `:cr:` on the same commit answers "already reviewed". An admin `rerun <url>` or a new commit starts over.
+- A shutdown during a confirming review reports the review as interrupted and suggests `retry`, which then answers "already reviewed".
+
 ## [v0.50.0] — 2026-12-24 — An approve follows what mra has measured, when mra reports it
 
 ### Changed
